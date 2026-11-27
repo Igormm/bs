@@ -333,10 +333,10 @@ Call `test_batch_nested_watcher` from `testobjbatchunit.sh` `main`.
 Add a portable fallback probe to `testobjectportableunit.sh` for every shell:
 
 ```sh
-bs_obj_class Batch
-bs_obj_field Batch n 0
-bs_obj_new_to a Batch n=7
-bs_obj_new_to b Batch n=-3
+bs_obj_class batch_portable
+bs_obj_field batch_portable n 0
+bs_obj_new_to a batch_portable n=7
+bs_obj_new_to b batch_portable n=-3
 bs_obj_batch_add n 4 "$a" "$b"
 printf "%s|%s|%s" "$(bs_obj_get "$a" n)" "$(bs_obj_get "$b" n)" "$(bs_obj_backend)"
 ```
@@ -351,8 +351,9 @@ testframework::assert_command 'declare -f object::backend >/dev/null' "backend a
 ```
 
 Call `test_backend_shell`, `test_batch_add_shell`, `test_batch_atomic_validation`,
-`test_batch_rejects_unsupported_fields` and
-`test_batch_rejects_bad_numbers_atomically` from the test `main`.
+`test_batch_rejects_unsupported_fields`,
+`test_batch_rejects_bad_numbers_atomically` and `test_batch_nested_watcher` from
+the test `main`.
 
 - [ ] **Step 2: Run tests and verify RED**
 
