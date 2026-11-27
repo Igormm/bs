@@ -102,6 +102,44 @@ test_trailing_input() {
     done
 }
 
+test_nul_bytes() {
+    local rc size
+    # NUL нельзя хранить в переменной bash — printf '\000' пишет его прямо в stdin.
+    # A NUL cannot live in a bash variable — printf '\000' writes it straight to stdin.
+    rc=0
+    printf 'OBJ1\000X\n1\n1 2\n' | "$OBJ" add > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "2" "$rc" "NUL in header rejected"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "no partial stdout on NUL header"
+    rc=0
+    printf 'OBJ1\n1\000\n1 2\n' | "$OBJ" add > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "2" "$rc" "NUL in count rejected"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "no partial stdout on NUL count"
+    rc=0
+    printf 'OBJ1\n1\n1 2\0XYZ' | "$OBJ" add > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "2" "$rc" "NUL inside the final record rejected"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "no partial stdout on NUL record"
+    rc=0
+    printf 'OBJ1\n1\n1 2\0\n' | "$OBJ" add > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "2" "$rc" "NUL mid-record with newline rejected"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "no partial stdout on NUL mid-record"
+    rc=0
+    printf 'OBJ1\n1\n1 2\n\0' | "$OBJ" add > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "2" "$rc" "trailing NUL after the batch rejected"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "no partial stdout on trailing NUL"
+    # Раздутый NUL-байтами вход > 16 МиБ: 140000 × 127 байт = 17 780 012 с заголовком;
+    # каждый NUL невидим для strlen, но обязан считаться бюджетом и отвергаться.
+    # NUL-inflated input > 16 MiB: 140000 × 127 bytes = 17,780,012 with the header;
+    # every NUL is invisible to strlen but must count against the budget and reject.
+    { printf 'OBJ1\n140000\n'; awk 'BEGIN{z=sprintf("%0122d",0); for(i=0;i<140000;i++) print "0 0X" z}'; } | tr 'X' '\000' > "${T}/nul.in"
+    size="$(wc -c < "${T}/nul.in")"
+    testframework::assert_command "[[ ${size} -gt 16777216 ]]" "NUL-inflated input really exceeds 16 MiB"
+    rc=0
+    "$OBJ" add < "${T}/nul.in" > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "2" "$rc" "NUL-inflated oversized input rejected"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "no partial stdout on NUL-inflated input"
+    rm -f "${T}/nul.in"
+}
+
 test_builder_no_compiler() {
     local out sh_bin
     sh_bin="$(command -v sh)"
@@ -126,6 +164,7 @@ main() {
         testframework::section "Input limit / Лимит входа"; test_input_limit || true
         testframework::section "Large valid batch / Большой корректный пакет"; test_large_valid_batch || true
         testframework::section "Trailing input / Хвостовые байты"; test_trailing_input || true
+        testframework::section "NUL bytes / NUL-байты"; test_nul_bytes || true
     fi
     testframework::section "Builder fallback / Фолбэк сборщика"; test_builder_no_compiler
     rm -rf "${T:?}"

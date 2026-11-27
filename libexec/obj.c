@@ -82,22 +82,29 @@ static int parse_count(const char *s, unsigned *out) {
     return 0;
 }
 
-/* One protocol line: strip the trailing newline; a missing newline is only
- * an error when the line filled the buffer (more bytes follow). A short
- * final line at EOF is accepted. Every consumed byte counts against the
- * 16 MiB total input budget. */
+/* One protocol line, read byte by byte so EVERY consumed byte counts against
+ * the 16 MiB budget and an embedded NUL cannot hide behind strlen. The text
+ * protocol rejects any NUL with status 2. Line semantics match the former
+ * fgets(LINE_MAX) reader: a complete line holds at most size-2 chars + '\n';
+ * a longer line is truncated and rejected; a missing newline is only an error
+ * when the line filled the buffer — a short final line at EOF is accepted. */
 static int read_line(char *buf, size_t size) {
-    size_t len;
-    if (!fgets(buf, (int)size, stdin)) return 2;
-    len = strlen(buf);
-    g_input_bytes += len;
-    if (g_input_bytes > INPUT_MAX) return 2; /* total input budget exceeded */
-    if (len > 0 && buf[len - 1] == '\n') {
-        buf[len - 1] = '\0';
-    } else if (len == size - 1) {
-        return 2; /* truncated line */
+    size_t len = 0;
+    int c;
+    while ((c = fgetc(stdin)) != EOF) {
+        g_input_bytes++;
+        if (g_input_bytes > INPUT_MAX) return 2; /* total input budget exceeded */
+        if (c == '\0') return 2; /* text protocol: NUL is never valid */
+        if (c == '\n') {
+            buf[len] = '\0';
+            return 0;
+        }
+        if (len == size - 2) return 2; /* truncated line */
+        buf[len++] = (char)c;
     }
-    return 0;
+    if (len == 0) return 2; /* EOF with no line at all */
+    buf[len] = '\0';
+    return 0; /* short final line at EOF */
 }
 
 int main(int argc, char **argv) {
