@@ -579,7 +579,10 @@ test_native_batch_matches_shell() {
 
 test_native_failure_falls_back() {
     local backend bad rc=0
-    backend="$(sh scripts/build_obj_helper.sh)" || return 0
+    backend="$(sh scripts/build_obj_helper.sh)" || {
+        testframework::skip "native obj fallback" "no C compiler / нет компилятора"
+        return 0
+    }
     bad="${T}/bad-obj"
     printf '#!/bin/sh\nexit 9\n' > "$bad"
     chmod +x "$bad"
@@ -621,7 +624,9 @@ test_native_backend_is_invoked() {
 
 Add a protocol-mismatch helper that prints `obj 99`, and a malformed helper that
 prints `not-an-integer`; both must fall back and produce the shell result.
-Call all native tests from `testobjbatchunit.sh` `main`.
+Call all native tests from `testobjbatchunit.sh` `main`. Every native-only test
+must build the helper first and call `testframework::skip` with a bilingual
+reason when no compiler is available; none may return silently.
 
 - [ ] **Step 2: Run tests and verify RED**
 
