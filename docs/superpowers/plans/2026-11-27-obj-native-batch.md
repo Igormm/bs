@@ -566,8 +566,34 @@ test_native_failure_falls_back() {
 }
 ```
 
+Add an invocation-marker test so RED proves the native path is actually used;
+boundary values alone also pass through the shell fallback:
+
+```bash
+test_native_backend_is_invoked() {
+    local backend wrapper
+    backend="$(sh scripts/build_obj_helper.sh)" || {
+        testframework::skip "native obj invocation" "no C compiler / нет компилятора"
+        return 0
+    }
+    wrapper="${T}/obj-wrapper"
+    : > "${T}/obj.calls"
+    printf '#!/bin/sh\nprintf "called\\n" >> "%s"\nexec "%s" "$@"\n' \
+        "${T}/obj.calls" "$backend" > "$wrapper"
+    chmod +x "$wrapper"
+    export BS_OBJ_BACKEND="$wrapper"
+    object::class NativeInvocation
+    object::field NativeInvocation n 1
+    object::new_to a NativeInvocation
+    object::batch_add n 1 "$a"
+    testframework::assert_equal "1" "$(wc -l < "${T}/obj.calls")" "native helper invoked exactly once"
+    testframework::assert_equal "2" "$(object::get "$a" n)" "native helper result applied"
+}
+```
+
 Add a protocol-mismatch helper that prints `obj 99`, and a malformed helper that
 prints `not-an-integer`; both must fall back and produce the shell result.
+Call all native tests from `testobjbatchunit.sh` `main`.
 
 - [ ] **Step 2: Run tests and verify RED**
 
