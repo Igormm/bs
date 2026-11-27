@@ -980,8 +980,9 @@ This is a user-visible feature/performance change, therefore minor:
 bash .agents/skills/bs-version-bump/scripts/version.sh bump 0.29.0 --codename obj
 ```
 
-Update CHANGELOG top heading, en/ru architecture/core-api numbers,
-`tests/unit/testbsnobashunit.sh`, and mtest codename fixtures. Add:
+Insert a new CHANGELOG heading `## [0.29.0] - 2026-11-27 "obj"` above
+`0.28.1`. Update the en/ru architecture/core-api version numbers,
+`tests/unit/testbsnobashunit.sh`, and mtest codename fixtures. Then add:
 
 ```markdown
 ### Added
