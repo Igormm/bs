@@ -233,6 +233,8 @@ test_backend_shell() {
     testframework::assert_equal "shell" "$(object::backend)" "default backend"
     BS_OBJ_BACKEND="relative/obj"
     testframework::assert_equal "shell" "$(object::backend)" "relative backend rejected"
+    BS_OBJ_BACKEND="$T"
+    testframework::assert_equal "shell" "$(object::backend)" "directory is not an executable backend"
 }
 
 test_batch_add_shell() {
@@ -306,6 +308,27 @@ test_batch_rejects_bad_numbers_atomically() {
     testframework::assert_equal "2" "$rc" "negative overflow rejected"
 }
 ```
+
+Add a nested-watcher regression for depth-safe apply loops:
+
+```bash
+batch_nested_watch() {
+    if [[ "$4" == 2 ]]; then object::batch_add n 10 "$1"; fi
+}
+
+test_batch_nested_watcher() {
+    object::class BatchNested
+    object::field BatchNested n 0
+    object::watch BatchNested n batch_nested_watch
+    object::new_to a BatchNested
+    object::new_to b BatchNested
+    object::batch_add n 1 "$a" "$b"
+    testframework::assert_equal "12" "$(object::get "$a" n)" "nested watcher batch completes"
+    testframework::assert_equal "2" "$(object::get "$b" n)" "outer batch loop index survives nested call"
+}
+```
+
+Call `test_batch_nested_watcher` from `testobjbatchunit.sh` `main`.
 
 Add a portable fallback probe to `testobjectportableunit.sh` for every shell:
 
@@ -395,7 +418,7 @@ Implement `bs_obj_backend` exactly as:
 ```sh
 bs_obj_backend() {
     case ${BS_OBJ_BACKEND:-} in
-        /*) if [ -x "$BS_OBJ_BACKEND" ]; then printf 'obj\n'; return 0; fi ;;
+        /*) if [ -f "$BS_OBJ_BACKEND" ] && [ -x "$BS_OBJ_BACKEND" ]; then printf 'obj\n'; return 0; fi ;;
     esac
     printf 'shell\n'
 }
@@ -469,9 +492,14 @@ bs_obj_batch_add() {
         while [ "$__bs_obj_i" -lt "$__bs_obj_bn" ]; do
             bs_data_get_at "$__bs_obj_ids" "$__bs_obj_i"; __bs_obj_apply_id=$__bs_dat_cur
             bs_data_get_at "$__bs_obj_out" "$__bs_obj_i"; __bs_obj_apply_value=$__bs_dat_cur
-            bs_obj_set "$__bs_obj_apply_id" "$__bs_obj_field" "$__bs_obj_apply_value" || {
-                __bs_obj_failed=$?; break;
-            }
+            eval "__bs_obj_apply_save_${__bs_obj_d}=\$__bs_obj_i"
+            if bs_obj_set "$__bs_obj_apply_id" "$__bs_obj_field" "$__bs_obj_apply_value"; then
+                eval "__bs_obj_i=\$__bs_obj_apply_save_${__bs_obj_d}"
+            else
+                __bs_obj_failed=$?
+                eval "__bs_obj_i=\$__bs_obj_apply_save_${__bs_obj_d}"
+                break
+            fi
             __bs_obj_i=$((__bs_obj_i + 1))
         done
     fi
