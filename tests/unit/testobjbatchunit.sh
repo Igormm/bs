@@ -1,7 +1,7 @@
 #!/usr/bin/env bs
 # shellcheck shell=bash
-# tests/unit/testobjbatchunit.sh — object::batch_add shell fallback: backend selection, atomic validation, overflow, nested watchers
-# tests/unit/testobjbatchunit.sh — object::batch_add (shell): выбор backend, атомарная проверка, переполнение, вложенные наблюдатели
+# tests/unit/testobjbatchunit.sh — object::batch_add: shell/native backends, safe fallback, atomic validation, overflow, nested watchers
+# tests/unit/testobjbatchunit.sh — object::batch_add: shell/нативный backend, безопасный фолбэк, атомарная проверка, переполнение, вложенные наблюдатели
 
 set -euo pipefail
 
@@ -204,6 +204,161 @@ test_batch_nested_watcher_failure() {
     testframework::assert_equal "1" "$(object::get "$b" n)" "outer second value survives nested failure"
 }
 
+test_native_batch_matches_shell() {
+    local backend
+    backend="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh")" || {
+        testframework::skip "native obj batch" "no C compiler / нет компилятора"
+        return 0
+    }
+    export BS_OBJ_BACKEND="$backend"
+    object::class native_batch
+    object::field native_batch n 0
+    object::new_to a native_batch n=10
+    object::new_to b native_batch n=-10
+    object::batch_add n 9223372036854775797 "$a"
+    object::batch_add n -9223372036854775798 "$b"
+    testframework::assert_equal "9223372036854775807" "$(object::get "$a" n)" "native max boundary"
+    testframework::assert_equal "-9223372036854775808" "$(object::get "$b" n)" "native min boundary"
+    testframework::assert_equal "obj" "$(object::backend)" "native backend selected"
+
+    local native_result shell_result
+    native_result="$(object::get "$a" n):$(object::get "$b" n)"
+    unset BS_OBJ_BACKEND
+    object::class native_batch_shell
+    object::field native_batch_shell n 0
+    object::new_to shell_a native_batch_shell n=10
+    object::new_to shell_b native_batch_shell n=-10
+    object::batch_add n 9223372036854775797 "$shell_a"
+    object::batch_add n -9223372036854775798 "$shell_b"
+    shell_result="$(object::get "$shell_a" n):$(object::get "$shell_b" n)"
+    testframework::assert_equal "$shell_result" "$native_result" "native and shell results match"
+}
+
+test_native_failure_falls_back() {
+    local backend bad rc=0
+    backend="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh")" || {
+        testframework::skip "native obj fallback" "no C compiler / нет компилятора"
+        return 0
+    }
+    bad="${T}/bad-obj"
+    printf '#!/bin/sh\nexit 9\n' > "$bad"
+    chmod +x "$bad"
+    export BS_OBJ_BACKEND="$bad"
+    object::class fallback_batch
+    object::field fallback_batch n 4
+    object::new_to a fallback_batch
+    object::batch_add n 3 "$a" || rc=$?
+    testframework::assert_equal "0" "$rc" "helper failure is hidden by fallback"
+    testframework::assert_equal "7" "$(object::get "$a" n)" "fallback result"
+    unset BS_OBJ_BACKEND
+}
+
+test_native_backend_is_invoked() {
+    local backend wrapper
+    backend="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh")" || {
+        testframework::skip "native obj invocation" "no C compiler / нет компилятора"
+        return 0
+    }
+    wrapper="${T}/obj-wrapper"
+    : > "${T}/obj.calls"
+    : > "${T}/obj.commands"
+    printf '#!/bin/sh\nprintf "%%s\\n" "${1-}" >> "%s"\nif [ "$1" = add ]; then printf "called\\n" >> "%s"; fi\nexec "%s" "$@"\n' \
+        "${T}/obj.commands" "${T}/obj.calls" "$backend" > "$wrapper"
+    chmod +x "$wrapper"
+    export BS_OBJ_BACKEND="$wrapper"
+    object::class native_invocation
+    object::field native_invocation n 1
+    object::new_to a native_invocation
+    object::batch_add n 1 "$a"
+    testframework::assert_equal "1" "$(wc -l < "${T}/obj.calls")" "native helper invoked exactly once"
+    testframework::assert_equal "add" "$(cat "${T}/obj.commands")" "native batch has no version handshake"
+    testframework::assert_equal "2" "$(object::get "$a" n)" "native helper result applied"
+    unset BS_OBJ_BACKEND
+}
+
+native_fallback_watch() {
+    printf '%s:%s\n' "$1" "$4" >> "$native_fallback_log"
+}
+
+test_native_failure_classes_fall_back_once() {
+    local backend native_case native_body native_backend native_log native_err original rc
+    backend="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh")" || {
+        testframework::skip "native obj failure classes" "no C compiler / нет компилятора"
+        return 0
+    }
+    export BS_OBJ_BACKEND="$backend"
+    testframework::assert_equal "obj" "$(object::backend)" "native helper available for failure cases"
+
+    # Пометить настоящий shell-вычислитель, чтобы одинаковый правильный результат
+    # не мог скрыть ошибочно принятый плохой кадр native helper'а.
+    # Mark the real shell computation so a matching value cannot hide a malformed
+    # native frame that was wrongly accepted instead of falling back.
+    original="$(declare -f bs_obj__batch_compute_shell)"
+    original="${original/bs_obj__batch_compute_shell/bs_obj__batch_compute_shell_original}"
+    eval "$original"
+    bs_obj__batch_compute_shell() {
+        printf 'called\n' >> "$native_fallback_compute_log"
+        bs_obj__batch_compute_shell_original
+    }
+
+    object::class native_failure_class
+    object::field native_failure_class n 4
+    object::watch native_failure_class n native_fallback_watch
+
+    for native_case in nonzero protocol malformed no_newline blank extra oversized out_of_range; do
+        case "$native_case" in
+            nonzero) native_body="printf 'helper diagnostic\\n' >&2; exit 9" ;;
+            protocol) native_body="printf 'obj 99\\n'" ;;
+            malformed) native_body="printf 'not-an-integer\\n'" ;;
+            no_newline) native_body="printf '7'" ;;
+            blank) native_body="printf '7\\n\\n'" ;;
+            extra) native_body="printf '7\\n8\\n'" ;;
+            oversized) native_body="printf '1234567890123456789012\\n'" ;;
+            out_of_range) native_body="printf '9223372036854775808\\n'" ;;
+        esac
+        native_backend="${T}/native-${native_case}"
+        printf '#!/bin/sh\n%s\n' "$native_body" > "$native_backend"
+        chmod +x "$native_backend"
+        BS_OBJ_BACKEND="$native_backend"
+        native_log="${T}/native-${native_case}.writes"
+        native_err="${T}/native-${native_case}.stderr"
+        native_fallback_log="$native_log"
+        native_fallback_compute_log="${T}/native-${native_case}.computes"
+        : > "$native_log"
+        : > "$native_fallback_compute_log"
+        object::new_to a native_failure_class
+        rc=0
+        object::batch_add n 3 "$a" 2> "$native_err" || rc=$?
+        testframework::assert_equal "0" "$rc" "$native_case falls back with shell status"
+        testframework::assert_equal "7" "$(object::get "$a" n)" "$native_case fallback result"
+        testframework::assert_equal "called" "$(cat "$native_fallback_compute_log")" "$native_case recomputes through shell"
+        testframework::assert_equal "${a}:7" "$(cat "$native_log")" "$native_case applies exactly once"
+        testframework::assert_equal "" "$(cat "$native_err")" "$native_case helper stderr is suppressed"
+    done
+
+    original="$(declare -f bs_obj__batch_compute_shell_original)"
+    original="${original/bs_obj__batch_compute_shell_original/bs_obj__batch_compute_shell}"
+    eval "$original"
+    unset -f bs_obj__batch_compute_shell_original
+    unset BS_OBJ_BACKEND
+}
+
+test_native_overflow_falls_back() {
+    local backend rc=0
+    backend="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh")" || {
+        testframework::skip "native obj overflow" "no C compiler / нет компилятора"
+        return 0
+    }
+    export BS_OBJ_BACKEND="$backend"
+    object::class native_overflow
+    object::field native_overflow n 0
+    object::new_to a native_overflow n=9223372036854775807
+    object::batch_add n 1 "$a" || rc=$?
+    testframework::assert_equal "2" "$rc" "native overflow returns the shell error status"
+    testframework::assert_equal "9223372036854775807" "$(object::get "$a" n)" "native overflow leaves object unchanged"
+    unset BS_OBJ_BACKEND
+}
+
 test_integer_helper_rejects_bad_input() {
     local bad rc
     for bad in '' abc 1x ++1 --1 + -; do
@@ -225,6 +380,11 @@ main() {
     testframework::section "Nested mixed sign / Вложенный разные знаки"; test_batch_nested_mixed_sign
     testframework::section "Watcher order / Порядок наблюдателей"; test_batch_watcher_order
     testframework::section "Negative zero / Отрицательный ноль"; test_batch_negative_zero
+    testframework::section "Native batch / Нативный batch"; test_native_batch_matches_shell
+    testframework::section "Native invocation / Вызов нативного backend"; test_native_backend_is_invoked
+    testframework::section "Native failure fallback / Фолбэк при отказе"; test_native_failure_falls_back
+    testframework::section "Native failure classes / Классы отказов"; test_native_failure_classes_fall_back_once
+    testframework::section "Native overflow / Нативное переполнение"; test_native_overflow_falls_back
     testframework::section "Integer helper bad input / Плохой вход целого помощника"; test_integer_helper_rejects_bad_input
     rm -rf "${T:?}"
     testframework::summary

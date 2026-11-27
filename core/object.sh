@@ -1306,6 +1306,79 @@ bs_obj_backend() {
 }
 
 # @private
+# @description Вычислить batch через OBJ1 helper в массив результатов вызывающего;
+#   успех только после полной проверки кадрирования, количества и диапазона всех строк.
+#   Не менять __bs_obj_d: черновики уже принадлежат вызывающему batch_add.
+#   Compute the batch through the OBJ1 helper into the caller's result array;
+#   success requires valid framing, count and range for every line. Do not change
+#   __bs_obj_d: the scratch arrays already belong to the calling batch_add.
+# @returns 0 ok / 1 helper недоступен, отказал или дал плохой результат / unavailable, failed or malformed
+bs_obj__batch_compute_native() {
+  # Командная подстановка срезает конечные переводы строк. Sentinel без своего
+  # перевода строки сохраняет кадр helper'а; статус pipeline записан в sentinel,
+  # поэтому strict mode не прерывает управление до решения о fallback.
+  # Command substitution cuts trailing newlines. A sentinel without its own final
+  # newline preserves the helper framing; the pipeline status is encoded in it so
+  # strict mode cannot bypass the fallback decision.
+  __bs_obj_native_capture=$(
+    if {
+      printf 'OBJ1\n%s\n' "$__bs_obj_bn"
+      __bs_obj_native_input_i=0
+      while [ "$__bs_obj_native_input_i" -lt "$__bs_obj_bn" ]; do
+        bs_data_get_at "$__bs_obj_vals" "$__bs_obj_native_input_i"
+        printf '%s %s\n' "$__bs_dat_cur" "$__bs_obj_delta"
+        __bs_obj_native_input_i=$((__bs_obj_native_input_i + 1))
+      done
+    } | "${BS_OBJ_BACKEND:-}" add 2>/dev/null; then
+      __bs_obj_native_status=0
+    else
+      __bs_obj_native_status=$?
+    fi
+    printf '\n__BS_OBJ_NATIVE_END__:%s' "$__bs_obj_native_status"
+  )
+
+  __bs_obj_native_suffix=${__bs_obj_native_capture##*"
+"}
+  [ "$__bs_obj_native_suffix" = '__BS_OBJ_NATIVE_END__:0' ] || return 1
+  # Убрать ровно sentinel и один separator newline перед ним. Остаток — stdout
+  # helper'а без изменений, включая отсутствие или лишние конечные переводы строк.
+  # Remove exactly the sentinel and its one separator newline. The remainder is
+  # the helper's stdout unchanged, including missing or extra final newlines.
+  __bs_obj_native_payload=${__bs_obj_native_capture%"
+$__bs_obj_native_suffix"}
+  [ "${#__bs_obj_native_payload}" -le $((__bs_obj_bn * 21)) ] || return 1
+  case "$__bs_obj_native_payload" in
+    *"
+") ;;
+    *) return 1 ;;
+  esac
+  __bs_obj_native_text=${__bs_obj_native_payload%"
+"}
+  case "$__bs_obj_native_text" in
+    *"
+
+"*|"
+"*|*"
+") return 1 ;;
+  esac
+
+  bs_arr_from_lines "$__bs_obj_out" "$__bs_obj_native_text" || return 1
+  bs_data_len_of "$__bs_obj_out"
+  [ "$__bs_dat_n" -eq "$__bs_obj_bn" ] || return 1
+  __bs_obj_native_i=0
+  while [ "$__bs_obj_native_i" -lt "$__bs_obj_bn" ]; do
+    bs_data_get_at "$__bs_obj_out" "$__bs_obj_native_i"
+    __bs_obj_native_result=$__bs_dat_cur
+    bs_obj__is_int "$__bs_obj_native_result" || return 1
+    bs_obj__decimal "$__bs_obj_native_result"
+    bs_obj__add_i64 "$__bs_obj_dec" 0 || return 1
+    bs_data_put_at "$__bs_obj_out" "$__bs_obj_native_i" "$__bs_obj_sum" || return 1
+    __bs_obj_native_i=$((__bs_obj_native_i + 1))
+  done
+  return 0
+}
+
+# @private
 # @description Единственная фаза shell-арифметики: сложить собранные значения с
 #   дельтой в массив результатов вызывающего; при переполнении вернуть 2, ничего
 #   не применяя / The only shell-arithmetic phase: add the gathered values to the
@@ -1375,7 +1448,15 @@ bs_obj_batch_add() {
 
   if [ "$__bs_obj_failed" -eq 0 ]; then
     bs_data_len_of "$__bs_obj_ids"; __bs_obj_bn=$__bs_dat_n
-    bs_obj__batch_compute_shell || __bs_obj_failed=$?
+    # Нативный backend заменяет только вычисление. Любой отказ или плохой кадр
+    # приводит к полному shell-пересчёту до первой записи в объекты.
+    # The native backend replaces only computation. Any failure or malformed frame
+    # triggers a complete shell recomputation before the first object write.
+    if [ "$(bs_obj_backend)" = obj ] && bs_obj__batch_compute_native; then
+      :
+    else
+      bs_obj__batch_compute_shell || __bs_obj_failed=$?
+    fi
   fi
 
   if [ "$__bs_obj_failed" -eq 0 ]; then
