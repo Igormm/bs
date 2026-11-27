@@ -349,6 +349,23 @@ test_batch_negative_zero() {
     object::batch_add n 0 "$b"
     testframework::assert_equal "0" "$(object::get "$b" n)" "-0 field plus 0 delta stores signless 0"
 }
+
+batch_nested_fail_watch() {
+    object::batch_add n 1 dead 2>/dev/null || :
+}
+
+test_batch_nested_watcher_failure() {
+    object::class batch_nested_fail
+    object::field batch_nested_fail n 0
+    object::watch batch_nested_fail n batch_nested_fail_watch
+    object::new_to a batch_nested_fail
+    object::new_to b batch_nested_fail
+    local rc=0
+    object::batch_add n 1 "$a" "$b" || rc=$?
+    testframework::assert_equal "0" "$rc" "ignored nested failure does not fail outer batch"
+    testframework::assert_equal "1" "$(object::get "$a" n)" "outer first value survives nested failure"
+    testframework::assert_equal "1" "$(object::get "$b" n)" "outer second value survives nested failure"
+}
 ```
 
 Call `test_batch_nested_watcher` from `testobjbatchunit.sh` `main`.
@@ -375,8 +392,9 @@ testframework::assert_command 'declare -f object::backend >/dev/null' "backend a
 
 Call `test_backend_shell`, `test_batch_add_shell`, `test_batch_atomic_validation`,
 `test_batch_rejects_unsupported_fields`,
-`test_batch_rejects_bad_numbers_atomically`, `test_batch_nested_watcher` and
-`test_batch_negative_zero` from the test `main`.
+`test_batch_rejects_bad_numbers_atomically`, `test_batch_nested_watcher`,
+`test_batch_nested_watcher_failure` and `test_batch_negative_zero` from the test
+`main`.
 
 - [ ] **Step 2: Run tests and verify RED**
 
@@ -521,6 +539,7 @@ bs_obj_batch_add() {
             eval "__bs_obj_ban_${__bs_obj_d}=\${__bs_obj_bn}"
             eval "__bs_obj_baf_${__bs_obj_d}=\${__bs_obj_field}"
             eval "__bs_obj_bad_${__bs_obj_d}=\${__bs_obj_delta}"
+            eval "__bs_obj_bafail_${__bs_obj_d}=\${__bs_obj_failed}"
             if bs_obj_set "$__bs_obj_apply_id" "$__bs_obj_field" "$__bs_obj_apply_value"; then
                 __bs_obj_barc=0
             else
@@ -533,6 +552,7 @@ bs_obj_batch_add() {
             eval "__bs_obj_bn=\${__bs_obj_ban_${__bs_obj_d}}"
             eval "__bs_obj_field=\${__bs_obj_baf_${__bs_obj_d}}"
             eval "__bs_obj_delta=\${__bs_obj_bad_${__bs_obj_d}}"
+            eval "__bs_obj_failed=\${__bs_obj_bafail_${__bs_obj_d}}"
             if [ "$__bs_obj_barc" -ne 0 ]; then
                 __bs_obj_failed=$__bs_obj_barc
                 break
