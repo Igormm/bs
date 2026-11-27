@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Public API remains `object::*`; native helper name is `obj`.
-- `core/object.sh` remains `@shell posix`: no `local`, arrays, `[[ ]]`, `(( ))`, process substitution or shell-specific variables.
+- `core/object.sh` remains `@shell posix`: no `local`, arrays, `[[ ]]`, Bash-only `((...))` commands, process substitution or shell-specific variables. New signed 64-bit arithmetic uses decimal strings, not full-width shell arithmetic expansion.
 - Existing 33 object functions and aliases remain backward compatible.
 - Objects remain process-local; subshell mutations remain isolated.
 - All callbacks, contracts, inheritance, delegation, properties, watchers and lifetime stay in shell.
@@ -313,18 +313,41 @@ Add a nested-watcher regression for depth-safe apply loops:
 
 ```bash
 batch_nested_watch() {
-    if [[ "$4" == 2 ]]; then object::batch_add n 10 "$1"; fi
+    if [[ "$4" == 2 && "${batch_nested_fired:-0}" == 0 ]]; then
+        batch_nested_fired=1
+        object::batch_add n 10 "$1"
+    fi
 }
 
 test_batch_nested_watcher() {
+    batch_nested_fired=0
     object::class batch_nested
     object::field batch_nested n 0
     object::watch batch_nested n batch_nested_watch
     object::new_to a batch_nested
     object::new_to b batch_nested
-    object::batch_add n 1 "$a" "$b"
+    object::batch_add n 2 "$a" "$b"
     testframework::assert_equal "12" "$(object::get "$a" n)" "nested watcher batch completes"
     testframework::assert_equal "2" "$(object::get "$b" n)" "outer batch loop index survives nested call"
+}
+```
+
+The outer delta is 2 so the first watcher sees value 2. The one-shot guard
+ensures exactly one nested batch; otherwise the second outer write would also
+trigger `+10`.
+
+Add a negative-zero canonicalization regression:
+
+```bash
+test_batch_negative_zero() {
+    object::class batch_negzero
+    object::field batch_negzero n 0
+    object::new_to a batch_negzero n=-0
+    object::batch_add n -0 "$a"
+    testframework::assert_equal "0" "$(object::get "$a" n)" "-0 field plus -0 delta stores signless 0"
+    object::new_to b batch_negzero n=-0
+    object::batch_add n 0 "$b"
+    testframework::assert_equal "0" "$(object::get "$b" n)" "-0 field plus 0 delta stores signless 0"
 }
 ```
 
@@ -352,8 +375,8 @@ testframework::assert_command 'declare -f object::backend >/dev/null' "backend a
 
 Call `test_backend_shell`, `test_batch_add_shell`, `test_batch_atomic_validation`,
 `test_batch_rejects_unsupported_fields`,
-`test_batch_rejects_bad_numbers_atomically` and `test_batch_nested_watcher` from
-the test `main`.
+`test_batch_rejects_bad_numbers_atomically`, `test_batch_nested_watcher` and
+`test_batch_negative_zero` from the test `main`.
 
 - [ ] **Step 2: Run tests and verify RED**
 
@@ -362,6 +385,11 @@ Run: `./bs run tests/unit/testobjbatchunit.sh`
 Expected: FAIL because `object::batch_add` and `object::backend` do not exist.
 
 - [ ] **Step 3: Implement POSIX integer helpers**
+
+Full-width shell arithmetic is not portable across the POSIX tier: mksh may use
+32-bit arithmetic, ksh93 may use floating point, and zsh/bash-family shells can
+wrap, saturate or truncate 19-digit literals. Implement the helpers as decimal
+string operations; only single-digit/counting arithmetic may use `$((...))`.
 
 Add before the public API section:
 
@@ -388,29 +416,20 @@ bs_obj__decimal() {
         __bs_obj_dec=${__bs_obj_dec#0}
     done
     [ -n "$__bs_obj_dec" ] || __bs_obj_dec=0
+    # Ноль не имеет знака / Zero has no sign
+    if [ "$__bs_obj_dec" = 0 ]; then __bs_obj_sign=''; fi
     __bs_obj_dec=${__bs_obj_sign}${__bs_obj_dec}
 }
 ```
 
-Add checked addition using canonical decimal strings and explicit
-`INT64_MAX=9223372036854775807`, `INT64_MIN=-9223372036854775808`
-comparisons before arithmetic expansion; overflow returns 2:
-
-```sh
-bs_obj__add_i64() {
-    bs_obj__decimal "$1"; __bs_obj_a=$__bs_obj_dec
-    bs_obj__decimal "$2"; __bs_obj_b=$__bs_obj_dec
-    if [ "$__bs_obj_b" -gt 0 ]; then
-        __bs_obj_room=$((9223372036854775807 - __bs_obj_b))
-        [ "$__bs_obj_a" -gt "$__bs_obj_room" ] && return 2
-    elif [ "$__bs_obj_b" -lt 0 ]; then
-        __bs_obj_room=$((-9223372036854775808 - __bs_obj_b))
-        [ "$__bs_obj_a" -lt "$__bs_obj_room" ] && return 2
-    fi
-    __bs_obj_sum=$((__bs_obj_a + __bs_obj_b))
-    return 0
-}
-```
+Add magnitude compare/reverse/add/sub helpers, an explicit signed-64-bit range
+check against `9223372036854775807` / `-9223372036854775808`, and the private
+checked-addition contract `bs_obj__add_i64 A B`: canonicalize and range-check both
+operands, add/subtract decimal magnitudes, then canonicalize and range-check the
+result. On success it returns 0 with the canonical result in `__bs_obj_sum`; on
+invalid input, an out-of-range operand or overflow it returns 2. Callers may
+consume `__bs_obj_sum` only after status 0. Task 3 uses the same helper to
+canonicalize and range-check native results.
 
 - [ ] **Step 4: Implement backend query and batch fallback**
 
@@ -493,12 +512,29 @@ bs_obj_batch_add() {
         while [ "$__bs_obj_i" -lt "$__bs_obj_bn" ]; do
             bs_data_get_at "$__bs_obj_ids" "$__bs_obj_i"; __bs_obj_apply_id=$__bs_dat_cur
             bs_data_get_at "$__bs_obj_out" "$__bs_obj_i"; __bs_obj_apply_value=$__bs_dat_cur
-            eval "__bs_obj_apply_save_${__bs_obj_d}=\$__bs_obj_i"
+            # Watchers are user code and may recursively call bs_obj_batch_add.
+            # Save/restore the entire outer context by depth, not only the index.
+            eval "__bs_obj_bai_${__bs_obj_d}=\${__bs_obj_i}"
+            eval "__bs_obj_baid_${__bs_obj_d}=\${__bs_obj_ids}"
+            eval "__bs_obj_bav_${__bs_obj_d}=\${__bs_obj_vals}"
+            eval "__bs_obj_bao_${__bs_obj_d}=\${__bs_obj_out}"
+            eval "__bs_obj_ban_${__bs_obj_d}=\${__bs_obj_bn}"
+            eval "__bs_obj_baf_${__bs_obj_d}=\${__bs_obj_field}"
+            eval "__bs_obj_bad_${__bs_obj_d}=\${__bs_obj_delta}"
             if bs_obj_set "$__bs_obj_apply_id" "$__bs_obj_field" "$__bs_obj_apply_value"; then
-                eval "__bs_obj_i=\$__bs_obj_apply_save_${__bs_obj_d}"
+                __bs_obj_barc=0
             else
-                __bs_obj_failed=$?
-                eval "__bs_obj_i=\$__bs_obj_apply_save_${__bs_obj_d}"
+                __bs_obj_barc=$?
+            fi
+            eval "__bs_obj_i=\${__bs_obj_bai_${__bs_obj_d}}"
+            eval "__bs_obj_ids=\${__bs_obj_baid_${__bs_obj_d}}"
+            eval "__bs_obj_vals=\${__bs_obj_bav_${__bs_obj_d}}"
+            eval "__bs_obj_out=\${__bs_obj_bao_${__bs_obj_d}}"
+            eval "__bs_obj_bn=\${__bs_obj_ban_${__bs_obj_d}}"
+            eval "__bs_obj_field=\${__bs_obj_baf_${__bs_obj_d}}"
+            eval "__bs_obj_delta=\${__bs_obj_bad_${__bs_obj_d}}"
+            if [ "$__bs_obj_barc" -ne 0 ]; then
+                __bs_obj_failed=$__bs_obj_barc
                 break
             fi
             __bs_obj_i=$((__bs_obj_i + 1))
