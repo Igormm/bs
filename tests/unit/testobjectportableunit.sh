@@ -507,6 +507,42 @@ bs_obj_call "$c0" hit 2>&1 | grep -q "delegation limit" && printf yes')" "${sh_n
     done < <(testframework::posix_shells)
 }
 
+test_batch_fallback() {
+    local sh_bin sh_name
+    while IFS= read -r sh_bin; do
+        sh_name="${sh_bin##*/}"
+        eq "11|1|shell" "$(probe "${sh_bin}" '
+bs_obj_class batch_portable
+bs_obj_field batch_portable n 0
+bs_obj_new_to a batch_portable n=7
+bs_obj_new_to b batch_portable n=-3
+bs_obj_batch_add n 4 "$a" "$b"
+printf "%s|%s|%s" "$(bs_obj_get "$a" n)" "$(bs_obj_get "$b" n)" "$(bs_obj_backend)"')" "${sh_name}: batch_add shell fallback"
+        eq "rc=1|7|rc=2|7|rc=3|7|rc=2|7" "$(probe "${sh_bin}" '
+bs_obj_class batch_rej
+bs_obj_field batch_rej n 7
+bs_obj_field batch_rej secret s
+bs_obj_private batch_rej secret
+bs_obj_new_to a batch_rej
+bs_obj_batch_add n 1 "$a" dead 2>/dev/null; printf "rc=%s|" "$?"
+printf "%s|" "$(bs_obj_get "$a" n)"
+bs_obj_batch_add n 9223372036854775808 "$a" 2>/dev/null; printf "rc=%s|" "$?"
+printf "%s|" "$(bs_obj_get "$a" n)"
+bs_obj_batch_add secret 1 "$a" 2>/dev/null; printf "rc=%s|" "$?"
+printf "%s|" "$(bs_obj_get "$a" n)"
+bs_obj_batch_add n 9223372036854775807 "$a" 2>/dev/null; printf "rc=%s|" "$?"
+bs_obj_get "$a" n')" "${sh_name}: batch rejections are atomic in every shell"
+        eq "0|0" "$(probe "${sh_bin}" '
+bs_obj_class batch_zero
+bs_obj_field batch_zero n 0
+bs_obj_new_to a batch_zero n=-0
+bs_obj_new_to b batch_zero n=-0
+bs_obj_batch_add n -0 "$a"
+bs_obj_batch_add n 0 "$b"
+printf "%s|%s" "$(bs_obj_get "$a" n)" "$(bs_obj_get "$b" n)"')" "${sh_name}: negative zero canonicalizes to signless 0"
+    done < <(testframework::posix_shells)
+}
+
 main() {
     T="$(mktemp -d)"
     mkdir -p "${T}/h"
@@ -520,6 +556,7 @@ main() {
     testframework::section "Delegation / Делегирование"; test_delegation
     testframework::section "Identity and lifetime / Идентичность и время жизни"; test_identity_and_lifetime
     testframework::section "Review regressions / Регрессии обзора"; test_review_regressions
+    testframework::section "Batch fallback / Пакетный shell"; test_batch_fallback
     testframework::section "Aliases / Псевдонимы"; test_aliases
     rm -rf "${T:?}"
     testframework::summary
