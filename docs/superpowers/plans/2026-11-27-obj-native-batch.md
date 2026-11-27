@@ -715,10 +715,13 @@ versioned header; one explicit batch means one helper process.
 Command substitution strips trailing newlines, so a naïve
 `result=$(helper)` capture cannot distinguish valid output from missing or extra
 line terminators. Preserve framing with an unambiguous sentinel appended after
-the pipeline, encode the pipeline status in that sentinel, remove exactly the
-sentinel and its one separator newline, then require the captured helper output
-to end in a newline. The sentinel text must contain a non-decimal marker so it
-cannot collide with a valid result line. Do not use `eval` on helper output.
+the pipeline, encode the pipeline status in that sentinel, and remove exactly the
+sentinel and its one separator newline. Capture a non-zero pipeline status in an
+`if/else` inside the command substitution so strict mode cannot abort before the
+fallback decision. Then require the captured helper output to end in a newline,
+remove exactly that one final newline for parsing, and reject any remaining blank
+line. The sentinel text must contain a non-decimal marker so it cannot collide
+with a valid result line. Do not use `eval` on helper output.
 
 After framing validation:
 
