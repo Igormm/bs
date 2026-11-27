@@ -21,6 +21,7 @@
 - Helper protocol is text `OBJ1`, record count, then `value delta` lines; output is one decimal result per line.
 - Input limit: 16 MiB and 1 000 000 records; signed 64-bit addition must reject overflow.
 - Backend is opt-in through absolute executable `BS_OBJ_BACKEND`; no auto-build and no per-scalar-call helper.
+- Native stdout is bounded by an optional POSIX `head -c` filter before command-substitution capture; missing/failing filter falls back to shell.
 - No compiler means deterministic shell fallback and an explicit test skip for native-only checks.
 - No packaging changes in this plan; installed copies use externally supplied `BS_OBJ_BACKEND`.
 - Run syntax, ShellCheck, docs-code and full tests before release.
@@ -773,9 +774,15 @@ The invocation-marker wrapper must count only `add` invocations. Version 1 does
 process receives the versioned `OBJ1` header, preserving one helper process per
 explicit batch. `obj --version` remains an explicit command covered by Task 1.
 
-Call all native tests from `testobjbatchunit.sh` `main`. Every native-only test
-must build the helper first and call `testframework::skip` with a bilingual
+Call all native tests from `testobjbatchunit.sh` `main`. Tests that use only
+shell-script fake backends must run without a compiler. Only tests that execute
+the real C helper build it first and call `testframework::skip` with a bilingual
 reason when no compiler is available; none may return silently.
+
+Add compiler-independent regressions where a fake helper prints
+`$(touch <marker>)` and where a Bash helper exports `SHELLOPTS`, prints malformed
+output and exits non-zero. The marker must not be created, fallback must apply
+the shell value, and caller `errexit` must remain enabled.
 
 - [ ] **Step 2: Run tests and verify RED**
 
@@ -790,11 +797,13 @@ the marker test is mandatory.
 After Task 2 validation, set `__bs_obj_bn` from the ID array. Add a private
 `bs_obj__batch_compute_native` that fills the caller's `objB<d>Out` and returns 0
 only for a completely valid native result; return 1 for every unavailable,
-non-zero, malformed, wrong-count or out-of-range result. `bs_obj_batch_add` uses
-it only when `bs_obj_backend` prints `obj`, otherwise it calls
-`bs_obj__batch_compute_shell`. If the native computation returns non-zero, clear
-or overwrite partial output by running the Task 2 shell computation before any
-apply-phase write.
+non-zero, malformed, wrong-count or out-of-range result. Update the module
+`@tier` comment to state that core object operations use builtins and the native
+path has optional `obj`/POSIX `head` probes; neither is a runtime requirement.
+`bs_obj_batch_add` uses the native computation only when `bs_obj_backend`
+prints `obj`, otherwise it calls `bs_obj__batch_compute_shell`. If the native
+computation returns non-zero, clear or overwrite partial output by running the
+Task 2 shell computation before any apply-phase write.
 
 The native helper receives exactly one `OBJ1` batch:
 
@@ -810,16 +819,18 @@ versioned header; one explicit batch means one helper process.
 
 Command substitution strips trailing newlines, so a naïve
 `result=$(helper)` capture cannot distinguish valid output from missing or extra
-line terminators. Preserve framing with an unambiguous sentinel appended after
-the pipeline, encode the pipeline status in that sentinel, and remove exactly the
-sentinel and its one separator newline. Capture a non-zero pipeline status in an
-`if/else` inside the command substitution so strict mode cannot abort before the
-fallback decision. Then require the captured helper output to end in a newline,
-remove exactly that one final newline for parsing, and reject any remaining blank
-line. The sentinel text must contain a non-decimal marker so it cannot collide
-with a valid result line. Before parsing, reject a payload longer than
-`record_count * 21` characters (the maximum signed-64-bit decimal plus newline).
-Do not use `eval` on helper output.
+line terminators. Preserve framing with an unambiguous sentinel appended by a
+wrapper immediately after the helper, encode the helper status in that sentinel,
+and remove exactly the sentinel and its one separator newline. Capture a
+non-zero helper status in an `if/else` so strict mode cannot abort before the
+fallback decision. Pipe the combined helper+sentinel stream through optional
+POSIX `head -c $((record_count * 21 + 64))` before command substitution; if
+`head` is missing, fails, or cuts off the sentinel, fall back. Then require the
+captured helper output to end in a newline, remove exactly that one final
+newline for parsing, reject any remaining blank line, and enforce the semantic
+payload cap `record_count * 21`. The sentinel text must contain a non-decimal
+marker so it cannot collide with a valid result line. Do not use `eval` on
+helper output.
 
 After framing validation:
 
@@ -841,7 +852,8 @@ Run: `./bs run tests/unit/testobjbatchunit.sh`
 
 Expected: the marker records exactly one `add` invocation; native and shell
 checksums match; boundary, overflow, crash, protocol mismatch, malformed output,
-missing newline, extra-line and out-of-range-result cases pass.
+missing newline, extra-line, oversized-output and out-of-range-result cases
+pass. Fake-helper failure/injection/shell-option tests also pass with `CC=false`.
 
 - [ ] **Step 5: Run portability regression**
 

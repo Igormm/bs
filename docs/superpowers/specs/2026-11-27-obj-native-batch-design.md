@@ -161,7 +161,10 @@ Every result line is newline-terminated and no other stdout bytes are allowed.
 Identifiers stay in shell; the helper never sees object IDs, class names or
 callbacks. The shell integration preserves output framing across command
 substitution, rejects missing/extra terminators, and never evaluates helper
-output as shell code.
+output as shell code. Before capture, an optional POSIX `head -c` filter bounds
+the stream to `record_count * 21 + 64` bytes; a missing filter or truncated
+sentinel falls back to shell. The semantic payload limit remains
+`record_count * 21`.
 
 ### Protocol requirements
 
@@ -196,7 +199,8 @@ updated and rolled-back copies before native support is advertised there.
 
 ## 8. Fallback and error policy
 
-- Missing/unset/non-executable backend: `object::batch_add` uses a shell loop.
+- Missing/unset/non-executable backend or missing optional stream filter:
+  `object::batch_add` uses a shell loop.
 - Protocol/version mismatch, helper crash or malformed output: discard the
   native result and run the shell loop.
 - Helper stderr is always suppressed: the backend is an optional implementation
@@ -213,7 +217,8 @@ updated and rolled-back copies before native support is advertised there.
 - integer parsing rejects signs other than a single leading `-`/`+`, whitespace,
   exponents and trailing junk;
 - overflow is checked before addition;
-- input/output sizes and record counts are bounded;
+- input/output sizes and record counts are bounded; native stdout is capped by
+  an optional POSIX stream filter before command-substitution buffering;
 - no `eval`, generated shell, dynamic sourcing or helper-provided identifiers;
 - temporary files, if needed by tests/builds, use `mktemp` and are cleaned;
 - the helper is never invoked with untrusted class/method names in version 1.
@@ -237,8 +242,10 @@ New `tests/unit/testobjbatchunit.sh` covers:
 10. backend query output.
 
 Portable tests run the shell fallback in bash, zsh, dash, ash, ksh and mksh.
-Native tests build with the discovered compiler and call
-`testframework::skip` when no compiler exists.
+Tests that use only shell-script fake backends run without a compiler, including
+malformed output, injection-shaped output, exported `SHELLOPTS`, framing and
+fallback assertions. Only tests that execute the real C helper build with the
+discovered compiler and call `testframework::skip` when no compiler exists.
 
 ### C protocol tests
 
