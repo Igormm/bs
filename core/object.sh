@@ -1207,14 +1207,14 @@ bs_obj__mag_sub() {
       __bs_obj_db=${__bs_obj_rb%"${__bs_obj_rb#?}"}
       __bs_obj_rb=${__bs_obj_rb#?}
     fi
-    __bs_obj_d=$((__bs_obj_da - __bs_obj_db - __bs_obj_borrow))
-    if [ "$__bs_obj_d" -lt 0 ]; then
-      __bs_obj_d=$((__bs_obj_d + 10))
+    __bs_obj_md=$((__bs_obj_da - __bs_obj_db - __bs_obj_borrow))
+    if [ "$__bs_obj_md" -lt 0 ]; then
+      __bs_obj_md=$((__bs_obj_md + 10))
       __bs_obj_borrow=1
     else
       __bs_obj_borrow=0
     fi
-    __bs_obj_mdiff="${__bs_obj_d}${__bs_obj_mdiff}"
+    __bs_obj_mdiff="${__bs_obj_md}${__bs_obj_mdiff}"
   done
   while [ -n "$__bs_obj_mdiff" ] && [ "${__bs_obj_mdiff#0}" != "$__bs_obj_mdiff" ]; do
     __bs_obj_mdiff=${__bs_obj_mdiff#0}
@@ -1252,6 +1252,8 @@ bs_obj__in_range() {
 # @param $2 b / b
 # @returns 0 ok, сумма в __bs_obj_sum / ok, sum in __bs_obj_sum / 2 переполнение или вне диапазона / overflow or out of range
 bs_obj__add_i64() {
+  bs_obj__is_int "${1-}" || return 2
+  bs_obj__is_int "${2-}" || return 2
   bs_obj__decimal "$1"; __bs_obj_a=$__bs_obj_dec
   bs_obj__decimal "$2"; __bs_obj_b=$__bs_obj_dec
   bs_obj__in_range "$__bs_obj_a" || return 2
@@ -1382,12 +1384,12 @@ bs_obj_batch_add() {
       bs_data_get_at "$__bs_obj_ids" "$__bs_obj_i"; __bs_obj_apply_id=$__bs_dat_cur
       bs_data_get_at "$__bs_obj_out" "$__bs_obj_i"; __bs_obj_apply_value=$__bs_dat_cur
       # Наблюдатель — пользовательский код: он может вложить свой bs_obj_batch_add,
-      # который затрёт индекс, имена черновиков, счётчик, поле и дельту. Весь контекст
-      # сохраняется по глубине и возвращается после вызова (как у других обратных вызовов).
+      # который затрёт индекс, имена черновиков, счётчик, поле, дельту и статус. Весь
+      # контекст сохраняется по глубине и возвращается после вызова (как у других обратных вызовов).
       # The watcher is user code: it may nest its own bs_obj_batch_add, which clobbers
-      # the index, the scratch names, the count, the field and the delta. The whole
-      # context is saved by depth and taken back after the call (as for the model's
-      # other callbacks).
+      # the index, the scratch names, the count, the field, the delta and the status.
+      # The whole context is saved by depth and taken back after the call (as for the
+      # model's other callbacks).
       eval "__bs_obj_bai_${__bs_obj_d}=\${__bs_obj_i}"
       eval "__bs_obj_baid_${__bs_obj_d}=\${__bs_obj_ids}"
       eval "__bs_obj_bav_${__bs_obj_d}=\${__bs_obj_vals}"
@@ -1395,6 +1397,7 @@ bs_obj_batch_add() {
       eval "__bs_obj_ban_${__bs_obj_d}=\${__bs_obj_bn}"
       eval "__bs_obj_baf_${__bs_obj_d}=\${__bs_obj_field}"
       eval "__bs_obj_bad_${__bs_obj_d}=\${__bs_obj_delta}"
+      eval "__bs_obj_bafail_${__bs_obj_d}=\${__bs_obj_failed}"
       if bs_obj_set "$__bs_obj_apply_id" "$__bs_obj_field" "$__bs_obj_apply_value"; then
         __bs_obj_barc=0
       else
@@ -1407,6 +1410,7 @@ bs_obj_batch_add() {
       eval "__bs_obj_bn=\${__bs_obj_ban_${__bs_obj_d}}"
       eval "__bs_obj_field=\${__bs_obj_baf_${__bs_obj_d}}"
       eval "__bs_obj_delta=\${__bs_obj_bad_${__bs_obj_d}}"
+      eval "__bs_obj_failed=\${__bs_obj_bafail_${__bs_obj_d}}"
       if [ "$__bs_obj_barc" -ne 0 ]; then
         __bs_obj_failed=$__bs_obj_barc
         break

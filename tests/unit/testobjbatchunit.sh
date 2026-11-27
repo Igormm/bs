@@ -25,6 +25,12 @@ test_backend_shell() {
     testframework::assert_equal "shell" "$(object::backend)" "relative backend rejected"
     BS_OBJ_BACKEND="$T"
     testframework::assert_equal "shell" "$(object::backend)" "directory is not an executable backend"
+    BS_OBJ_BACKEND="${T}/missing-obj"
+    testframework::assert_equal "shell" "$(object::backend)" "missing backend rejected"
+    : > "${T}/not-executable-obj"
+    BS_OBJ_BACKEND="${T}/not-executable-obj"
+    testframework::assert_equal "shell" "$(object::backend)" "non-executable backend rejected"
+    unset BS_OBJ_BACKEND
 }
 
 test_batch_add_shell() {
@@ -48,6 +54,9 @@ test_batch_atomic_validation() {
     object::batch_add n 1 "$a" dead 2>/dev/null || rc=$?
     testframework::assert_equal "1" "$rc" "dead object status"
     testframework::assert_equal "1" "$(object::get "$a" n)" "no partial update"
+    rc=0; object::batch_add missing 1 "$a" 2>/dev/null || rc=$?
+    testframework::assert_equal "1" "$rc" "unknown field status"
+    testframework::assert_equal "1" "$(object::get "$a" n)" "unknown field leaves value unchanged"
 }
 
 rules_get() { printf '0\n'; }
@@ -95,13 +104,9 @@ test_batch_rejects_bad_numbers_atomically() {
 }
 
 # Наблюдатель вкладывает один batch_add, когда внешняя запись даёт значение 2.
-# Одноразовый guard гарантирует ровно один вложенный вызов (иначе второй объект
-# тоже получил бы +10). Внешняя дельта 2: первая запись 0->2 запускает вложенный
-# batch_add n 10 (0+2+10=12), вторая запись 0->2 остаётся 2.
-# The watcher nests one batch_add when the outer write produces value 2. A one-shot
-# guard guarantees exactly one nested call (otherwise the second object would also
-# get +10). Outer delta 2: the first write 0->2 triggers the nested batch_add n 10
-# (0+2+10=12); the second write 0->2 stays 2.
+# Одноразовый guard гарантирует ровно один вложенный вызов. Внешняя дельта 2.
+# The watcher nests one batch_add when the outer write produces value 2; a one-shot
+# guard guarantees exactly one nested call. Outer delta 2.
 batch_nested_watch() {
     if [[ "$4" == 2 && "${batch_nested_fired:-0}" == 0 ]]; then
         batch_nested_fired=1
@@ -121,6 +126,52 @@ test_batch_nested_watcher() {
     testframework::assert_equal "2" "$(object::get "$b" n)" "outer batch loop index survives nested call"
 }
 
+# Вложенный batch с отрицательной дельтой проверяет, что вычитание не портит
+# модульную глубину __bs_obj_d (иначе вложенность ломается в strict mode).
+# A nested batch with a negative delta proves subtraction does not clobber the
+# module-wide depth __bs_obj_d (otherwise nesting breaks under strict mode).
+batch_nested_mixed_watch() {
+    if [[ "$4" == 2 && "${batch_nested_mixed_fired:-0}" == 0 ]]; then
+        batch_nested_mixed_fired=1
+        object::batch_add n -3 "$1"
+    fi
+}
+
+test_batch_nested_mixed_sign() {
+    batch_nested_mixed_fired=0
+    object::class batch_nested_mixed
+    object::field batch_nested_mixed n 0
+    object::watch batch_nested_mixed n batch_nested_mixed_watch
+    object::new_to a batch_nested_mixed
+    object::new_to b batch_nested_mixed
+    local rc=0
+    object::batch_add n 2 "$a" "$b" || rc=$?
+    testframework::assert_equal "0" "$rc" "mixed-sign nested batch succeeds under strict mode"
+    testframework::assert_equal "-1" "$(object::get "$a" n)" "mixed-sign nested value applied"
+    testframework::assert_equal "2" "$(object::get "$b" n)" "outer loop survives mixed-sign nested call"
+    testframework::assert_equal "0" "$__bs_obj_d" "subtraction preserves callback depth"
+}
+
+# Наблюдатель пишет ID:НОВОЕ; порядок строк — порядок применения, значения — новые.
+# The watcher logs ID:NEW; line order is the apply order, values are the new ones.
+batch_order_watch() {
+    printf '%s:%s\n' "$1" "$4" >> "${T}/watcher-order"
+}
+
+test_batch_watcher_order() {
+    object::class batch_watch_order
+    object::field batch_watch_order n 0
+    object::watch batch_watch_order n batch_order_watch
+    object::new_to a batch_watch_order n=1
+    object::new_to b batch_watch_order n=2
+    : > "${T}/watcher-order"
+    object::batch_add n 3 "$a" "$b"
+    testframework::assert_equal "${a}:4
+${b}:5" "$(cat "${T}/watcher-order")" "watcher order and new values"
+    testframework::assert_equal "4" "$(object::get "$a" n)" "first watched value"
+    testframework::assert_equal "5" "$(object::get "$b" n)" "second watched value"
+}
+
 test_batch_negative_zero() {
     object::class batch_negzero
     object::field batch_negzero n 0
@@ -132,6 +183,36 @@ test_batch_negative_zero() {
     testframework::assert_equal "0" "$(object::get "$b" n)" "-0 field plus 0 delta stores signless 0"
 }
 
+# Наблюдатель игнорирует провал вложенного batch: внешний не должен наследовать
+# его ненулевой статус, если все внешние значения применены.
+# The watcher ignores a failing nested batch: the outer must not inherit its
+# non-zero status when every outer value was applied.
+batch_nested_fail_watch() {
+    object::batch_add n 1 dead 2>/dev/null || :
+}
+
+test_batch_nested_watcher_failure() {
+    object::class batch_nested_fail
+    object::field batch_nested_fail n 0
+    object::watch batch_nested_fail n batch_nested_fail_watch
+    object::new_to a batch_nested_fail
+    object::new_to b batch_nested_fail
+    local rc=0
+    object::batch_add n 1 "$a" "$b" || rc=$?
+    testframework::assert_equal "0" "$rc" "ignored nested failure does not fail outer batch"
+    testframework::assert_equal "1" "$(object::get "$a" n)" "outer first value survives nested failure"
+    testframework::assert_equal "1" "$(object::get "$b" n)" "outer second value survives nested failure"
+}
+
+test_integer_helper_rejects_bad_input() {
+    local bad rc
+    for bad in '' abc 1x ++1 --1 + -; do
+        rc=0
+        bs_obj__add_i64 "$bad" 0 2>/dev/null || rc=$?
+        testframework::assert_equal "2" "$rc" "invalid integer operand rejected: $bad"
+    done
+}
+
 main() {
     T="$(mktemp -d)"
     testframework::section "Backend / Backend"; test_backend_shell
@@ -140,7 +221,11 @@ main() {
     testframework::section "Unsupported fields / Неподдерживаемые поля"; test_batch_rejects_unsupported_fields
     testframework::section "Bad numbers / Плохие числа"; test_batch_rejects_bad_numbers_atomically
     testframework::section "Nested watcher / Вложенный наблюдатель"; test_batch_nested_watcher
+    testframework::section "Nested watcher failure / Провал вложенного наблюдателя"; test_batch_nested_watcher_failure
+    testframework::section "Nested mixed sign / Вложенный разные знаки"; test_batch_nested_mixed_sign
+    testframework::section "Watcher order / Порядок наблюдателей"; test_batch_watcher_order
     testframework::section "Negative zero / Отрицательный ноль"; test_batch_negative_zero
+    testframework::section "Integer helper bad input / Плохой вход целого помощника"; test_integer_helper_rejects_bad_input
     rm -rf "${T:?}"
     testframework::summary
 }

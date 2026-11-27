@@ -540,6 +540,13 @@ bs_obj_new_to b batch_zero n=-0
 bs_obj_batch_add n -0 "$a"
 bs_obj_batch_add n 0 "$b"
 printf "%s|%s" "$(bs_obj_get "$a" n)" "$(bs_obj_get "$b" n)"')" "${sh_name}: negative zero canonicalizes to signless 0"
+        eq "7|-3|0" "$(probe "${sh_bin}" '
+bs_obj_class batch_mixed
+bs_obj_field batch_mixed n 0
+bs_obj_new_to a batch_mixed n=10
+bs_obj_new_to b batch_mixed n=0
+bs_obj_batch_add n -3 "$a" "$b"
+printf "%s|%s|%s" "$(bs_obj_get "$a" n)" "$(bs_obj_get "$b" n)" "$__bs_obj_d"')" "${sh_name}: mixed-sign subtraction preserves callback depth"
     done < <(testframework::posix_shells)
 }
 
