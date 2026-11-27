@@ -142,14 +142,18 @@ obj --version
 obj add < input.batch > output.batch
 ```
 
-`add` input records are fixed-width and ordered after a versioned header:
+`add` uses a versioned text protocol. Integers contain only an optional sign
+and decimal digits, so records are unambiguous line by line:
 
 ```text
-header: magic, protocol version, record count
-record: i64 value, i64 delta
+OBJ1
+<record-count>
+<value> <delta>
+<value> <delta>
+...
 ```
 
-The output contains one `i64 result` per input record in the same order.
+The output contains one decimal `i64` result per input record in the same order.
 Identifiers stay in shell; the helper never sees object IDs, class names or
 callbacks.
 
