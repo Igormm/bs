@@ -294,6 +294,8 @@ test_batch_rejects_bad_numbers_atomically() {
     object::batch_add n 1 "$a" 2>/dev/null || rc=$?
     testframework::assert_equal "2" "$rc" "positive overflow rejected"
     testframework::assert_equal "9223372036854775807" "$(object::get "$a" n)" "overflow leaves value unchanged"
+    rc=0; object::batch_add n 9223372036854775808 "$a" 2>/dev/null || rc=$?
+    testframework::assert_equal "2" "$rc" "out-of-range delta rejected"
     rc=0; object::batch_add n 1 "$b" 2>/dev/null || rc=$?
     testframework::assert_equal "2" "$rc" "non-integer field rejected"
     rc=0; object::batch_add n 1 "$a" "$b" 2>/dev/null || rc=$?
@@ -428,6 +430,7 @@ bs_obj_batch_add() {
     bs_obj__name "$__bs_obj_field" || return 2
     bs_obj__is_int "$__bs_obj_delta" || return 2
     bs_obj__decimal "$__bs_obj_delta"; __bs_obj_delta=$__bs_obj_dec
+    bs_obj__add_i64 "$__bs_obj_delta" 0 || return 2
     [ $# -gt 0 ] || return 0
 
     __bs_obj_d=$((__bs_obj_d + 1))
