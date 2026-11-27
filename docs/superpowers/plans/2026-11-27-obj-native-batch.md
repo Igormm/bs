@@ -1,0 +1,681 @@
+# obj Native Batch Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Add an optional portable C99 batch accelerator named `obj` while keeping `object::*` shell-authoritative and preserving all existing object semantics.
+
+**Architecture:** `core/object.sh` validates objects and fields, gathers integer values, and optionally sends one text batch to `libexec/obj.c`. The helper returns all results before shell applies updates through `object::set`. Missing or failing helpers fall back to the same shell computation. No persistent helper, scalar fork/exec, callbacks in C, FIFO, socket or runtime compilation.
+
+**Tech Stack:** POSIX shell, Bash 4.2+/zsh aliases, C99/libc, existing BS testframework, optional `cc`/`gcc`/`clang`.
+
+**Spec:** `docs/superpowers/specs/2026-11-27-obj-native-batch-design.md`
+
+## Global Constraints
+
+- Public API remains `object::*`; native helper name is `obj`.
+- `core/object.sh` remains `@shell posix`: no `local`, arrays, `[[ ]]`, `(( ))`, process substitution or shell-specific variables.
+- Existing 33 object functions and aliases remain backward compatible.
+- Objects remain process-local; subshell mutations remain isolated.
+- All callbacks, contracts, inheritance, delegation, properties, watchers and lifetime stay in shell.
+- `object::batch_add FIELD DELTA ID...` accepts plain integer fields only; private, readonly and property fields are rejected before any update.
+- Helper protocol is text `OBJ1`, record count, then `value delta` lines; output is one decimal result per line.
+- Input limit: 16 MiB and 1 000 000 records; signed 64-bit addition must reject overflow.
+- Backend is opt-in through absolute executable `BS_OBJ_BACKEND`; no auto-build and no per-scalar-call helper.
+- No compiler means deterministic shell fallback and an explicit test skip for native-only checks.
+- No packaging changes in this plan; installed copies use externally supplied `BS_OBJ_BACKEND`.
+- Run syntax, ShellCheck, docs-code and full tests before release.
+
+## Review Focus
+
+- Malformed/truncated/oversized helper input must produce no partial stdout and status 2.
+- Signed 64-bit boundaries and overflow must match between C and shell fallback.
+- A bad object/field/value anywhere in a batch must leave every object unchanged.
+- Missing, relative, non-executable, crashing or protocol-mismatched helpers must fall back safely.
+- Nested watcher callbacks and strict mode must not clobber batch scratch arrays.
+
+---
+
+### Task 1: C `obj add` protocol and cached builder
+
+**Files:**
+- Create: `libexec/obj.c`
+- Create: `scripts/build_obj_helper.sh`
+- Create: `tests/unit/testobjhelperunit.sh`
+
+**Interfaces:**
+- Consumes: stdin text protocol `OBJ1\n<count>\n<value> <delta>\n...`.
+- Produces: stdout decimal results, one per line; exit 0/2/3.
+- Produces: `obj --version` prints `obj 1`.
+- Produces: builder prints absolute cached binary path, or exits 1 without compiler.
+
+- [ ] **Step 1: Write failing C protocol tests**
+
+Create `tests/unit/testobjhelperunit.sh` with a `T` temp dir, builder lookup, and these literal cases:
+
+```bash
+run_obj() {
+    local input="$1" rc=0
+    printf '%s' "$input" | "$OBJ" add > "${T}/out" 2> "${T}/err" || rc=$?
+    printf '%s' "$rc"
+}
+
+test_version() {
+    testframework::assert_equal "obj 1" "$("$OBJ" --version)" "protocol version"
+}
+
+test_add() {
+    local rc out
+    rc="$(run_obj $'OBJ1\n3\n1 2\n-5 3\n0 0\n')"
+    out="$(<"${T}/out")"
+    testframework::assert_equal "0" "$rc" "valid batch status"
+    testframework::assert_equal $'3\n-2\n0' "$out" "ordered results"
+    testframework::assert_command "[[ ! -s '${T}/err' ]]" "clean stderr"
+}
+
+test_rejections() {
+    local input rc
+    for input in \
+        $'OBJ2\n0\n' \
+        $'OBJ1\nx\n' \
+        $'OBJ1\n2\n1 2\n' \
+        $'OBJ1\n1\n1 2 3\n' \
+        $'OBJ1\n1\n9223372036854775807 1\n' \
+        $'OBJ1\n1\n-9223372036854775808 -1\n' \
+        $'OBJ1\n1000001\n'
+    do
+        rc="$(run_obj "$input")"
+        testframework::assert_equal "2" "$rc" "invalid batch rejected"
+        testframework::assert_command "[[ ! -s '${T}/out' ]]" "no partial stdout"
+    done
+}
+```
+
+The test `main` builds with `sh scripts/build_obj_helper.sh --check`, calls
+`testframework::skip` when no path is returned, then runs the cases.
+
+- [ ] **Step 2: Run tests and verify RED**
+
+Run: `./bs run tests/unit/testobjhelperunit.sh`
+
+Expected: FAIL because `libexec/obj.c` and the builder do not exist.
+
+- [ ] **Step 3: Implement `libexec/obj.c`**
+
+Use this complete parsing/addition core:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define PROTO_VERSION 1
+#define MAX_RECORDS 1000000u
+#define LINE_MAX 128
+
+static int parse_i64(const char *s, int64_t *out) {
+    const unsigned char *p = (const unsigned char *)s;
+    int negative = 0;
+    uint64_t value = 0;
+    uint64_t limit;
+    if (*p == '+' || *p == '-') {
+        negative = (*p == '-');
+        p++;
+    }
+    if (*p < '0' || *p > '9') return 2;
+    limit = negative ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+    while (*p) {
+        unsigned digit;
+        if (*p < '0' || *p > '9') return 2;
+        digit = (unsigned)(*p - '0');
+        if (value > (limit - digit) / 10u) return 2;
+        value = value * 10u + digit;
+        p++;
+    }
+    if (negative) {
+        *out = (value == (uint64_t)INT64_MAX + 1u)
+             ? INT64_MIN : -(int64_t)value;
+    } else {
+        *out = (int64_t)value;
+    }
+    return 0;
+}
+
+static int add_i64(int64_t a, int64_t b, int64_t *out) {
+    if ((b > 0 && a > INT64_MAX - b) ||
+        (b < 0 && a < INT64_MIN - b)) return 2;
+    *out = a + b;
+    return 0;
+}
+
+static int parse_count(const char *s, unsigned *out) {
+    unsigned value = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    if (!*p) return 2;
+    while (*p) {
+        if (*p < '0' || *p > '9') return 2;
+        if (value > (MAX_RECORDS - (unsigned)(*p - '0')) / 10u) return 2;
+        value = value * 10u + (unsigned)(*p - '0');
+        p++;
+    }
+    *out = value;
+    return 0;
+}
+```
+
+`main` must:
+
+1. Print `obj 1` for exactly `--version`.
+2. Accept exactly `add`; otherwise print usage to stderr and return 2.
+3. Read `OBJ1` and count with `fgets(LINE_MAX)`; reject missing newline only when the line fills the buffer.
+4. Allocate `count * sizeof(int64_t)`; count 0 performs no allocation.
+5. For each record, split exactly two whitespace-delimited tokens into buffers of at most 127 bytes, reject a third token, parse both, and check addition overflow.
+6. Store every result; print nothing until all records validate.
+7. Write results with `printf("%lld\n", (long long)results[i])`; any stdout write error returns 3.
+8. Free memory and return 0.
+
+- [ ] **Step 4: Implement `scripts/build_obj_helper.sh`**
+
+Copy the structure of `scripts/build_store_helper.sh` with these exact differences:
+
+```sh
+src="${script_dir}/../libexec/obj.c"
+protocol=1
+cache=${BS_CACHE_DIR:-"${XDG_CACHE_HOME:-"$HOME/.cache"}/bs"}
+cc_version=$("$CC" --version 2>/dev/null | head -n 1 | cksum | awk '{print $1}')
+sum=$(cksum "$src" | awk '{print $1}')
+out="${cache}/obj-${protocol}-${sum}-${CC##*/}-${cc_version}"
+```
+
+Compile with:
+
+```sh
+"$CC" -std=c99 -O2 -Wall -Wextra -o "$tmp" "$src"
+```
+
+Keep `umask 077`, temporary output + `mv`, `--check`, and explicit no-compiler exit 1.
+
+- [ ] **Step 5: Run helper tests and verify GREEN**
+
+Run: `./bs run tests/unit/testobjhelperunit.sh`
+
+Expected: version, valid batch and all rejection cases pass.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add libexec/obj.c scripts/build_obj_helper.sh tests/unit/testobjhelperunit.sh
+git commit -m "feat(object): add portable obj batch helper"
+```
+
+---
+
+### Task 2: Shell fallback and `object::batch_add`
+
+**Files:**
+- Modify: `core/object.sh`
+- Create: `tests/unit/testobjbatchunit.sh`
+- Modify: `tests/unit/testobjectportableunit.sh`
+- Modify: `tests/unit/testobjectunit.sh`
+
+**Interfaces:**
+- Consumes: existing `bs_obj_alive`, `bs_obj__lookup`, `bs_map_get_to`, `bs_arr_*`, `bs_obj_set`.
+- Produces: `bs_obj_backend`, `bs_obj_batch_add`, aliases `object::backend`, `object::batch_add`.
+- Produces: private integer validators/normalizers used by Task 3.
+
+- [ ] **Step 1: Write failing shell fallback tests**
+
+Add to `testobjbatchunit.sh`:
+
+```bash
+test_backend_shell() {
+    unset BS_OBJ_BACKEND
+    testframework::assert_equal "shell" "$(object::backend)" "default backend"
+    BS_OBJ_BACKEND="relative/obj"
+    testframework::assert_equal "shell" "$(object::backend)" "relative backend rejected"
+}
+
+test_batch_add_shell() {
+    object::class BatchCounter
+    object::field BatchCounter count 0
+    object::new_to a BatchCounter count=10
+    object::new_to b BatchCounter count=-2
+    object::batch_add count 5 "$a" "$b"
+    testframework::assert_equal "15" "$(object::get "$a" count)" "first result"
+    testframework::assert_equal "3" "$(object::get "$b" count)" "negative result"
+    object::batch_add count 99
+    testframework::assert_equal "15" "$(object::get "$a" count)" "empty batch is no-op"
+}
+
+test_batch_atomic_validation() {
+    object::class BatchAtomic
+    object::field BatchAtomic n 1
+    object::new_to a BatchAtomic
+    object::new_to b BatchAtomic
+    local rc=0
+    object::batch_add n 1 "$a" dead 2>/dev/null || rc=$?
+    testframework::assert_equal "1" "$rc" "dead object status"
+    testframework::assert_equal "1" "$(object::get "$a" n)" "no partial update"
+}
+```
+
+Add a portable fallback probe to `testobjectportableunit.sh` for every shell:
+
+```sh
+bs_obj_class Batch
+bs_obj_field Batch n 0
+bs_obj_new_to a Batch n=7
+bs_obj_new_to b Batch n=-3
+bs_obj_batch_add n 4 "$a" "$b"
+printf "%s|%s|%s" "$(bs_obj_get "$a" n)" "$(bs_obj_get "$b" n)" "$(bs_obj_backend)"
+```
+
+Expected literal: `11|1|shell`.
+
+Add alias assertions to `testobjectunit.sh`:
+
+```bash
+testframework::assert_command 'declare -f object::batch_add >/dev/null' "batch_add alias exists"
+testframework::assert_command 'declare -f object::backend >/dev/null' "backend alias exists"
+```
+
+- [ ] **Step 2: Run tests and verify RED**
+
+Run: `./bs run tests/unit/testobjbatchunit.sh`
+
+Expected: FAIL because `object::batch_add` and `object::backend` do not exist.
+
+- [ ] **Step 3: Implement POSIX integer helpers**
+
+Add before the public API section:
+
+```sh
+bs_obj__is_int() {
+    __bs_obj_int=${1-}
+    case $__bs_obj_int in ''|*[!0-9+-]*) return 1 ;; esac
+    case $__bs_obj_int in
+        -*|+*) __bs_obj_digits=${__bs_obj_int#?} ;;
+        *) __bs_obj_digits=$__bs_obj_int ;;
+    esac
+    case $__bs_obj_digits in ''|*[!0-9]*) return 1 ;; esac
+    return 0
+}
+
+bs_obj__decimal() {
+    __bs_obj_dec=${1-}
+    __bs_obj_sign=''
+    case $__bs_obj_dec in
+        -*) __bs_obj_sign=-; __bs_obj_dec=${__bs_obj_dec#-} ;;
+        +*) __bs_obj_dec=${__bs_obj_dec#+} ;;
+    esac
+    while [ -n "$__bs_obj_dec" ] && [ "${__bs_obj_dec#0}" != "$__bs_obj_dec" ]; do
+        __bs_obj_dec=${__bs_obj_dec#0}
+    done
+    [ -n "$__bs_obj_dec" ] || __bs_obj_dec=0
+    __bs_obj_dec=${__bs_obj_sign}${__bs_obj_dec}
+}
+```
+
+Add checked addition using canonical decimal strings and explicit
+`INT64_MAX=9223372036854775807`, `INT64_MIN=-9223372036854775808`
+comparisons before arithmetic expansion; overflow returns 2:
+
+```sh
+bs_obj__add_i64() {
+    bs_obj__decimal "$1"; __bs_obj_a=$__bs_obj_dec
+    bs_obj__decimal "$2"; __bs_obj_b=$__bs_obj_dec
+    if [ "$__bs_obj_b" -gt 0 ]; then
+        __bs_obj_room=$((9223372036854775807 - __bs_obj_b))
+        [ "$__bs_obj_a" -gt "$__bs_obj_room" ] && return 2
+    elif [ "$__bs_obj_b" -lt 0 ]; then
+        __bs_obj_room=$((-9223372036854775808 - __bs_obj_b))
+        [ "$__bs_obj_a" -lt "$__bs_obj_room" ] && return 2
+    fi
+    __bs_obj_sum=$((__bs_obj_a + __bs_obj_b))
+    return 0
+}
+```
+
+- [ ] **Step 4: Implement backend query and batch fallback**
+
+Implement `bs_obj_backend` exactly as:
+
+```sh
+bs_obj_backend() {
+    case ${BS_OBJ_BACKEND:-} in
+        /*) if [ -x "$BS_OBJ_BACKEND" ]; then printf 'obj\n'; return 0; fi ;;
+    esac
+    printf 'shell\n'
+}
+```
+
+Implement `bs_obj_batch_add` with this complete POSIX data flow:
+
+```sh
+bs_obj_batch_add() {
+    [ $# -ge 2 ] || return 2
+    __bs_obj_field=$1
+    __bs_obj_delta=$2
+    shift 2
+    bs_obj__name "$__bs_obj_field" || return 2
+    bs_obj__is_int "$__bs_obj_delta" || return 2
+    bs_obj__decimal "$__bs_obj_delta"; __bs_obj_delta=$__bs_obj_dec
+    [ $# -gt 0 ] || return 0
+
+    __bs_obj_d=$((__bs_obj_d + 1))
+    __bs_obj_ids="objB${__bs_obj_d}Ids"
+    __bs_obj_vals="objB${__bs_obj_d}Vals"
+    __bs_obj_out="objB${__bs_obj_d}Out"
+    bs_arr_new "$__bs_obj_ids"
+    bs_arr_new "$__bs_obj_vals"
+    bs_arr_new "$__bs_obj_out"
+    __bs_obj_failed=0
+
+    for __bs_obj_id in "$@"; do
+        bs_obj_alive "$__bs_obj_id" || { __bs_obj_failed=1; break; }
+        bs_map_get_to "objI${__bs_obj_id#o}" class __bs_obj_bc || { __bs_obj_failed=1; break; }
+        if bs_obj__lookup "$__bs_obj_bc" pr "$__bs_obj_field" ||
+           bs_obj__lookup "$__bs_obj_bc" ro "$__bs_obj_field" ||
+           bs_obj__lookup "$__bs_obj_bc" p "$__bs_obj_field"; then
+            __bs_obj_failed=3; break
+        fi
+        bs_obj__lookup "$__bs_obj_bc" f "$__bs_obj_field" || { __bs_obj_failed=1; break; }
+        bs_map_get_to "objI${__bs_obj_id#o}" "$__bs_obj_field" __bs_obj_bv || { __bs_obj_failed=1; break; }
+        bs_obj__is_int "$__bs_obj_bv" || { __bs_obj_failed=2; break; }
+        bs_obj__decimal "$__bs_obj_bv"; __bs_obj_value=$__bs_obj_dec
+        bs_obj__add_i64 "$__bs_obj_value" "$__bs_obj_delta" || { __bs_obj_failed=2; break; }
+        bs_arr_push "$__bs_obj_ids" "$__bs_obj_id"
+        bs_arr_push "$__bs_obj_vals" "$__bs_obj_value"
+        bs_arr_push "$__bs_obj_out" "$__bs_obj_sum"
+    done
+
+    if [ "$__bs_obj_failed" -eq 0 ]; then
+        bs_data_len_of "$__bs_obj_ids"; __bs_obj_bn=$__bs_dat_n
+        __bs_obj_i=0
+        while [ "$__bs_obj_i" -lt "$__bs_obj_bn" ]; do
+            bs_data_get_at "$__bs_obj_ids" "$__bs_obj_i"; __bs_obj_apply_id=$__bs_dat_cur
+            bs_data_get_at "$__bs_obj_out" "$__bs_obj_i"; __bs_obj_apply_value=$__bs_dat_cur
+            bs_obj_set "$__bs_obj_apply_id" "$__bs_obj_field" "$__bs_obj_apply_value" || {
+                __bs_obj_failed=$?; break;
+            }
+            __bs_obj_i=$((__bs_obj_i + 1))
+        done
+    fi
+
+    bs_arr_clear "$__bs_obj_ids"
+    bs_arr_clear "$__bs_obj_vals"
+    bs_arr_clear "$__bs_obj_out"
+    __bs_obj_d=$((__bs_obj_d - 1))
+    return "$__bs_obj_failed"
+}
+```
+
+Use `bs_data_len_of`, `bs_data_get_at`, `bs_arr_push`, and `bs_arr_clear`; do not introduce shell arrays or namerefs.
+
+- [ ] **Step 5: Add aliases**
+
+Add at the bottom of `core/object.sh`:
+
+```sh
+bs_shell_alias bs_obj_backend object::backend
+bs_shell_alias bs_obj_batch_add object::batch_add
+```
+
+- [ ] **Step 6: Run shell tests and verify GREEN**
+
+Run:
+
+```bash
+./bs run tests/unit/testobjbatchunit.sh
+./bs run tests/unit/testobjectportableunit.sh
+./bs run tests/unit/testobjectunit.sh
+```
+
+Expected: fallback works in every installed shell; aliases work in bash/zsh.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add core/object.sh tests/unit/testobjbatchunit.sh tests/unit/testobjectportableunit.sh tests/unit/testobjectunit.sh
+git commit -m "feat(object): add portable batch_add shell fallback"
+```
+
+---
+
+### Task 3: Optional native execution and safe fallback
+
+**Files:**
+- Modify: `core/object.sh`
+- Modify: `tests/unit/testobjbatchunit.sh`
+
+**Interfaces:**
+- Consumes: Task 1 `obj add`; Task 2 validated ID/value arrays.
+- Produces: native results in `objB<d>Out`; unchanged public API.
+
+- [ ] **Step 1: Write failing native integration tests**
+
+Extend `testobjbatchunit.sh`:
+
+```bash
+test_native_batch_matches_shell() {
+    local backend
+    backend="$(sh scripts/build_obj_helper.sh)" || {
+        testframework::skip "native obj batch" "no C compiler / нет компилятора"
+        return 0
+    }
+    export BS_OBJ_BACKEND="$backend"
+    object::class NativeBatch
+    object::field NativeBatch n 0
+    object::new_to a NativeBatch n=10
+    object::new_to b NativeBatch n=-10
+    object::batch_add n 9223372036854775797 "$a"
+    object::batch_add n -9223372036854775798 "$b"
+    testframework::assert_equal "9223372036854775807" "$(object::get "$a" n)" "native max boundary"
+    testframework::assert_equal "-9223372036854775808" "$(object::get "$b" n)" "native min boundary"
+    testframework::assert_equal "obj" "$(object::backend)" "native backend selected"
+}
+
+test_native_failure_falls_back() {
+    local backend bad rc=0
+    backend="$(sh scripts/build_obj_helper.sh)" || return 0
+    bad="${T}/bad-obj"
+    printf '#!/bin/sh\nexit 9\n' > "$bad"
+    chmod +x "$bad"
+    export BS_OBJ_BACKEND="$bad"
+    object::class FallbackBatch
+    object::field FallbackBatch n 4
+    object::new_to a FallbackBatch
+    object::batch_add n 3 "$a" || rc=$?
+    testframework::assert_equal "0" "$rc" "helper failure is hidden by fallback"
+    testframework::assert_equal "7" "$(object::get "$a" n)" "fallback result"
+    export BS_OBJ_BACKEND="$backend"
+}
+```
+
+Add a protocol-mismatch helper that prints `obj 99`, and a malformed helper that
+prints `not-an-integer`; both must fall back and produce the shell result.
+
+- [ ] **Step 2: Run tests and verify RED**
+
+Run: `./bs run tests/unit/testobjbatchunit.sh`
+
+Expected: native selection/boundary tests fail because Task 2 always computes in shell.
+
+- [ ] **Step 3: Implement native result path**
+
+After Task 2 validation and before shell computation, set
+`__bs_obj_bn` from the ID array, initialize `__bs_obj_native_ok=0`, and add:
+
+```sh
+if [ "$(bs_obj_backend)" = obj ]; then
+    __bs_obj_result=$(
+        {
+            printf 'OBJ1\n%s\n' "$__bs_obj_bn"
+            __bs_obj_i=0
+            while [ "$__bs_obj_i" -lt "$__bs_obj_bn" ]; do
+                bs_data_get_at "$__bs_obj_vals" "$__bs_obj_i"
+                printf '%s %s\n' "$__bs_dat_cur" "$__bs_obj_delta"
+                __bs_obj_i=$((__bs_obj_i + 1))
+            done
+        } | "$BS_OBJ_BACKEND" add 2>/dev/null
+    ) && __bs_obj_native_ok=1 || __bs_obj_native_ok=0
+fi
+```
+
+When `__bs_obj_native_ok=1`:
+
+1. Parse result lines with `bs_arr_from_lines "$__bs_obj_out" "$__bs_obj_result"`; version 1 has no acknowledgement line.
+2. Require result count equal to `__bs_obj_bn`.
+3. Validate every result with `bs_obj__is_int`, normalize it with
+   `bs_obj__decimal`, and prove the 64-bit range with
+   `bs_obj__add_i64 "$result" 0`; store the canonical `__bs_obj_sum`.
+4. On any mismatch, clear output and use the Task 2 shell computation.
+
+Do not evaluate helper output. Suppress helper stderr only on the fallback path.
+
+- [ ] **Step 4: Run native and fallback tests and verify GREEN**
+
+Run: `./bs run tests/unit/testobjbatchunit.sh`
+
+Expected: native and shell checksums match; boundary, crash, malformed output and protocol mismatch cases pass.
+
+- [ ] **Step 5: Run portability regression**
+
+Run:
+
+```bash
+./bs run tests/unit/testobjectportableunit.sh
+./bs run tests/unit/testobjectunit.sh
+```
+
+Expected: no existing object behavior changes.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add core/object.sh tests/unit/testobjbatchunit.sh
+git commit -m "perf(object): execute validated batches through obj"
+```
+
+---
+
+### Task 4: Benchmark, documentation and release
+
+**Files:**
+- Create: `tests/perf/bench-object-batch.sh`
+- Create: `documentation/en/03-modules/object.md`
+- Create: `documentation/ru/03-modules/object.md`
+- Modify: `CHANGELOG.md`
+- Modify: version/docs fixtures through `bs-version-bump`
+
+**Interfaces:**
+- Consumes: completed `object::batch_add`, `obj --version`, builder.
+- Produces: reproducible benchmark and bilingual user documentation.
+
+- [ ] **Step 1: Add benchmark**
+
+Create `tests/perf/bench-object-batch.sh` with modes `shell` and `obj`:
+
+```bash
+count=${1:-100}
+iterations=${2:-100}
+object::class BenchCounter
+object::field BenchCounter count 0
+ids=()
+for ((i=0; i<count; i++)); do
+    object::new_to id BenchCounter
+    ids+=("$id")
+done
+start=$(date +%s%N)
+if [[ $mode == obj ]]; then
+    object::batch_add count "$iterations" "${ids[@]}"
+else
+    for ((r=0; r<iterations; r++)); do
+        for id in "${ids[@]}"; do
+            value="$(object::get "$id" count)"
+            object::set "$id" count "$((value + 1))"
+        done
+    done
+fi
+end=$(date +%s%N)
+checksum=0
+for id in "${ids[@]}"; do
+    value="$(object::get "$id" count)"
+    checksum=$((checksum + value))
+done
+printf 'mode=%s objects=%s operations=%s internal_ms=%s checksum=%s\n' \
+    "$mode" "$count" "$((count * iterations))" "$(( (end-start)/1000000 ))" "$checksum"
+```
+
+The script must reject non-positive/non-integer arguments, build `obj` only in
+`obj` mode, and print a clear skip when no compiler exists.
+
+- [ ] **Step 2: Run benchmark and record real numbers**
+
+Run:
+
+```bash
+./bs run tests/perf/bench-object-batch.sh shell 100 100
+BS_OBJ_BACKEND="$(sh scripts/build_obj_helper.sh)" \
+    ./bs run tests/perf/bench-object-batch.sh obj 100 100
+```
+
+Expected: identical checksums. Record absolute median timings in the release
+notes; do not claim scalar Python parity.
+
+- [ ] **Step 3: Write bilingual documentation**
+
+`documentation/en/03-modules/object.md` and the Russian twin must cover:
+
+- existing object model loading and lifetime;
+- `object::batch_add FIELD DELTA ID...`;
+- plain integer field restrictions and statuses;
+- `object::backend`;
+- `BS_OBJ_BACKEND` and `scripts/build_obj_helper.sh`;
+- shell fallback and no-partial-validation behavior;
+- protocol/record/overflow limits;
+- explicit statement that scalar `get/set/call` remain shell-speed;
+- future Bash builtin is out of scope.
+
+- [ ] **Step 4: Bump version and update CHANGELOG**
+
+This is a user-visible feature/performance change, therefore minor:
+
+```bash
+bash .agents/skills/bs-version-bump/scripts/version.sh bump 0.29.0 --codename obj
+```
+
+Update CHANGELOG top heading, en/ru architecture/core-api numbers,
+`tests/unit/testbsnobashunit.sh`, and mtest codename fixtures. Add:
+
+```markdown
+### Added
+- feat(object): optional portable `obj` C99 batch accelerator and `object::batch_add` for plain integer fields, with shell fallback and lossless status semantics.
+```
+
+- [ ] **Step 5: Full verification**
+
+Run in order:
+
+```bash
+bash tests/validatesyntax.sh
+bash tests/validateshellcheck.sh
+bash tests/validatedocscode.sh
+bash tests/runalltests.sh --jobs 4
+bash .agents/skills/bs-version-bump/scripts/version.sh check
+```
+
+Also run the helper tests with `CC=` unavailable to prove skip/fallback.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add tests/perf/bench-object-batch.sh documentation/en/03-modules/object.md documentation/ru/03-modules/object.md CHANGELOG.md core/version.sh documentation/en/02-core-concepts/architecture.md documentation/ru/02-core-concepts/architecture.md documentation/en/04-api-reference/core-api.md documentation/ru/04-api-reference/core-api.md tests/unit/testbsnobashunit.sh mtest/t_const_version.sh mtest/t_nu.nu
+git commit -m "chore(release): 0.29.0 \"obj\"; portable object batches"
+```
+
+## Completion gate
+
+The feature is complete only when Tasks 1–4 are committed, the benchmark has
+identical shell/native checksums, the full suite is green, and a fresh reviewer
+confirms there are no Critical or Important findings.
