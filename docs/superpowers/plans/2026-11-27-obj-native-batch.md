@@ -348,6 +348,28 @@ trigger `+10`.
 Add a negative-zero canonicalization regression:
 
 ```bash
+batch_nested_mixed_watch() {
+    if [[ "$4" == 2 && "${batch_nested_mixed_fired:-0}" == 0 ]]; then
+        batch_nested_mixed_fired=1
+        object::batch_add n -3 "$1"
+    fi
+}
+
+test_batch_nested_mixed_sign() {
+    batch_nested_mixed_fired=0
+    object::class batch_nested_mixed
+    object::field batch_nested_mixed n 0
+    object::watch batch_nested_mixed n batch_nested_mixed_watch
+    object::new_to a batch_nested_mixed
+    object::new_to b batch_nested_mixed
+    local rc=0
+    object::batch_add n 2 "$a" "$b" || rc=$?
+    testframework::assert_equal "0" "$rc" "mixed-sign nested batch succeeds under strict mode"
+    testframework::assert_equal "-1" "$(object::get "$a" n)" "mixed-sign nested value applied"
+    testframework::assert_equal "2" "$(object::get "$b" n)" "outer loop survives mixed-sign nested call"
+    testframework::assert_equal "0" "$__bs_obj_d" "subtraction preserves callback depth"
+}
+
 batch_order_watch() {
     printf '%s:%s\n' "$1" "$4" >> "${T}/watcher-order"
 }
@@ -418,6 +440,20 @@ printf "%s|%s|%s" "$(bs_obj_get "$a" n)" "$(bs_obj_get "$b" n)" "$(bs_obj_backen
 
 Expected literal: `11|1|shell`.
 
+Add a mixed-sign depth-integrity probe for every shell:
+
+```sh
+bs_obj_class batch_mixed
+bs_obj_field batch_mixed n 0
+bs_obj_new_to a batch_mixed n=10
+bs_obj_new_to b batch_mixed n=0
+bs_obj_batch_add n -3 "$a" "$b"
+printf "%s|%s|%s" "$(bs_obj_get "$a" n)" "$(bs_obj_get "$b" n)" "$__bs_obj_d"
+```
+
+Expected literal: `7|-3|0`. This catches subtraction helpers that reuse the
+module-wide callback depth counter.
+
 Add alias assertions to `testobjectunit.sh`:
 
 ```bash
@@ -428,9 +464,9 @@ testframework::assert_command 'declare -f object::backend >/dev/null' "backend a
 Call `test_backend_shell`, `test_batch_add_shell`, `test_batch_atomic_validation`,
 `test_batch_rejects_unsupported_fields`,
 `test_batch_rejects_bad_numbers_atomically`, `test_batch_nested_watcher`,
-`test_batch_nested_watcher_failure`, `test_batch_watcher_order`,
-`test_batch_negative_zero` and `test_integer_helper_rejects_bad_input` from the
-test `main`.
+`test_batch_nested_watcher_failure`, `test_batch_nested_mixed_sign`,
+`test_batch_watcher_order`, `test_batch_negative_zero` and
+`test_integer_helper_rejects_bad_input` from the test `main`.
 
 - [ ] **Step 2: Run tests and verify RED**
 
@@ -480,11 +516,13 @@ Add magnitude compare/reverse/add/sub helpers, an explicit signed-64-bit range
 check against `9223372036854775807` / `-9223372036854775808`, and the private
 checked-addition contract `bs_obj__add_i64 A B`: validate both operands with
 `bs_obj__is_int`, canonicalize and range-check them, add/subtract decimal
-magnitudes, then canonicalize and range-check the result. On success it returns 0
-with the canonical result in `__bs_obj_sum`; on invalid input, an out-of-range
-operand or overflow it returns 2. Callers may consume `__bs_obj_sum` only after
-status 0. Task 3 uses the same helper to canonicalize and range-check native
-results.
+magnitudes, then canonicalize and range-check the result. New helper scratch must
+use unique names and must never reuse the module-wide callback depth
+`__bs_obj_d` (for example, per-digit subtraction uses `__bs_obj_md`, not
+`__bs_obj_d`). On success it returns 0 with the canonical result in
+`__bs_obj_sum`; on invalid input, an out-of-range operand or overflow it returns
+2. Callers may consume `__bs_obj_sum` only after status 0. Task 3 uses the same
+helper to canonicalize and range-check native results.
 
 - [ ] **Step 4: Implement backend query and batch fallback**
 
