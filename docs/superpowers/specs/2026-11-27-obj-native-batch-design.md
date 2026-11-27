@@ -154,8 +154,11 @@ OBJ1
 ```
 
 The output contains one decimal `i64` result per input record in the same order.
+Every result line is newline-terminated and no other stdout bytes are allowed.
 Identifiers stay in shell; the helper never sees object IDs, class names or
-callbacks.
+callbacks. The shell integration preserves output framing across command
+substitution, rejects missing/extra terminators, and never evaluates helper
+output as shell code.
 
 ### Protocol requirements
 
@@ -193,8 +196,11 @@ updated and rolled-back copies before native support is advertised there.
 - Missing/unset/non-executable backend: `object::batch_add` uses a shell loop.
 - Protocol/version mismatch, helper crash or malformed output: discard the
   native result and run the shell loop.
-- Helper stderr is suppressed on fallback; callers receive the scalar API's
-  normal status and diagnostics.
+- Helper stderr is always suppressed: the backend is an optional implementation
+  detail, and callers receive the scalar API's normal status and diagnostics.
+- The runtime batch path does not invoke `--version`; the versioned `OBJ1`
+  header is validated by the single `add` process, preserving one helper process
+  per explicit batch. `--version` remains an explicit diagnostic/test command.
 - Backend discovery happens per batch and is cached only as a path string; no
   object state is cached.
 - Strict mode and traps remain owned by the entry point/core shell layer.
@@ -222,7 +228,8 @@ New `tests/unit/testobjbatchunit.sh` covers:
 5. empty batch;
 6. dead object, unknown field, private/readonly field and non-integer value;
 7. no partial update on a failed record;
-8. helper malformed output, crash and protocol mismatch fallback;
+8. helper malformed output, missing/extra line terminators, wrong result count,
+   out-of-range result, crash and protocol mismatch fallback;
 9. nested callbacks and strict mode;
 10. backend query output.
 

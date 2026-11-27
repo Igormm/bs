@@ -646,7 +646,7 @@ test_native_backend_is_invoked() {
     }
     wrapper="${T}/obj-wrapper"
     : > "${T}/obj.calls"
-    printf '#!/bin/sh\nprintf "called\\n" >> "%s"\nexec "%s" "$@"\n' \
+    printf '#!/bin/sh\nif [ "$1" = add ]; then printf "called\\n" >> "%s"; fi\nexec "%s" "$@"\n' \
         "${T}/obj.calls" "$backend" > "$wrapper"
     chmod +x "$wrapper"
     export BS_OBJ_BACKEND="$wrapper"
@@ -659,8 +659,24 @@ test_native_backend_is_invoked() {
 }
 ```
 
-Add a protocol-mismatch helper that prints `obj 99`, and a malformed helper that
-prints `not-an-integer`; both must fall back and produce the shell result.
+Add fallback tests for all native failure classes:
+
+- a helper that exits non-zero (`exit 9`);
+- a helper that prints `obj 99` (protocol/version mismatch);
+- a helper that prints `not-an-integer`;
+- a helper that prints the right value without a final newline;
+- a helper that prints an extra result line;
+- a helper that prints an out-of-range decimal result.
+
+Each case must apply the shell-computed value exactly once and return the normal
+shell status. With the real helper, also assert that native overflow returns 2
+and leaves the object unchanged.
+
+The invocation-marker wrapper must count only `add` invocations. Version 1 does
+**not** perform a separate runtime `--version` handshake: the one-shot `add`
+process receives the versioned `OBJ1` header, preserving one helper process per
+explicit batch. `obj --version` remains an explicit command covered by Task 1.
+
 Call all native tests from `testobjbatchunit.sh` `main`. Every native-only test
 must build the helper first and call `testframework::skip` with a bilingual
 reason when no compiler is available; none may return silently.
@@ -669,45 +685,62 @@ reason when no compiler is available; none may return silently.
 
 Run: `./bs run tests/unit/testobjbatchunit.sh`
 
-Expected: native selection/boundary tests fail because Task 2 always computes in shell.
+Expected: the invocation-marker test fails because Task 2 never executes the
+backend. Boundary-only assertions may pass through shell fallback, which is why
+the marker test is mandatory.
 
 - [ ] **Step 3: Implement native result path**
 
-After Task 2 validation and before shell computation, set
-`__bs_obj_bn` from the ID array, initialize `__bs_obj_native_ok=0`, and add:
+After Task 2 validation, set `__bs_obj_bn` from the ID array. Add a private
+`bs_obj__batch_compute_native` that fills the caller's `objB<d>Out` and returns 0
+only for a completely valid native result; return 1 for every unavailable,
+non-zero, malformed, wrong-count or out-of-range result. `bs_obj_batch_add` uses
+it only when `bs_obj_backend` prints `obj`, otherwise it calls
+`bs_obj__batch_compute_shell`. If the native computation returns non-zero, clear
+or overwrite partial output by running the Task 2 shell computation before any
+apply-phase write.
 
-```sh
-if [ "$(bs_obj_backend)" = obj ]; then
-    __bs_obj_result=$(
-        {
-            printf 'OBJ1\n%s\n' "$__bs_obj_bn"
-            __bs_obj_i=0
-            while [ "$__bs_obj_i" -lt "$__bs_obj_bn" ]; do
-                bs_data_get_at "$__bs_obj_vals" "$__bs_obj_i"
-                printf '%s %s\n' "$__bs_dat_cur" "$__bs_obj_delta"
-                __bs_obj_i=$((__bs_obj_i + 1))
-            done
-        } | "$BS_OBJ_BACKEND" add 2>/dev/null
-    ) && __bs_obj_native_ok=1 || __bs_obj_native_ok=0
-fi
+The native helper receives exactly one `OBJ1` batch:
+
+```text
+OBJ1
+<record-count>
+<value> <delta>
+...
 ```
 
-When `__bs_obj_native_ok=1`:
+Do not invoke `--version` at runtime. The helper's `add` command validates the
+versioned header; one explicit batch means one helper process.
 
-1. Parse result lines with `bs_arr_from_lines "$__bs_obj_out" "$__bs_obj_result"`; version 1 has no acknowledgement line.
-2. Require result count equal to `__bs_obj_bn`.
+Command substitution strips trailing newlines, so a naïve
+`result=$(helper)` capture cannot distinguish valid output from missing or extra
+line terminators. Preserve framing with an unambiguous sentinel appended after
+the pipeline, encode the pipeline status in that sentinel, remove exactly the
+sentinel and its one separator newline, then require the captured helper output
+to end in a newline. The sentinel text must contain a non-decimal marker so it
+cannot collide with a valid result line. Do not use `eval` on helper output.
+
+After framing validation:
+
+1. Parse lines with `bs_arr_from_lines "$__bs_obj_out" "$__bs_obj_result"`.
+2. Require result count equal to `__bs_obj_bn`; blank or extra lines fail.
 3. Validate every result with `bs_obj__is_int`, normalize it with
-   `bs_obj__decimal`, and prove the 64-bit range with
-   `bs_obj__add_i64 "$result" 0`; store the canonical `__bs_obj_sum`.
-4. On any mismatch, clear output and use the Task 2 shell computation.
+   `bs_obj__decimal`, and prove the signed-64-bit range with
+   `bs_obj__add_i64 "$result" 0`; replace the slot with canonical `__bs_obj_sum`.
+4. On any mismatch, return non-zero so the caller runs the Task 2 shell
+   computation. No result is applied before the complete batch validates.
 
-Do not evaluate helper output. Suppress helper stderr only on the fallback path.
+Helper stderr is always suppressed: it is an optional implementation detail,
+while callers receive the scalar API's normal diagnostics. Helper stdout is
+data only and is never evaluated as shell code.
 
 - [ ] **Step 4: Run native and fallback tests and verify GREEN**
 
 Run: `./bs run tests/unit/testobjbatchunit.sh`
 
-Expected: native and shell checksums match; boundary, crash, malformed output and protocol mismatch cases pass.
+Expected: the marker records exactly one `add` invocation; native and shell
+checksums match; boundary, overflow, crash, protocol mismatch, malformed output,
+missing newline, extra-line and out-of-range-result cases pass.
 
 - [ ] **Step 5: Run portability regression**
 
