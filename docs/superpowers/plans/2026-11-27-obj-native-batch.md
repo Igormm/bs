@@ -665,7 +665,7 @@ Add fallback tests for all native failure classes:
 - a helper that prints `obj 99` (protocol/version mismatch);
 - a helper that prints `not-an-integer`;
 - a helper that prints the right value without a final newline;
-- a helper that prints an extra result line;
+- a helper that prints an extra result line or otherwise oversized output;
 - a helper that prints an out-of-range decimal result.
 
 Each case must apply the shell-computed value exactly once and return the normal
@@ -721,7 +721,9 @@ sentinel and its one separator newline. Capture a non-zero pipeline status in an
 fallback decision. Then require the captured helper output to end in a newline,
 remove exactly that one final newline for parsing, and reject any remaining blank
 line. The sentinel text must contain a non-decimal marker so it cannot collide
-with a valid result line. Do not use `eval` on helper output.
+with a valid result line. Before parsing, reject a payload longer than
+`record_count * 21` characters (the maximum signed-64-bit decimal plus newline).
+Do not use `eval` on helper output.
 
 After framing validation:
 
