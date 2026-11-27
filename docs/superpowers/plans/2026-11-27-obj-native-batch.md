@@ -780,6 +780,14 @@ git commit -m "perf(object): execute validated batches through obj"
 Create `tests/perf/bench-object-batch.sh` with modes `shell` and `obj`:
 
 ```bash
+#!/usr/bin/env bs
+# shellcheck shell=bash
+# tests/perf/bench-object-batch.sh — scalar shell loop versus native object batch /
+#   скалярный shell-цикл против нативного пакета объектов
+
+set -euo pipefail
+load "core/object"
+
 mode=${1:-}
 case "$mode" in
     shell|obj) shift ;;
@@ -833,16 +841,21 @@ The script must reject non-positive/non-integer arguments, build `obj` only in
 
 - [ ] **Step 2: Run benchmark and record real numbers**
 
-Run:
+Run both modes for 100 objects with 100 scalar increments/batch delta, and for
+10 000 objects with 1 scalar increment/batch delta:
 
 ```bash
 ./bs run tests/perf/bench-object-batch.sh shell 100 100
-BS_OBJ_BACKEND="$(sh scripts/build_obj_helper.sh)" \
-    ./bs run tests/perf/bench-object-batch.sh obj 100 100
+./bs run tests/perf/bench-object-batch.sh obj 100 100
+./bs run tests/perf/bench-object-batch.sh shell 10000 1
+./bs run tests/perf/bench-object-batch.sh obj 10000 1
 ```
 
-Expected: identical checksums. Record absolute median timings in the release
-notes; do not claim scalar Python parity.
+Run each command five times, collect `internal_ms`, and report the median plus
+the absolute per-run numbers in the release notes. Every shell/native pair must
+have an identical checksum. Helper startup is inside the native `internal_ms`
+measurement; object construction and checksum calculation are outside it. Do not
+claim scalar Python parity.
 
 - [ ] **Step 3: Write bilingual documentation**
 
@@ -886,7 +899,9 @@ bash tests/runalltests.sh --jobs 4
 bash .agents/skills/bs-version-bump/scripts/version.sh check
 ```
 
-Also run the helper tests with `CC=` unavailable to prove skip/fallback.
+Also run the helper and batch tests with `CC=false` to make compiler discovery
+fail: native-only checks must call `testframework::skip`, while shell fallback
+checks still pass.
 
 - [ ] **Step 6: Commit**
 
