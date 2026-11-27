@@ -1009,7 +1009,7 @@ Run in order:
 bash tests/validatesyntax.sh
 bash tests/validateshellcheck.sh
 bash tests/validatedocscode.sh
-bash tests/runalltests.sh --jobs 4
+bash tests/runalltests.sh
 bash .agents/skills/bs-version-bump/scripts/version.sh check
 ```
 
