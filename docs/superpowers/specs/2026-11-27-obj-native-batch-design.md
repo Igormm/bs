@@ -114,9 +114,10 @@ The no-partial-update rule makes retry after helper failure safe.
 
 ### `object::backend`
 
-- Prints `obj` when an executable backend is configured and usable.
+- Prints `obj` when an absolute regular executable backend is configured.
 - Prints `shell` otherwise.
-- Returns 0 in both cases; this is a capability query, not an error.
+- Returns 0 in both cases; this is a path-capability query, not a health probe,
+  and it does not execute the backend.
 
 Configuration:
 
@@ -124,8 +125,10 @@ Configuration:
 BS_OBJ_BACKEND=/absolute/path/to/obj
 ```
 
-An unset, relative, non-executable or failing backend is treated as unavailable.
-Relative paths are rejected so behaviour does not depend on cwd.
+An unset, relative, non-executable or missing backend is treated as unavailable.
+Relative paths are rejected so behaviour does not depend on cwd. A configured
+executable that fails at batch time is also treated as unavailable for that
+batch, without changing the path-capability query result.
 
 ## 6. Native helper
 
