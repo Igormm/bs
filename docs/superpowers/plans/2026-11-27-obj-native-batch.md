@@ -259,6 +259,52 @@ test_batch_atomic_validation() {
 }
 ```
 
+Add rejection and atomicity cases required by the Global Constraints:
+
+```bash
+rules_get() { printf '0\n'; }
+rules_set() { object::raw_set "$1" computed "$2"; }
+
+test_batch_rejects_unsupported_fields() {
+    object::class BatchRules
+    object::field BatchRules n 1
+    object::field BatchRules secret s
+    object::private BatchRules secret
+    object::field BatchRules fixed 1
+    object::readonly BatchRules fixed
+    object::field BatchRules computed 0
+    object::property BatchRules computed rules_get rules_set
+    object::new_to a BatchRules
+    local rc=0
+    object::batch_add secret 1 "$a" 2>/dev/null || rc=$?
+    testframework::assert_equal "3" "$rc" "private field rejected"
+    rc=0; object::batch_add fixed 1 "$a" 2>/dev/null || rc=$?
+    testframework::assert_equal "3" "$rc" "readonly field rejected"
+    rc=0; object::batch_add computed 1 "$a" 2>/dev/null || rc=$?
+    testframework::assert_equal "3" "$rc" "property field rejected"
+    testframework::assert_equal "1" "$(object::get "$a" n)" "plain field unchanged"
+}
+
+test_batch_rejects_bad_numbers_atomically() {
+    object::class BatchNumbers
+    object::field BatchNumbers n 0
+    object::new_to a BatchNumbers n=9223372036854775807
+    object::new_to b BatchNumbers n=not-an-integer
+    local rc=0
+    object::batch_add n 1 "$a" 2>/dev/null || rc=$?
+    testframework::assert_equal "2" "$rc" "positive overflow rejected"
+    testframework::assert_equal "9223372036854775807" "$(object::get "$a" n)" "overflow leaves value unchanged"
+    rc=0; object::batch_add n 1 "$b" 2>/dev/null || rc=$?
+    testframework::assert_equal "2" "$rc" "non-integer field rejected"
+    rc=0; object::batch_add n 1 "$a" "$b" 2>/dev/null || rc=$?
+    testframework::assert_equal "2" "$rc" "bad later record rejects whole batch"
+    testframework::assert_equal "9223372036854775807" "$(object::get "$a" n)" "bad later record causes no partial update"
+    object::new_to c BatchNumbers n=-9223372036854775808
+    rc=0; object::batch_add n -1 "$c" 2>/dev/null || rc=$?
+    testframework::assert_equal "2" "$rc" "negative overflow rejected"
+}
+```
+
 Add a portable fallback probe to `testobjectportableunit.sh` for every shell:
 
 ```sh
@@ -278,6 +324,10 @@ Add alias assertions to `testobjectunit.sh`:
 testframework::assert_command 'declare -f object::batch_add >/dev/null' "batch_add alias exists"
 testframework::assert_command 'declare -f object::backend >/dev/null' "backend alias exists"
 ```
+
+Call `test_backend_shell`, `test_batch_add_shell`, `test_batch_atomic_validation`,
+`test_batch_rejects_unsupported_fields` and
+`test_batch_rejects_bad_numbers_atomically` from the test `main`.
 
 - [ ] **Step 2: Run tests and verify RED**
 
