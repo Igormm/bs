@@ -366,6 +366,15 @@ test_batch_nested_watcher_failure() {
     testframework::assert_equal "1" "$(object::get "$a" n)" "outer first value survives nested failure"
     testframework::assert_equal "1" "$(object::get "$b" n)" "outer second value survives nested failure"
 }
+
+test_integer_helper_rejects_bad_input() {
+    local bad rc
+    for bad in '' abc 1x ++1 --1 + -; do
+        rc=0
+        bs_obj__add_i64 "$bad" 0 2>/dev/null || rc=$?
+        testframework::assert_equal "2" "$rc" "invalid integer operand rejected: $bad"
+    done
+}
 ```
 
 Call `test_batch_nested_watcher` from `testobjbatchunit.sh` `main`.
@@ -393,8 +402,8 @@ testframework::assert_command 'declare -f object::backend >/dev/null' "backend a
 Call `test_backend_shell`, `test_batch_add_shell`, `test_batch_atomic_validation`,
 `test_batch_rejects_unsupported_fields`,
 `test_batch_rejects_bad_numbers_atomically`, `test_batch_nested_watcher`,
-`test_batch_nested_watcher_failure` and `test_batch_negative_zero` from the test
-`main`.
+`test_batch_nested_watcher_failure`, `test_batch_negative_zero` and
+`test_integer_helper_rejects_bad_input` from the test `main`.
 
 - [ ] **Step 2: Run tests and verify RED**
 
@@ -442,12 +451,13 @@ bs_obj__decimal() {
 
 Add magnitude compare/reverse/add/sub helpers, an explicit signed-64-bit range
 check against `9223372036854775807` / `-9223372036854775808`, and the private
-checked-addition contract `bs_obj__add_i64 A B`: canonicalize and range-check both
-operands, add/subtract decimal magnitudes, then canonicalize and range-check the
-result. On success it returns 0 with the canonical result in `__bs_obj_sum`; on
-invalid input, an out-of-range operand or overflow it returns 2. Callers may
-consume `__bs_obj_sum` only after status 0. Task 3 uses the same helper to
-canonicalize and range-check native results.
+checked-addition contract `bs_obj__add_i64 A B`: validate both operands with
+`bs_obj__is_int`, canonicalize and range-check them, add/subtract decimal
+magnitudes, then canonicalize and range-check the result. On success it returns 0
+with the canonical result in `__bs_obj_sum`; on invalid input, an out-of-range
+operand or overflow it returns 2. Callers may consume `__bs_obj_sum` only after
+status 0. Task 3 uses the same helper to canonicalize and range-check native
+results.
 
 - [ ] **Step 4: Implement backend query and batch fallback**
 
