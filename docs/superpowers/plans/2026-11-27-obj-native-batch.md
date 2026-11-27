@@ -399,6 +399,24 @@ bs_obj_backend() {
 }
 ```
 
+Implement `bs_obj__batch_compute_shell` as the only shell arithmetic phase; it
+uses the caller's depth-keyed arrays and returns 2 on overflow without applying
+anything:
+
+```sh
+bs_obj__batch_compute_shell() {
+    bs_arr_clear "$__bs_obj_out"
+    __bs_obj_i=0
+    while [ "$__bs_obj_i" -lt "$__bs_obj_bn" ]; do
+        bs_data_get_at "$__bs_obj_vals" "$__bs_obj_i"
+        bs_obj__add_i64 "$__bs_dat_cur" "$__bs_obj_delta" || return 2
+        bs_arr_push "$__bs_obj_out" "$__bs_obj_sum"
+        __bs_obj_i=$((__bs_obj_i + 1))
+    done
+    return 0
+}
+```
+
 Implement `bs_obj_batch_add` with this complete POSIX data flow:
 
 ```sh
@@ -433,14 +451,17 @@ bs_obj_batch_add() {
         bs_map_get_to "objI${__bs_obj_id#o}" "$__bs_obj_field" __bs_obj_bv || { __bs_obj_failed=1; break; }
         bs_obj__is_int "$__bs_obj_bv" || { __bs_obj_failed=2; break; }
         bs_obj__decimal "$__bs_obj_bv"; __bs_obj_value=$__bs_obj_dec
-        bs_obj__add_i64 "$__bs_obj_value" "$__bs_obj_delta" || { __bs_obj_failed=2; break; }
+        bs_obj__add_i64 "$__bs_obj_value" 0 || { __bs_obj_failed=2; break; }
         bs_arr_push "$__bs_obj_ids" "$__bs_obj_id"
         bs_arr_push "$__bs_obj_vals" "$__bs_obj_value"
-        bs_arr_push "$__bs_obj_out" "$__bs_obj_sum"
     done
 
     if [ "$__bs_obj_failed" -eq 0 ]; then
         bs_data_len_of "$__bs_obj_ids"; __bs_obj_bn=$__bs_dat_n
+        bs_obj__batch_compute_shell || __bs_obj_failed=$?
+    fi
+
+    if [ "$__bs_obj_failed" -eq 0 ]; then
         __bs_obj_i=0
         while [ "$__bs_obj_i" -lt "$__bs_obj_bn" ]; do
             bs_data_get_at "$__bs_obj_ids" "$__bs_obj_i"; __bs_obj_apply_id=$__bs_dat_cur
@@ -627,8 +648,26 @@ git commit -m "perf(object): execute validated batches through obj"
 Create `tests/perf/bench-object-batch.sh` with modes `shell` and `obj`:
 
 ```bash
+mode=${1:-}
+case "$mode" in
+    shell|obj) shift ;;
+    *) printf 'Usage: bench-object-batch.sh shell|obj [COUNT] [ITERATIONS]\n' >&2; exit 2 ;;
+esac
 count=${1:-100}
 iterations=${2:-100}
+[[ "$count" =~ ^[1-9][0-9]*$ && "$iterations" =~ ^[1-9][0-9]*$ ]] || {
+    printf 'COUNT and ITERATIONS must be positive integers\n' >&2
+    exit 2
+}
+if [[ "$mode" == obj ]]; then
+    backend="$(sh scripts/build_obj_helper.sh)" || {
+        printf 'SKIP: no C compiler; native benchmark unavailable\n' >&2
+        exit 0
+    }
+    export BS_OBJ_BACKEND="$backend"
+else
+    unset BS_OBJ_BACKEND
+fi
 object::class BenchCounter
 object::field BenchCounter count 0
 ids=()
@@ -637,7 +676,7 @@ for ((i=0; i<count; i++)); do
     ids+=("$id")
 done
 start=$(date +%s%N)
-if [[ $mode == obj ]]; then
+if [[ "$mode" == obj ]]; then
     object::batch_add count "$iterations" "${ids[@]}"
 else
     for ((r=0; r<iterations; r++)); do
