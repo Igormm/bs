@@ -382,7 +382,8 @@ test_batch_watcher_order() {
     object::new_to b batch_watch_order n=2
     : > "${T}/watcher-order"
     object::batch_add n 3 "$a" "$b"
-    testframework::assert_equal $'a:4\nb:5' "$(cat "${T}/watcher-order")" "watcher order and new values"
+    testframework::assert_equal "${a}:4
+${b}:5" "$(cat "${T}/watcher-order")" "watcher order and new values"
     testframework::assert_equal "4" "$(object::get "$a" n)" "first watched value"
     testframework::assert_equal "5" "$(object::get "$b" n)" "second watched value"
 }
