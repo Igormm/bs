@@ -234,12 +234,10 @@ test_native_batch_matches_shell() {
     testframework::assert_equal "$shell_result" "$native_result" "native and shell results match"
 }
 
+# Фейковый backend — shell-скрипт, компилятор не нужен / The fake backend is a
+# shell script; no C compiler is required.
 test_native_failure_falls_back() {
-    local backend bad rc=0
-    backend="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh")" || {
-        testframework::skip "native obj fallback" "no C compiler / нет компилятора"
-        return 0
-    }
+    local bad rc=0
     bad="${T}/bad-obj"
     printf '#!/bin/sh\nexit 9\n' > "$bad"
     chmod +x "$bad"
@@ -280,27 +278,13 @@ native_fallback_watch() {
     printf '%s:%s\n' "$1" "$4" >> "$native_fallback_log"
 }
 
+# Каждый сценарий отказа идёт в отдельной подоболочке: monkey-patch.shell-вычислителя
+# и его восстановление не нужны — подоболочка изолирует подмену детерминированно.
+# Each failure scenario runs in its own subshell: the shell-computation monkey-patch
+# needs no restoration — the subshell isolates it deterministically.
 test_native_failure_classes_fall_back_once() {
-    local backend native_case native_body native_backend native_log native_err original rc
-    backend="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh")" || {
-        testframework::skip "native obj failure classes" "no C compiler / нет компилятора"
-        return 0
-    }
-    export BS_OBJ_BACKEND="$backend"
-    testframework::assert_equal "obj" "$(object::backend)" "native helper available for failure cases"
-
-    # Пометить настоящий shell-вычислитель, чтобы одинаковый правильный результат
-    # не мог скрыть ошибочно принятый плохой кадр native helper'а.
-    # Mark the real shell computation so a matching value cannot hide a malformed
-    # native frame that was wrongly accepted instead of falling back.
-    original="$(declare -f bs_obj__batch_compute_shell)"
-    original="${original/bs_obj__batch_compute_shell/bs_obj__batch_compute_shell_original}"
-    eval "$original"
-    bs_obj__batch_compute_shell() {
-        printf 'called\n' >> "$native_fallback_compute_log"
-        bs_obj__batch_compute_shell_original
-    }
-
+    local native_case native_body native_backend native_result subrc
+    local rc id value writes computes stderr
     object::class native_failure_class
     object::field native_failure_class n 4
     object::watch native_failure_class n native_fallback_watch
@@ -319,27 +303,109 @@ test_native_failure_classes_fall_back_once() {
         native_backend="${T}/native-${native_case}"
         printf '#!/bin/sh\n%s\n' "$native_body" > "$native_backend"
         chmod +x "$native_backend"
-        BS_OBJ_BACKEND="$native_backend"
-        native_log="${T}/native-${native_case}.writes"
-        native_err="${T}/native-${native_case}.stderr"
-        native_fallback_log="$native_log"
-        native_fallback_compute_log="${T}/native-${native_case}.computes"
-        : > "$native_log"
-        : > "$native_fallback_compute_log"
-        object::new_to a native_failure_class
-        rc=0
-        object::batch_add n 3 "$a" 2> "$native_err" || rc=$?
+        native_result="${T}/native-${native_case}.result"
+        subrc=0
+        (
+            BS_OBJ_BACKEND="$native_backend"
+            native_fallback_log="${T}/native-${native_case}.writes"
+            native_fallback_compute_log="${T}/native-${native_case}.computes"
+            : > "$native_fallback_log"
+            : > "$native_fallback_compute_log"
+            # Пометить настоящий shell-вычислитель, чтобы одинаковый правильный
+            # результат не скрыл ошибочно принятый плохой кадр.
+            # Mark the real shell computation so a matching value cannot hide a
+            # malformed frame that was wrongly accepted.
+            original="$(declare -f bs_obj__batch_compute_shell)"
+            original="${original/bs_obj__batch_compute_shell/bs_obj__batch_compute_shell_original}"
+            eval "$original"
+            bs_obj__batch_compute_shell() {
+                printf 'called\n' >> "$native_fallback_compute_log"
+                bs_obj__batch_compute_shell_original
+            }
+            object::new_to a native_failure_class
+            rc=0
+            object::batch_add n 3 "$a" 2> "${T}/native-${native_case}.stderr" || rc=$?
+            printf '%s|%s|%s|%s|%s|%s\n' "$rc" "$a" "$(object::get "$a" n)" \
+                "$(cat "$native_fallback_log")" "$(cat "$native_fallback_compute_log")" \
+                "$(cat "${T}/native-${native_case}.stderr")" > "$native_result"
+        ) || subrc=$?
+        testframework::assert_equal "0" "$subrc" "$native_case scenario completes"
+        IFS='|' read -r rc id value writes computes stderr < "$native_result"
         testframework::assert_equal "0" "$rc" "$native_case falls back with shell status"
-        testframework::assert_equal "7" "$(object::get "$a" n)" "$native_case fallback result"
-        testframework::assert_equal "called" "$(cat "$native_fallback_compute_log")" "$native_case recomputes through shell"
-        testframework::assert_equal "${a}:7" "$(cat "$native_log")" "$native_case applies exactly once"
-        testframework::assert_equal "" "$(cat "$native_err")" "$native_case helper stderr is suppressed"
+        testframework::assert_equal "7" "$value" "$native_case fallback result"
+        testframework::assert_equal "called" "$computes" "$native_case recomputes through shell"
+        testframework::assert_equal "${id}:7" "$writes" "$native_case applies exactly once"
+        testframework::assert_equal "" "$stderr" "$native_case helper stderr is suppressed"
     done
+}
 
-    original="$(declare -f bs_obj__batch_compute_shell_original)"
-    original="${original/bs_obj__batch_compute_shell_original/bs_obj__batch_compute_shell}"
-    eval "$original"
-    unset -f bs_obj__batch_compute_shell_original
+# Регрессия: stdout helper'а — данные, а не код. Фейковый backend печатает
+# литерал $(touch MARKER); маркер не должен появиться, фолбэк применяет shell-значение.
+# Regression: helper stdout is data, not code. The fake backend prints the literal
+# $(touch MARKER); the marker must not appear and fallback applies the shell value.
+test_native_stdout_is_not_executed() {
+    local backend marker rc=0
+    backend="${T}/inject-obj"
+    marker="${T}/inject-marker"
+    printf '#!/bin/sh\nprintf '\''%%s\\n'\'' '\''$(touch %s)'\''\n' "$marker" > "$backend"
+    chmod +x "$backend"
+    export BS_OBJ_BACKEND="$backend"
+    object::class native_injection
+    object::field native_injection n 4
+    object::new_to a native_injection
+    object::batch_add n 3 "$a" || rc=$?
+    testframework::assert_equal "0" "$rc" "injection helper falls back with shell status"
+    testframework::assert_equal "7" "$(object::get "$a" n)" "injection fallback result"
+    testframework::assert_false "[ -e '${marker}' ]" "helper stdout is never executed"
+    unset BS_OBJ_BACKEND
+}
+
+# Регрессия: Bash-helper экспортирует SHELLOPTS, печатает мусор и падает;
+# errexit вызывающей оболочки должен остаться включённым.
+# Regression: a Bash helper exports SHELLOPTS, prints garbage and fails; the
+# caller's errexit must stay enabled.
+test_native_shellopts_cannot_disable_errexit() {
+    local backend rc=0 errexit_state=off
+    backend="${T}/shellopts-obj"
+    printf '#!/usr/bin/env bash\nexport SHELLOPTS\nprintf "not-an-integer\\n"\nexit 9\n' > "$backend"
+    chmod +x "$backend"
+    export BS_OBJ_BACKEND="$backend"
+    object::class native_shellopts
+    object::field native_shellopts n 4
+    object::new_to a native_shellopts
+    object::batch_add n 3 "$a" || rc=$?
+    testframework::assert_equal "0" "$rc" "SHELLOPTS helper falls back with shell status"
+    testframework::assert_equal "7" "$(object::get "$a" n)" "SHELLOPTS fallback result"
+    case "$-" in *e*) errexit_state=on ;; esac
+    testframework::assert_equal "on" "$errexit_state" "caller errexit remains enabled"
+    unset BS_OBJ_BACKEND
+}
+
+# Регрессия: фейковый helper пытается выдать >21 MiB на один объект. Ограниченный
+# захват (head -c) останавливает его по SIGPIPE задолго до конца потока; маркер
+# завершения не создаётся, фолбэк применяет shell-значение без буферизации всего вывода.
+# Regression: a fake helper tries to emit >21 MiB for one record. The bounded
+# capture (head -c) stops it via SIGPIPE long before the stream ends; the completion
+# marker is never created and fallback applies the shell value without buffering it all.
+test_native_oversized_output_is_bounded() {
+    local backend done_marker rc=0
+    command -v head >/dev/null 2>&1 || {
+        testframework::skip "native obj output bound" "no POSIX head / нет POSIX head"
+        return 0
+    }
+    backend="${T}/flood-obj"
+    done_marker="${T}/flood-complete"
+    printf '#!/bin/sh\nchunk=$(printf "%%010240d" 0)\ni=0\nwhile [ "$i" -lt 2200 ]; do\nprintf "%%s" "$chunk"\ni=$((i + 1))\ndone\nprintf "done\\n" > "%s"\n' \
+        "$done_marker" > "$backend"
+    chmod +x "$backend"
+    export BS_OBJ_BACKEND="$backend"
+    object::class native_flood
+    object::field native_flood n 4
+    object::new_to a native_flood
+    object::batch_add n 3 "$a" || rc=$?
+    testframework::assert_equal "0" "$rc" "flood helper falls back with shell status"
+    testframework::assert_equal "7" "$(object::get "$a" n)" "flood fallback result"
+    testframework::assert_false "[ -e '${done_marker}' ]" "oversized stream is cut before completion"
     unset BS_OBJ_BACKEND
 }
 
@@ -384,6 +450,9 @@ main() {
     testframework::section "Native invocation / Вызов нативного backend"; test_native_backend_is_invoked
     testframework::section "Native failure fallback / Фолбэк при отказе"; test_native_failure_falls_back
     testframework::section "Native failure classes / Классы отказов"; test_native_failure_classes_fall_back_once
+    testframework::section "Native stdout injection / Инъекция через stdout"; test_native_stdout_is_not_executed
+    testframework::section "Native SHELLOPTS leak / Утечка SHELLOPTS"; test_native_shellopts_cannot_disable_errexit
+    testframework::section "Native output bound / Граница вывода"; test_native_oversized_output_is_bounded
     testframework::section "Native overflow / Нативное переполнение"; test_native_overflow_falls_back
     testframework::section "Integer helper bad input / Плохой вход целого помощника"; test_integer_helper_rejects_bad_input
     rm -rf "${T:?}"

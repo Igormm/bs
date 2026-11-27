@@ -1,7 +1,7 @@
 #!/bin/sh
 # shellcheck shell=sh
 # @shell posix — валидный POSIX sh: классы и объекты на словарях core/data.sh, без массивов, declare, nameref, ${!x} и [[ ]] / valid POSIX sh: classes and objects on the maps of core/data.sh, no arrays, declare, namerefs, ${!x} or [[ ]]
-# @tier core — builtins only; works everywhere
+# @tier core — операции с объектами на встроенных командах; нативный путь опционально использует obj и POSIX head, ни то ни другое не обязательно в рантайме / object operations use builtins; the native path optionally probes obj and POSIX head, neither is a runtime requirement
 # @depends core/data
 #
 # core/object.sh — переносимая объектная модель: классы, экземпляры, методы
@@ -1314,28 +1314,42 @@ bs_obj_backend() {
 #   __bs_obj_d: the scratch arrays already belong to the calling batch_add.
 # @returns 0 ok / 1 helper недоступен, отказал или дал плохой результат / unavailable, failed or malformed
 bs_obj__batch_compute_native() {
+  # Необязательный POSIX head ограничивает поток ДО захвата: произвольный вывод
+  # helper'а не буферизуется целиком. Нет head — сразу fallback.
+  # Optional POSIX head bounds the stream BEFORE capture: arbitrary helper output
+  # is never buffered whole. No head means immediate fallback.
+  command -v head >/dev/null 2>&1 || return 1
+  __bs_obj_native_limit=$((__bs_obj_bn * 21 + 64))
   # Командная подстановка срезает конечные переводы строк. Sentinel без своего
-  # перевода строки сохраняет кадр helper'а; статус pipeline записан в sentinel,
-  # поэтому strict mode не прерывает управление до решения о fallback.
+  # перевода строки сохраняет кадр helper'а; статус helper'а записан в sentinel,
+  # поэтому strict mode не прерывает управление до решения о fallback. Поток
+  # helper+sentinel проходит через head -c; обрезанный sentinel не пройдёт проверку.
   # Command substitution cuts trailing newlines. A sentinel without its own final
-  # newline preserves the helper framing; the pipeline status is encoded in it so
-  # strict mode cannot bypass the fallback decision.
-  __bs_obj_native_capture=$(
-    if {
-      printf 'OBJ1\n%s\n' "$__bs_obj_bn"
-      __bs_obj_native_input_i=0
-      while [ "$__bs_obj_native_input_i" -lt "$__bs_obj_bn" ]; do
-        bs_data_get_at "$__bs_obj_vals" "$__bs_obj_native_input_i"
-        printf '%s %s\n' "$__bs_dat_cur" "$__bs_obj_delta"
-        __bs_obj_native_input_i=$((__bs_obj_native_input_i + 1))
-      done
-    } | "${BS_OBJ_BACKEND:-}" add 2>/dev/null; then
-      __bs_obj_native_status=0
-    else
-      __bs_obj_native_status=$?
-    fi
-    printf '\n__BS_OBJ_NATIVE_END__:%s' "$__bs_obj_native_status"
-  )
+  # newline preserves the helper framing; the helper status is encoded in it so
+  # strict mode cannot bypass the fallback decision. The helper+sentinel stream
+  # passes through head -c; a truncated sentinel fails the check below.
+  if __bs_obj_native_capture=$(
+    {
+      if {
+        printf 'OBJ1\n%s\n' "$__bs_obj_bn"
+        __bs_obj_native_input_i=0
+        while [ "$__bs_obj_native_input_i" -lt "$__bs_obj_bn" ]; do
+          bs_data_get_at "$__bs_obj_vals" "$__bs_obj_native_input_i"
+          printf '%s %s\n' "$__bs_dat_cur" "$__bs_obj_delta"
+          __bs_obj_native_input_i=$((__bs_obj_native_input_i + 1))
+        done
+      } | "${BS_OBJ_BACKEND:-}" add 2>/dev/null; then
+        __bs_obj_native_status=0
+      else
+        __bs_obj_native_status=$?
+      fi
+      printf '\n__BS_OBJ_NATIVE_END__:%s' "$__bs_obj_native_status"
+    } | head -c "$__bs_obj_native_limit"
+  ); then
+    :
+  else
+    return 1
+  fi
 
   __bs_obj_native_suffix=${__bs_obj_native_capture##*"
 "}
