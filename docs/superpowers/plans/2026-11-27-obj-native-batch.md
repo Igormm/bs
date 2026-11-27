@@ -235,6 +235,12 @@ test_backend_shell() {
     testframework::assert_equal "shell" "$(object::backend)" "relative backend rejected"
     BS_OBJ_BACKEND="$T"
     testframework::assert_equal "shell" "$(object::backend)" "directory is not an executable backend"
+    BS_OBJ_BACKEND="${T}/missing-obj"
+    testframework::assert_equal "shell" "$(object::backend)" "missing backend rejected"
+    : > "${T}/not-executable-obj"
+    BS_OBJ_BACKEND="${T}/not-executable-obj"
+    testframework::assert_equal "shell" "$(object::backend)" "non-executable backend rejected"
+    unset BS_OBJ_BACKEND
 }
 
 test_batch_add_shell() {
@@ -258,6 +264,9 @@ test_batch_atomic_validation() {
     object::batch_add n 1 "$a" dead 2>/dev/null || rc=$?
     testframework::assert_equal "1" "$rc" "dead object status"
     testframework::assert_equal "1" "$(object::get "$a" n)" "no partial update"
+    rc=0; object::batch_add missing 1 "$a" 2>/dev/null || rc=$?
+    testframework::assert_equal "1" "$rc" "unknown field status"
+    testframework::assert_equal "1" "$(object::get "$a" n)" "unknown field leaves value unchanged"
 }
 ```
 
@@ -339,6 +348,23 @@ trigger `+10`.
 Add a negative-zero canonicalization regression:
 
 ```bash
+batch_order_watch() {
+    printf '%s:%s\n' "$1" "$4" >> "${T}/watcher-order"
+}
+
+test_batch_watcher_order() {
+    object::class batch_watch_order
+    object::field batch_watch_order n 0
+    object::watch batch_watch_order n batch_order_watch
+    object::new_to a batch_watch_order n=1
+    object::new_to b batch_watch_order n=2
+    : > "${T}/watcher-order"
+    object::batch_add n 3 "$a" "$b"
+    testframework::assert_equal $'a:4\nb:5' "$(cat "${T}/watcher-order")" "watcher order and new values"
+    testframework::assert_equal "4" "$(object::get "$a" n)" "first watched value"
+    testframework::assert_equal "5" "$(object::get "$b" n)" "second watched value"
+}
+
 test_batch_negative_zero() {
     object::class batch_negzero
     object::field batch_negzero n 0
@@ -402,8 +428,9 @@ testframework::assert_command 'declare -f object::backend >/dev/null' "backend a
 Call `test_backend_shell`, `test_batch_add_shell`, `test_batch_atomic_validation`,
 `test_batch_rejects_unsupported_fields`,
 `test_batch_rejects_bad_numbers_atomically`, `test_batch_nested_watcher`,
-`test_batch_nested_watcher_failure`, `test_batch_negative_zero` and
-`test_integer_helper_rejects_bad_input` from the test `main`.
+`test_batch_nested_watcher_failure`, `test_batch_watcher_order`,
+`test_batch_negative_zero` and `test_integer_helper_rejects_bad_input` from the
+test `main`.
 
 - [ ] **Step 2: Run tests and verify RED**
 
