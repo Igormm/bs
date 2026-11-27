@@ -238,10 +238,10 @@ test_backend_shell() {
 }
 
 test_batch_add_shell() {
-    object::class BatchCounter
-    object::field BatchCounter count 0
-    object::new_to a BatchCounter count=10
-    object::new_to b BatchCounter count=-2
+    object::class batch_counter
+    object::field batch_counter count 0
+    object::new_to a batch_counter count=10
+    object::new_to b batch_counter count=-2
     object::batch_add count 5 "$a" "$b"
     testframework::assert_equal "15" "$(object::get "$a" count)" "first result"
     testframework::assert_equal "3" "$(object::get "$b" count)" "negative result"
@@ -250,10 +250,10 @@ test_batch_add_shell() {
 }
 
 test_batch_atomic_validation() {
-    object::class BatchAtomic
-    object::field BatchAtomic n 1
-    object::new_to a BatchAtomic
-    object::new_to b BatchAtomic
+    object::class batch_atomic
+    object::field batch_atomic n 1
+    object::new_to a batch_atomic
+    object::new_to b batch_atomic
     local rc=0
     object::batch_add n 1 "$a" dead 2>/dev/null || rc=$?
     testframework::assert_equal "1" "$rc" "dead object status"
@@ -268,15 +268,15 @@ rules_get() { printf '0\n'; }
 rules_set() { object::raw_set "$1" computed "$2"; }
 
 test_batch_rejects_unsupported_fields() {
-    object::class BatchRules
-    object::field BatchRules n 1
-    object::field BatchRules secret s
-    object::private BatchRules secret
-    object::field BatchRules fixed 1
-    object::readonly BatchRules fixed
-    object::field BatchRules computed 0
-    object::property BatchRules computed rules_get rules_set
-    object::new_to a BatchRules
+    object::class batch_rules
+    object::field batch_rules n 1
+    object::field batch_rules secret s
+    object::private batch_rules secret
+    object::field batch_rules fixed 1
+    object::readonly batch_rules fixed
+    object::field batch_rules computed 0
+    object::property batch_rules computed rules_get rules_set
+    object::new_to a batch_rules
     local rc=0
     object::batch_add secret 1 "$a" 2>/dev/null || rc=$?
     testframework::assert_equal "3" "$rc" "private field rejected"
@@ -288,10 +288,10 @@ test_batch_rejects_unsupported_fields() {
 }
 
 test_batch_rejects_bad_numbers_atomically() {
-    object::class BatchNumbers
-    object::field BatchNumbers n 0
-    object::new_to a BatchNumbers n=9223372036854775807
-    object::new_to b BatchNumbers n=not-an-integer
+    object::class batch_numbers
+    object::field batch_numbers n 0
+    object::new_to a batch_numbers n=9223372036854775807
+    object::new_to b batch_numbers n=not-an-integer
     local rc=0
     object::batch_add n 1 "$a" 2>/dev/null || rc=$?
     testframework::assert_equal "2" "$rc" "positive overflow rejected"
@@ -303,7 +303,7 @@ test_batch_rejects_bad_numbers_atomically() {
     rc=0; object::batch_add n 1 "$a" "$b" 2>/dev/null || rc=$?
     testframework::assert_equal "2" "$rc" "bad later record rejects whole batch"
     testframework::assert_equal "9223372036854775807" "$(object::get "$a" n)" "bad later record causes no partial update"
-    object::new_to c BatchNumbers n=-9223372036854775808
+    object::new_to c batch_numbers n=-9223372036854775808
     rc=0; object::batch_add n -1 "$c" 2>/dev/null || rc=$?
     testframework::assert_equal "2" "$rc" "negative overflow rejected"
 }
@@ -317,11 +317,11 @@ batch_nested_watch() {
 }
 
 test_batch_nested_watcher() {
-    object::class BatchNested
-    object::field BatchNested n 0
-    object::watch BatchNested n batch_nested_watch
-    object::new_to a BatchNested
-    object::new_to b BatchNested
+    object::class batch_nested
+    object::field batch_nested n 0
+    object::watch batch_nested n batch_nested_watch
+    object::new_to a batch_nested
+    object::new_to b batch_nested
     object::batch_add n 1 "$a" "$b"
     testframework::assert_equal "12" "$(object::get "$a" n)" "nested watcher batch completes"
     testframework::assert_equal "2" "$(object::get "$b" n)" "outer batch loop index survives nested call"
@@ -566,10 +566,10 @@ test_native_batch_matches_shell() {
         return 0
     }
     export BS_OBJ_BACKEND="$backend"
-    object::class NativeBatch
-    object::field NativeBatch n 0
-    object::new_to a NativeBatch n=10
-    object::new_to b NativeBatch n=-10
+    object::class native_batch
+    object::field native_batch n 0
+    object::new_to a native_batch n=10
+    object::new_to b native_batch n=-10
     object::batch_add n 9223372036854775797 "$a"
     object::batch_add n -9223372036854775798 "$b"
     testframework::assert_equal "9223372036854775807" "$(object::get "$a" n)" "native max boundary"
@@ -584,9 +584,9 @@ test_native_failure_falls_back() {
     printf '#!/bin/sh\nexit 9\n' > "$bad"
     chmod +x "$bad"
     export BS_OBJ_BACKEND="$bad"
-    object::class FallbackBatch
-    object::field FallbackBatch n 4
-    object::new_to a FallbackBatch
+    object::class fallback_batch
+    object::field fallback_batch n 4
+    object::new_to a fallback_batch
     object::batch_add n 3 "$a" || rc=$?
     testframework::assert_equal "0" "$rc" "helper failure is hidden by fallback"
     testframework::assert_equal "7" "$(object::get "$a" n)" "fallback result"
@@ -610,9 +610,9 @@ test_native_backend_is_invoked() {
         "${T}/obj.calls" "$backend" > "$wrapper"
     chmod +x "$wrapper"
     export BS_OBJ_BACKEND="$wrapper"
-    object::class NativeInvocation
-    object::field NativeInvocation n 1
-    object::new_to a NativeInvocation
+    object::class native_invocation
+    object::field native_invocation n 1
+    object::new_to a native_invocation
     object::batch_add n 1 "$a"
     testframework::assert_equal "1" "$(wc -l < "${T}/obj.calls")" "native helper invoked exactly once"
     testframework::assert_equal "2" "$(object::get "$a" n)" "native helper result applied"
@@ -725,11 +725,11 @@ if [[ "$mode" == obj ]]; then
 else
     unset BS_OBJ_BACKEND
 fi
-object::class BenchCounter
-object::field BenchCounter count 0
+object::class bench_counter
+object::field bench_counter count 0
 ids=()
 for ((i=0; i<count; i++)); do
-    object::new_to id BenchCounter
+    object::new_to id bench_counter
     ids+=("$id")
 done
 start=$(date +%s%N)
