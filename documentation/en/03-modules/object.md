@@ -195,12 +195,15 @@ numbers, values above `1000000` and extra arguments are rejected. The exact prot
 size is `5 + digits(COUNT) + 1 + COUNT * (digits(ITERATIONS) + 3)` bytes and must not exceed
 16 MiB. `COUNT * ITERATIONS` must be representable and equal the final checksum.
 
-Object construction and checksum calculation are outside the timed region; wrapper and
-helper startup are inside the native timed region. An `obj` row also requires POSIX
-`head -c` and a wrapper that records exactly one `add` call and helper status `0`. Missing
-`head` is a clear skip; helper failure, checksum mismatch or unproven native execution is a
-nonzero failure with no `obj` timing row. Only actual compiler-discovery failure is a
-successful no-compiler skip. Five-run measurements and medians are recorded in the
+Object construction and checksum calculation are outside the timed region. The native
+wrapper captures helper stdout to a file and forwards it unchanged with `cat`; that capture
+and forwarding, wrapper/helper startup, and marker/status writes are inside the timed region.
+An `obj` row also requires POSIX `head -c`, exactly one `add` call, helper status `0`, and
+exactly `COUNT` newline-terminated stdout lines that each equal `ITERATIONS`. Stdout proof
+validation is outside the timed region. Missing `head` is a clear skip; helper failure,
+malformed stdout, checksum mismatch or unproven native execution is a nonzero failure with
+no `obj` timing row. Only actual compiler-discovery failure is a successful no-compiler skip.
+Five-run measurements and medians are recorded in the
 [0.29.0 release notes](../../../CHANGELOG.md#0290---2026-11-27-obj).
 
 Only `object::batch_add` arithmetic is accelerated. Scalar `object::get`, `object::set` and

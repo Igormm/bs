@@ -87,6 +87,30 @@ cat >/dev/null
 printf "4\n4\n"
 exit 0'
             ;;
+        malformed)
+            body='printf "%s\n" "${1-}" >> "$BENCH_TEST_HELPER_CALLS"
+cat >/dev/null
+printf "not-an-integer\n"
+exit 0'
+            ;;
+        short)
+            body='printf "%s\n" "${1-}" >> "$BENCH_TEST_HELPER_CALLS"
+cat >/dev/null
+printf "3\n"
+exit 0'
+            ;;
+        no_newline)
+            body='printf "%s\n" "${1-}" >> "$BENCH_TEST_HELPER_CALLS"
+cat >/dev/null
+printf "3\n3"
+exit 0'
+            ;;
+        extra)
+            body='printf "%s\n" "${1-}" >> "$BENCH_TEST_HELPER_CALLS"
+cat >/dev/null
+printf "3\n3\n3\n"
+exit 0'
+            ;;
     esac
     printf '#!/bin/sh\n%s\n' "${body}" > "${FAKE_HELPER}"
     chmod +x "${FAKE_HELPER}"
@@ -144,6 +168,10 @@ test_protocol_math_and_limits() {
     testframework::assert_equal "0" "${rc}" "INT64_MAX operations accepted"
     rc=0; bench_object_batch::check_operations 9223372036854775808 || rc=$?
     testframework::assert_equal "2" "${rc}" "unrepresentable operations rejected"
+    rc=0; bench_object_batch::check_checksum 6 6 || rc=$?
+    testframework::assert_equal "0" "${rc}" "matching checksum accepted"
+    rc=0; bench_object_batch::check_checksum 6 8 || rc=$?
+    testframework::assert_equal "2" "${rc}" "checksum mismatch rejected"
 }
 
 test_maximum_inputs_reach_compiler_discovery() {
@@ -190,15 +218,20 @@ test_helper_failure_has_no_obj_row() {
     testframework::assert_equal "add" "$(<"${FAKE_CALLS}")" "failed helper was invoked exactly once"
 }
 
-test_checksum_mismatch_has_no_row() {
-    local rc
-    testframework::section "Checksum mismatch / Несовпадение контрольной суммы"
-    run_fake_obj mismatch 2 3
-    rc=${FAKE_RC}
-    testframework::assert_equal "1" "${rc}" "checksum mismatch fails the benchmark"
-    testframework::assert_command "grep -Fq 'checksum mismatch: expected 6, got 8' '${T}/err'" \
-        "expected and actual checksums are reported"
-    testframework::assert_command "! grep -q '^mode=obj ' '${T}/out'" "mismatch emits no timing row"
+test_status_zero_malformed_stdout_has_no_row() {
+    local mode rc
+    testframework::section "Status-0 malformed stdout / Неверный stdout при статусе 0"
+    for mode in malformed mismatch short no_newline extra; do
+        run_fake_obj "${mode}" 2 3
+        rc=${FAKE_RC}
+        testframework::assert_equal "1" "${rc}" "${mode}: status-0 malformed output fails the benchmark"
+        testframework::assert_command "grep -Fq 'native stdout proof failed' '${T}/err'" \
+            "${mode}: captured stdout validation is reported"
+        testframework::assert_command "! grep -q '^mode=obj ' '${T}/out'" \
+            "${mode}: malformed stdout emits no obj timing row"
+        testframework::assert_equal "add" "$(<"${FAKE_CALLS}")" \
+            "${mode}: helper was invoked exactly once"
+    done
 }
 
 test_builder_failure_preserves_stderr() {
@@ -236,7 +269,7 @@ main() {
     test_missing_head_skips || true
     test_successful_native_proof || true
     test_helper_failure_has_no_obj_row || true
-    test_checksum_mismatch_has_no_row || true
+    test_status_zero_malformed_stdout_has_no_row || true
     test_builder_failure_preserves_stderr || true
     test_shell_checksum_contract || true
     testframework::summary

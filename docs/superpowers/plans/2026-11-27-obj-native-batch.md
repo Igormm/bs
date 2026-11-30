@@ -1035,8 +1035,9 @@ The benchmark must also satisfy these trust and validation corrections:
   `5 + digits(COUNT) + 1 + COUNT * (digits(ITERATIONS) + 3)` bytes, maximum
   16 MiB. Ensure COUNT × ITERATIONS is representable and equals the checksum.
 - In `obj` mode, require `head -c`, wrap the real helper with an invocation
-  marker and exit-status file, and verify exactly one `add` call plus status 0
-  after the timed batch. If native execution is not proven, do not emit an
+  marker, exit-status file and captured stdout. Validate exactly COUNT newline-
+  terminated result lines, each equal to ITERATIONS, and helper status 0 after
+  the timed batch. If native execution/output is not proven, do not emit an
   `obj` timing row; skip/fail clearly instead.
 - Preserve builder stderr. Only actual compiler-discovery failure is a
   successful no-compiler skip; cache/compile failures return nonzero with the

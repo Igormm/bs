@@ -85,9 +85,15 @@ bench_object_batch::check_operations() {
     return 0
 }
 
+bench_object_batch::check_checksum() {
+    [[ "$1" == "$2" ]] || return 2
+    return 0
+}
+
 bench_object_batch::verify_native() {
-    local calls_file="$1" status_file="$2" batch_rc="$3"
-    local native_calls helper_status
+    local calls_file="$1" status_file="$2" stdout_file="$3" batch_rc="$4"
+    local count="$5" iterations="$6"
+    local native_calls helper_status line line_no=0 stdout_bytes expected_bytes
     native_calls="$(<"${calls_file}")"
     [[ "${native_calls}" == add ]] || {
         bench_object_batch::fail "native execution unproven: expected exactly one add call"
@@ -102,11 +108,41 @@ bench_object_batch::verify_native() {
     (( batch_rc == 0 )) || {
         bench_object_batch::fail "object::batch_add failed with status ${batch_rc}"
     }
+    [[ -f "${stdout_file}" ]] || {
+        bench_object_batch::fail "native stdout proof failed: captured stdout is missing"
+    }
+    stdout_bytes="$(wc -c < "${stdout_file}")" || {
+        bench_object_batch::fail "native stdout proof failed: cannot size captured stdout"
+    }
+    expected_bytes=$((count * (${#iterations} + 1)))
+    (( stdout_bytes == expected_bytes )) || {
+        bench_object_batch::fail "native stdout proof failed: expected ${expected_bytes} bytes, got ${stdout_bytes}"
+    }
+    while :; do
+        line=""
+        if IFS= read -r line; then
+            line_no=$((line_no + 1))
+            (( line_no <= count )) || {
+                bench_object_batch::fail "native stdout proof failed: too many lines"
+            }
+            [[ "${line}" == "${iterations}" ]] || {
+                bench_object_batch::fail "native stdout proof failed: line ${line_no} expected '${iterations}'"
+            }
+        else
+            [[ -z "${line}" ]] || {
+                bench_object_batch::fail "native stdout proof failed: missing final newline"
+            }
+            break
+        fi
+    done < "${stdout_file}"
+    (( line_no == count )) || {
+        bench_object_batch::fail "native stdout proof failed: expected ${count} lines, got ${line_no}"
+    }
 }
 
 bench_object_batch::main() {
     local mode count iterations count_num iterations_num operations protocol_bytes
-    local backend build_rc build_err wrapper calls_file status_file
+    local backend build_rc build_err wrapper calls_file status_file stdout_file
     local start end internal_ms checksum batch_rc=0 value id
     local -a ids=()
 
@@ -171,12 +207,17 @@ bench_object_batch::main() {
         wrapper="${BENCH_OBJECT_BATCH_TMP}/obj-wrapper"
         calls_file="${BENCH_OBJECT_BATCH_TMP}/obj.calls"
         status_file="${BENCH_OBJECT_BATCH_TMP}/obj.status"
+        stdout_file="${BENCH_OBJECT_BATCH_TMP}/obj.stdout"
         : > "${calls_file}"
+        : > "${stdout_file}"
         cat > "${wrapper}" <<'WRAPPER'
 #!/bin/sh
 printf '%s\n' "${1-}" >> "$BENCH_OBJECT_BATCH_CALLS"
-"$BENCH_OBJECT_BATCH_REAL" "$@"
+"$BENCH_OBJECT_BATCH_REAL" "$@" > "$BENCH_OBJECT_BATCH_STDOUT"
 rc=$?
+cat "$BENCH_OBJECT_BATCH_STDOUT"
+forward_rc=$?
+if [ "$forward_rc" -ne 0 ]; then rc=$forward_rc; fi
 printf '%s\n' "$rc" > "$BENCH_OBJECT_BATCH_STATUS"
 exit "$rc"
 WRAPPER
@@ -184,6 +225,7 @@ WRAPPER
         export BENCH_OBJECT_BATCH_REAL="${backend}"
         export BENCH_OBJECT_BATCH_CALLS="${calls_file}"
         export BENCH_OBJECT_BATCH_STATUS="${status_file}"
+        export BENCH_OBJECT_BATCH_STDOUT="${stdout_file}"
         export BS_OBJ_BACKEND="${wrapper}"
         [[ "$(object::backend)" == obj ]] || {
             bench_object_batch::fail "native backend wrapper was not selected"
@@ -214,7 +256,8 @@ WRAPPER
     internal_ms=$(( (end-start)/1000000 ))
 
     if [[ "${mode}" == obj ]]; then
-        bench_object_batch::verify_native "${calls_file}" "${status_file}" "${batch_rc}"
+        bench_object_batch::verify_native "${calls_file}" "${status_file}" "${stdout_file}" \
+            "${batch_rc}" "${count}" "${iterations}"
     fi
 
     checksum=0
@@ -222,7 +265,7 @@ WRAPPER
         value="$(object::get "${id}" count)"
         checksum=$((checksum + value))
     done
-    (( checksum == operations )) || {
+    bench_object_batch::check_checksum "${operations}" "${checksum}" || {
         bench_object_batch::fail "checksum mismatch: expected ${operations}, got ${checksum}"
     }
 
