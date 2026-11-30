@@ -17,6 +17,32 @@ source "${BS_PROJECT_ROOT}/bootstrap/init.sh"
 load "core/object"
 
 T=""
+OBJ_BUILD_RC=0
+OBJ_BUILD_BACKEND=""
+OBJ_BUILD_ERR=""
+OBJ_BUILD_NO_COMPILER=0
+
+build_obj_backend() {
+    OBJ_BUILD_RC=0
+    OBJ_BUILD_BACKEND=""
+    OBJ_BUILD_ERR="${T}/obj-builder.stderr"
+    OBJ_BUILD_NO_COMPILER=0
+    OBJ_BUILD_BACKEND="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh" 2>"${OBJ_BUILD_ERR}")" || OBJ_BUILD_RC=$?
+    cat "${OBJ_BUILD_ERR}" >&2
+    if grep -q '^NO_COMPILER:' "${OBJ_BUILD_ERR}"; then OBJ_BUILD_NO_COMPILER=1; fi
+    return "${OBJ_BUILD_RC}"
+}
+
+require_obj_backend() {
+    local label="$1"
+    if build_obj_backend; then return 0; fi
+    if [[ "${OBJ_BUILD_NO_COMPILER}" == 1 ]]; then
+        testframework::skip "$label" "NO_COMPILER: no C compiler / нет компилятора"
+    else
+        testframework::assert_equal "0" "${OBJ_BUILD_RC}" "$label: helper build succeeds or reports NO_COMPILER"
+    fi
+    return 1
+}
 
 test_backend_shell() {
     unset BS_OBJ_BACKEND
@@ -57,6 +83,24 @@ test_batch_atomic_validation() {
     rc=0; object::batch_add missing 1 "$a" 2>/dev/null || rc=$?
     testframework::assert_equal "1" "$rc" "unknown field status"
     testframework::assert_equal "1" "$(object::get "$a" n)" "unknown field leaves value unchanged"
+}
+
+duplicate_shell_watch() {
+    duplicate_shell_watches=$((duplicate_shell_watches + 1))
+}
+
+test_batch_rejects_duplicate_ids_atomically() {
+    unset BS_OBJ_BACKEND
+    duplicate_shell_watches=0
+    object::class batch_duplicate
+    object::field batch_duplicate n 1
+    object::watch batch_duplicate n duplicate_shell_watch
+    object::new_to a batch_duplicate
+    local rc=0
+    object::batch_add n 1 "$a" "$a" 2>/dev/null || rc=$?
+    testframework::assert_equal "2" "$rc" "duplicate IDs are rejected"
+    testframework::assert_equal "1" "$(object::get "$a" n)" "duplicate batch leaves the value unchanged"
+    testframework::assert_equal "0" "$duplicate_shell_watches" "duplicate batch fires no watcher transition"
 }
 
 rules_get() { printf '0\n'; }
@@ -206,10 +250,8 @@ test_batch_nested_watcher_failure() {
 
 test_native_batch_matches_shell() {
     local backend
-    backend="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh")" || {
-        testframework::skip "native obj batch" "no C compiler / нет компилятора"
-        return 0
-    }
+    require_obj_backend "native obj batch" || return 0
+    backend="${OBJ_BUILD_BACKEND}"
     export BS_OBJ_BACKEND="$backend"
     object::class native_batch
     object::field native_batch n 0
@@ -253,10 +295,8 @@ test_native_failure_falls_back() {
 
 test_native_backend_is_invoked() {
     local backend wrapper
-    backend="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh")" || {
-        testframework::skip "native obj invocation" "no C compiler / нет компилятора"
-        return 0
-    }
+    require_obj_backend "native obj invocation" || return 0
+    backend="${OBJ_BUILD_BACKEND}"
     wrapper="${T}/obj-wrapper"
     : > "${T}/obj.calls"
     : > "${T}/obj.commands"
@@ -271,6 +311,47 @@ test_native_backend_is_invoked() {
     testframework::assert_equal "1" "$(wc -l < "${T}/obj.calls")" "native helper invoked exactly once"
     testframework::assert_equal "add" "$(cat "${T}/obj.commands")" "native batch has no version handshake"
     testframework::assert_equal "2" "$(object::get "$a" n)" "native helper result applied"
+    unset BS_OBJ_BACKEND
+}
+
+duplicate_native_watch() {
+    duplicate_native_watches=$((duplicate_native_watches + 1))
+}
+
+test_native_duplicate_ids_rejected_before_compute() {
+    local backend wrapper rc=0
+    require_obj_backend "native duplicate-ID rejection" || return 0
+    backend="${OBJ_BUILD_BACKEND}"
+    wrapper="${T}/duplicate-obj-wrapper"
+    : > "${T}/duplicate.calls"
+    : > "${T}/duplicate.computes"
+    printf '#!/bin/sh\nprintf "called\\n" >> "%s"\nexec "%s" "$@"\n' \
+        "${T}/duplicate.calls" "$backend" > "$wrapper"
+    chmod +x "$wrapper"
+    export BS_OBJ_BACKEND="$wrapper"
+    (
+        original="$(declare -f bs_obj__batch_compute_shell)"
+        original="${original/bs_obj__batch_compute_shell/bs_obj__batch_compute_shell_original}"
+        eval "$original"
+        # Вызывается косвенно через object::batch_add / Invoked indirectly through object::batch_add
+        # shellcheck disable=SC2329
+        bs_obj__batch_compute_shell() {
+            printf 'called\n' >> "${T}/duplicate.computes"
+            bs_obj__batch_compute_shell_original
+        }
+        duplicate_native_watches=0
+        object::class native_duplicate
+        object::field native_duplicate n 1
+        object::watch native_duplicate n duplicate_native_watch
+        object::new_to a native_duplicate
+        object::batch_add n 1 "$a" "$a" 2>/dev/null || rc=$?
+        printf '%s|%s|%s\n' "$rc" "$(object::get "$a" n)" "$duplicate_native_watches" \
+            > "${T}/duplicate.result"
+    )
+    testframework::assert_equal "2|1|0" "$(<"${T}/duplicate.result")" \
+        "native duplicate batch is rejected before computation or application"
+    testframework::assert_command "[[ ! -s '${T}/duplicate.calls' ]]" "duplicate batch never invokes the helper"
+    testframework::assert_command "[[ ! -s '${T}/duplicate.computes' ]]" "duplicate batch never invokes shell computation"
     unset BS_OBJ_BACKEND
 }
 
@@ -411,10 +492,8 @@ test_native_oversized_output_is_bounded() {
 
 test_native_overflow_falls_back() {
     local backend rc=0
-    backend="$(sh "${BS_PROJECT_ROOT}/scripts/build_obj_helper.sh")" || {
-        testframework::skip "native obj overflow" "no C compiler / нет компилятора"
-        return 0
-    }
+    require_obj_backend "native obj overflow" || return 0
+    backend="${OBJ_BUILD_BACKEND}"
     export BS_OBJ_BACKEND="$backend"
     object::class native_overflow
     object::field native_overflow n 0
@@ -439,6 +518,7 @@ main() {
     testframework::section "Backend / Backend"; test_backend_shell
     testframework::section "Batch add (shell) / Пакетное сложение (shell)"; test_batch_add_shell
     testframework::section "Atomic validation / Атомарная проверка"; test_batch_atomic_validation
+    testframework::section "Duplicate IDs / Повторные ID"; test_batch_rejects_duplicate_ids_atomically
     testframework::section "Unsupported fields / Неподдерживаемые поля"; test_batch_rejects_unsupported_fields
     testframework::section "Bad numbers / Плохие числа"; test_batch_rejects_bad_numbers_atomically
     testframework::section "Nested watcher / Вложенный наблюдатель"; test_batch_nested_watcher
@@ -448,6 +528,7 @@ main() {
     testframework::section "Negative zero / Отрицательный ноль"; test_batch_negative_zero
     testframework::section "Native batch / Нативный batch"; test_native_batch_matches_shell
     testframework::section "Native invocation / Вызов нативного backend"; test_native_backend_is_invoked
+    testframework::section "Native duplicate IDs / Повторные ID в native"; test_native_duplicate_ids_rejected_before_compute
     testframework::section "Native failure fallback / Фолбэк при отказе"; test_native_failure_falls_back
     testframework::section "Native failure classes / Классы отказов"; test_native_failure_classes_fall_back_once
     testframework::section "Native stdout injection / Инъекция через stdout"; test_native_stdout_is_not_executed

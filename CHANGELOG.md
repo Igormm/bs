@@ -16,10 +16,11 @@ absolute `internal_ms` numbers in run order. Current benchmark runs accept only 
 `COUNT`/`ITERATIONS` values up to `1000000`, enforce the exact protocol input formula against
 16 MiB, and require `COUNT * ITERATIONS` to equal the checksum. An `obj` row is emitted only
 after POSIX `head -c` is available and a wrapper proves exactly one `add` call, helper status
-`0`, and exactly `COUNT` newline-terminated stdout lines that each equal `ITERATIONS`. The
-wrapper captures stdout and forwards it unchanged; capture/forwarding and marker/status I/O
-are inside the timed region, while stdout proof validation is outside it. Object construction
-and checksum calculation are also outside the timed region.
+`0`, exactly `COUNT` newline-terminated stdout lines that each equal `ITERATIONS`, and no
+shell-computation fallback marker. The wrapper captures stdout and forwards it unchanged;
+capture/forwarding and helper marker/status I/O are inside the timed region, while stdout and
+fallback proof validation are outside it. Object construction and checksum calculation are
+also outside the timed region.
 
 | Workload | Mode | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Median | Checksum |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -33,6 +34,9 @@ these samples; it adds stdout capture/forwarding plus marker/status file I/O ins
 timing while leaving the timed scalar/native algorithms unchanged. Scalar `get`/`set`/`call`
 remain shell-speed; these numbers do not claim scalar Python parity. A future Bash builtin is
 out of scope.
+
+### Fixed
+- fix(obj): reject duplicate batch IDs atomically; prove benchmark native runs without shell fallback; classify builder `NO_COMPILER` versus `BUILD_FAILED`; propagate C stdin/stdout I/O errors as status `3`; normalize leading zeroes in one POSIX expansion; require an absolute cache path; and harden staging, compiler cache identity and atomicity documentation.
 
 ## [0.28.1] - 2026-11-25 "flow"
 

@@ -77,14 +77,16 @@ Accepted values:
   (`+1`, `001` and `-0` become `1`, `1` and `0`).
 - The field must be an ordinary instance field. Private, readonly and computed property
   fields are rejected.
-- Every ID must name a live object. An empty ID list is a successful no-op after `FIELD`
-  syntax and `DELTA` have been validated; with no IDs there is no class in which to look up
-  field existence.
+- Every ID must name a live object and must be unique within the batch. A duplicate ID is
+  rejected with status `2` before computation or application. An empty ID list is a successful
+  no-op after `FIELD` syntax and `DELTA` have been validated; with no IDs there is no class in
+  which to look up field existence.
 
 The operation has three phases: validate **all** records, compute **all** results, then
 apply the results through `object::set`. A bad later ID, field or value therefore causes no
 write to earlier objects. Once application starts, normal `object::set` behavior applies,
-including change watchers in input order.
+including change watchers in input order and nested changes; already applied writes are not
+rolled back if a later application step fails.
 
 ### Status codes
 
@@ -92,11 +94,11 @@ including change watchers in input order.
 |---|---|
 | `0` | Success, including a valid empty ID list. |
 | `1` | No such live object or no such field. |
-| `2` | Bad argument/name, non-integer operand, out-of-range value or signed 64-bit overflow. |
+| `2` | Bad argument/name, duplicate ID, non-integer operand, out-of-range value or signed 64-bit overflow. |
 | `3` | Private, readonly or property field. |
 
 Validation and arithmetic failures happen before the first write, so they leave every
-object unchanged.
+object unchanged. This atomicity does not extend to failures after application begins.
 
 ## Backend and build
 
@@ -117,12 +119,17 @@ sh scripts/build_obj_helper.sh
 ```
 
 The builder uses `CC` when it names an available command; otherwise it tries `cc`, `gcc`
-or `clang`. It caches the binary and prints its absolute path.
+or `clang`. `BS_CACHE_DIR` must be an absolute path. The cache key includes the protocol and
+source checksums, the resolved compiler path, and a checksum of the compiler's complete
+`--version` output. Builds use a private `mktemp` directory inside the cache, install the
+helper with mode `0700`, and remove staging on success or failure. The builder prints only
+the absolute binary path on stdout.
+
 `sh scripts/build_obj_helper.sh --check` forces a rebuild. No compiler is needed at
-runtime, and no compiler means a clean shell fallback. The benchmark preserves builder
-stderr: only an actual compiler-discovery failure is a successful skip; cache or compile
-failures return nonzero with the real diagnostic (`CC=false` is a compile failure, not a
-no-compiler skip).
+runtime. Builder diagnostics start with `NO_COMPILER` only when compiler discovery finds no
+compiler, or `BUILD_FAILED` for argument, cache, compiler-version and compile failures.
+Tests and the benchmark preserve that stderr and skip only on `NO_COMPILER`; `CC=false` is a
+build failure, not a no-compiler skip.
 
 Enable the helper only after a successful build:
 
@@ -171,6 +178,8 @@ OBJ1
 | Trailing input | Any byte after the last declared record rejects the whole batch. |
 | NUL bytes | Rejected. |
 | Overflow | Rejected with helper status `2`. |
+| stdin errors | Clean EOF is distinct from `ferror(stdin)`; a directory or partial-line read error returns `3`, including during trailing-input parsing. |
+| stdout errors | Result writes and `obj --version` return `3` when stdout cannot be written. |
 | Helper statuses | `0` success, `2` usage/protocol/overflow error, `3` I/O or allocation error. |
 
 These are helper-protocol limits. Exceeding or violating them makes the native attempt fall
@@ -198,11 +207,14 @@ size is `5 + digits(COUNT) + 1 + COUNT * (digits(ITERATIONS) + 3)` bytes and mus
 Object construction and checksum calculation are outside the timed region. The native
 wrapper captures helper stdout to a file and forwards it unchanged with `cat`; that capture
 and forwarding, wrapper/helper startup, and marker/status writes are inside the timed region.
-An `obj` row also requires POSIX `head -c`, exactly one `add` call, helper status `0`, and
-exactly `COUNT` newline-terminated stdout lines that each equal `ITERATIONS`. Stdout proof
-validation is outside the timed region. Missing `head` is a clear skip; helper failure,
-malformed stdout, checksum mismatch or unproven native execution is a nonzero failure with
-no `obj` timing row. Only actual compiler-discovery failure is a successful no-compiler skip.
+An `obj` row also requires POSIX `head -c`, exactly one `add` call, helper status `0`,
+exactly `COUNT` newline-terminated stdout lines that each equal `ITERATIONS`, and no marker
+from the instrumented shell-computation function. The marker check proves that a valid
+helper invocation was not silently replaced by shell recomputation. Stdout and fallback
+proof validation is outside the timed region. Missing `head` is a clear skip; helper failure,
+malformed stdout, checksum mismatch, shell fallback or unproven native execution is a nonzero
+failure with no `obj` timing row. Only an actual `NO_COMPILER` diagnostic is a successful
+no-compiler skip.
 Five-run measurements and medians are recorded in the
 [0.29.0 release notes](../../../CHANGELOG.md#0290---2026-11-27-obj).
 

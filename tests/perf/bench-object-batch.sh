@@ -92,7 +92,7 @@ bench_object_batch::check_checksum() {
 
 bench_object_batch::verify_native() {
     local calls_file="$1" status_file="$2" stdout_file="$3" batch_rc="$4"
-    local count="$5" iterations="$6"
+    local count="$5" iterations="$6" fallback_file="$7"
     local native_calls helper_status line line_no=0 stdout_bytes expected_bytes
     native_calls="$(<"${calls_file}")"
     [[ "${native_calls}" == add ]] || {
@@ -138,11 +138,15 @@ bench_object_batch::verify_native() {
     (( line_no == count )) || {
         bench_object_batch::fail "native stdout proof failed: expected ${count} lines, got ${line_no}"
     }
+    [[ ! -e "${fallback_file}" ]] || {
+        bench_object_batch::fail "native execution unproven: shell computation fallback was called"
+    }
 }
 
 bench_object_batch::main() {
     local mode count iterations count_num iterations_num operations protocol_bytes
     local backend build_rc build_err wrapper calls_file status_file stdout_file
+    local fallback_file shell_compute_original
     local start end internal_ms checksum batch_rc=0 value id
     local -a ids=()
 
@@ -194,7 +198,7 @@ bench_object_batch::main() {
         # Preserve builder diagnostics on both success and failure.
         cat "${build_err}" >&2
         if (( build_rc != 0 )); then
-            if grep -Fq 'build_obj_helper: no C compiler' "${build_err}"; then
+            if grep -q '^NO_COMPILER:' "${build_err}"; then
                 printf 'SKIP: no C compiler; native benchmark unavailable\n' >&2
                 return 0
             fi
@@ -230,6 +234,19 @@ WRAPPER
         [[ "$(object::backend)" == obj ]] || {
             bench_object_batch::fail "native backend wrapper was not selected"
         }
+
+        # Нативный ряд доказателен только без shell-пересчёта. Сохраняем исходный
+        # приватный вычислитель и оборачиваем его маркером перед измеряемым пакетом.
+        # A native row is proven only without shell recomputation. Preserve the
+        # original private compute function and wrap it with a marker before timing.
+        fallback_file="${BENCH_OBJECT_BATCH_TMP}/shell-fallback"
+        shell_compute_original="$(declare -f bs_obj__batch_compute_shell)"
+        shell_compute_original="${shell_compute_original/bs_obj__batch_compute_shell/bs_obj__batch_compute_shell_original}"
+        eval "$shell_compute_original"
+        bs_obj__batch_compute_shell() {
+            printf 'called\n' >> "$fallback_file"
+            bs_obj__batch_compute_shell_original
+        }
     else
         unset BS_OBJ_BACKEND
     fi
@@ -257,7 +274,7 @@ WRAPPER
 
     if [[ "${mode}" == obj ]]; then
         bench_object_batch::verify_native "${calls_file}" "${status_file}" "${stdout_file}" \
-            "${batch_rc}" "${count}" "${iterations}"
+            "${batch_rc}" "${count}" "${iterations}" "${fallback_file}"
     fi
 
     checksum=0

@@ -853,7 +853,8 @@ Run: `./bs run tests/unit/testobjbatchunit.sh`
 Expected: the marker records exactly one `add` invocation; native and shell
 checksums match; boundary, overflow, crash, protocol mismatch, malformed output,
 missing newline, extra-line, oversized-output and out-of-range-result cases
-pass. Fake-helper failure/injection/shell-option tests also pass with `CC=false`.
+pass. Fake-helper failure/injection/shell-option tests also pass in a genuine
+compiler-less restricted PATH.
 
 - [ ] **Step 5: Run portability regression**
 
@@ -1013,9 +1014,9 @@ bash tests/runalltests.sh
 bash .agents/skills/bs-version-bump/scripts/version.sh check
 ```
 
-Also run the helper and batch tests with `CC=false` to make compiler discovery
-fail: native-only checks must call `testframework::skip`, while shell fallback
-checks still pass.
+Also run the helper and batch tests in a restricted PATH with no compiler to
+verify native-only checks skip while shell fallback checks still pass. Treat an
+explicit failing `CC` as `BUILD_FAILED`, not as compiler absence.
 
 - [ ] **Step 6: Commit**
 
@@ -1046,6 +1047,27 @@ The benchmark must also satisfy these trust and validation corrections:
   expected-checksum mismatch, missing `head`, helper failure and successful
   native marker/status. Update EN/RU docs and CHANGELOG method text to describe
   native-proof and input bounds.
+
+#### Whole-branch review corrections
+
+- Reject duplicate object IDs atomically with status 2 before computation/apply;
+  add shell/native watcher-order regressions.
+- Benchmark native proof must also instrument `bs_obj__batch_compute_shell` with
+  a fallback marker and require that marker to be absent. Add a positive native
+  test proving shell computation was not called.
+- Builder emits `NO_COMPILER` only for compiler discovery failure and
+  `BUILD_FAILED` for compile/cache/argument failures. Tests preserve stderr and
+  skip only on `NO_COMPILER`; use a restricted compiler-less PATH for the skip
+  case and treat `CC=false` as build failure.
+- C reader returns 3 on `ferror(stdin)` after header/count/record/trailing reads;
+  `--version` checks stdout errors. Add directory-stdin and partial-read-error
+  regressions where feasible.
+- Strip all leading zeroes in one POSIX parameter-expansion operation; add a
+  large-leading-zero bounded-time regression.
+- Reject relative `BS_CACHE_DIR` explicitly; use private `mktemp` staging for
+  builds and include resolved compiler path/full version in the cache key.
+- Narrow the atomicity DocBlock to validation/computation errors; normal
+  `object::set` semantics apply once application starts.
 
 ## Completion gate
 

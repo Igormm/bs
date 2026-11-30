@@ -21,14 +21,19 @@ T=""
 # probe <shell> <snippet> — слой, prereq, data и object подключены, затем snippet (stdout+stderr)
 # probe <shell> <snippet> — the layer, prereq, data and object are sourced, then the snippet (stdout+stderr)
 probe() {
-    local -r sh_bin="$1" snippet="$2"
+    local -r sh_bin="$1" snippet="$2" timeout_secs="${3:-}"
     local f
     : > "${T}/probe.sh"
     for f in bootstrap/shell.sh core/prereq.sh core/data.sh core/object.sh; do
         printf 'BS_CURRENT_FILE="%s/%s"\n. "%s/%s"\n' "${BS_PROJECT_ROOT}" "${f}" "${BS_PROJECT_ROOT}" "${f}" >> "${T}/probe.sh"
     done
     printf '%s\n' "${snippet}" >> "${T}/probe.sh"
-    env -i HOME="${T}/h" PATH="/usr/bin:/bin" "${sh_bin}" "${T}/probe.sh" 2>&1
+    if [[ -n "${timeout_secs}" ]]; then
+        timeout "${timeout_secs}" env -i HOME="${T}/h" PATH="/usr/bin:/bin" \
+            "${sh_bin}" "${T}/probe.sh" 2>&1
+    else
+        env -i HOME="${T}/h" PATH="/usr/bin:/bin" "${sh_bin}" "${T}/probe.sh" 2>&1
+    fi
 }
 
 eq() { testframework::assert_equal "$1" "$2" "$3" || true; }
@@ -508,7 +513,8 @@ bs_obj_call "$c0" hit 2>&1 | grep -q "delegation limit" && printf yes')" "${sh_n
 }
 
 test_batch_fallback() {
-    local sh_bin sh_name
+    local sh_bin sh_name zeros
+    zeros="$(printf '%010000d' 0)"
     while IFS= read -r sh_bin; do
         sh_name="${sh_bin##*/}"
         eq "11|1|shell" "$(probe "${sh_bin}" '
@@ -518,6 +524,15 @@ bs_obj_new_to a batch_portable n=7
 bs_obj_new_to b batch_portable n=-3
 bs_obj_batch_add n 4 "$a" "$b"
 printf "%s|%s|%s" "$(bs_obj_get "$a" n)" "$(bs_obj_get "$b" n)" "$(bs_obj_backend)"')" "${sh_name}: batch_add shell fallback"
+        eq "rc=2|1|0" "$(probe "${sh_bin}" '
+bs_obj_class batch_duplicate
+bs_obj_field batch_duplicate n 1
+bs_obj_watch batch_duplicate n duplicate_watch
+duplicate_watch() { duplicate_watches=$((duplicate_watches + 1)); }
+duplicate_watches=0
+bs_obj_new_to a batch_duplicate
+bs_obj_batch_add n 1 "$a" "$a" 2>/dev/null
+printf "rc=%s|%s|%s" "$?" "$(bs_obj_get "$a" n)" "$duplicate_watches"')" "${sh_name}: duplicate IDs are rejected without writes"
         eq "rc=1|7|rc=2|7|rc=3|7|rc=2|7" "$(probe "${sh_bin}" '
 bs_obj_class batch_rej
 bs_obj_field batch_rej n 7
@@ -547,6 +562,12 @@ bs_obj_new_to a batch_mixed n=10
 bs_obj_new_to b batch_mixed n=0
 bs_obj_batch_add n -3 "$a" "$b"
 printf "%s|%s|%s" "$(bs_obj_get "$a" n)" "$(bs_obj_get "$b" n)" "$__bs_obj_d"')" "${sh_name}: mixed-sign subtraction preserves callback depth"
+        eq "1" "$(probe "${sh_bin}" '
+bs_obj_class batch_zeros
+bs_obj_field batch_zeros n 0
+bs_obj_new_to a batch_zeros n='"${zeros}"'1
+bs_obj_batch_add n 0 "$a"
+bs_obj_get "$a" n' 6)" "${sh_name}: 10000 leading zeroes normalize within the timeout"
     done < <(testframework::posix_shells)
 }
 

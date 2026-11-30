@@ -102,6 +102,81 @@ test_trailing_input() {
     done
 }
 
+test_stdin_io_errors() {
+    local rc=0
+    "$OBJ" add < "${T}" > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "3" "$rc" "directory stdin is an I/O error"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "stdin error emits no partial stdout"
+    testframework::assert_command "grep -Fq 'stdin read error' '${T}/err'" "stdin error is diagnosed"
+}
+
+test_stdout_io_error() {
+    local rc=0
+    [[ -e /dev/full ]] || {
+        testframework::skip "stdout write-error regression" "/dev/full is unavailable"
+        return 0
+    }
+    "$OBJ" --version > /dev/full 2> "${T}/err" || rc=$?
+    testframework::assert_equal "3" "$rc" "--version reports stdout write failure"
+    testframework::assert_command "grep -Fq 'stdout write error' '${T}/err'" "stdout error is diagnosed"
+    rc=0
+    printf 'OBJ1\n1\n1 2\n' | "$OBJ" add > /dev/full 2> "${T}/err" || rc=$?
+    testframework::assert_equal "3" "$rc" "batch reports stdout write failure"
+}
+
+test_partial_stdin_read_errors() {
+    local cc="" candidate limit rc
+    for candidate in cc gcc clang; do
+        if command -v "${candidate}" >/dev/null 2>&1; then cc="${candidate}"; break; fi
+    done
+    [[ -n "${cc}" ]] || {
+        testframework::skip "partial stdin read-error injection" "no C compiler for LD_PRELOAD probe"
+        return 0
+    }
+    cat > "${T}/read_error.c" <<'EOF'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+int fgetc(FILE *stream) {
+    static int (*next_fgetc)(FILE *);
+    static size_t used;
+    const char *text;
+    size_t limit;
+    if (!next_fgetc) next_fgetc = (int (*)(FILE *))dlsym(RTLD_NEXT, "fgetc");
+    if (stream != stdin || !(text = getenv("OBJ_READ_LIMIT"))) return next_fgetc(stream);
+    limit = (size_t)strtoul(text, NULL, 10);
+    if (used >= limit) {
+        stream->_flags |= _IO_ERR_SEEN;
+        errno = EIO;
+        return EOF;
+    }
+    used++;
+    return next_fgetc(stream);
+}
+EOF
+    if ! "${cc}" -shared -fPIC -o "${T}/read_error.so" "${T}/read_error.c" -ldl 2>"${T}/shim.err"; then
+        cat "${T}/shim.err" >&2
+        testframework::skip "partial stdin read-error injection" "platform cannot build the LD_PRELOAD shim"
+        return 0
+    fi
+    for limit in 2 6 10 7; do
+        case "$limit" in
+            2) printf 'OB' > "${T}/partial.in" ;;
+            6) printf 'OBJ1\n1' > "${T}/partial.in" ;;
+            10) printf 'OBJ1\n1\n1 2' > "${T}/partial.in" ;;
+            7) printf 'OBJ1\n0\n' > "${T}/partial.in" ;;
+        esac
+        rc=0
+        OBJ_READ_LIMIT="${limit}" LD_PRELOAD="${T}/read_error.so" \
+            "$OBJ" add < "${T}/partial.in" > "${T}/out" 2> "${T}/err" || rc=$?
+        testframework::assert_equal "3" "$rc" "read error after ${limit} bytes propagates through parsing"
+        testframework::assert_command "[[ ! -s '${T}/out' ]]" "read error after ${limit} bytes emits no stdout"
+    done
+}
+
 test_nul_bytes() {
     local rc size
     # NUL нельзя хранить в переменной bash — printf '\000' пишет его прямо в stdin.
@@ -140,11 +215,175 @@ test_nul_bytes() {
     rm -f "${T}/nul.in"
 }
 
+BUILD_RC=0
+BUILD_BACKEND=""
+BUILD_ERR=""
+BUILD_NO_COMPILER=0
+
+build_helper_for_tests() {
+    BUILD_RC=0
+    BUILD_BACKEND=""
+    BUILD_ERR="${T}/builder.stderr"
+    BUILD_NO_COMPILER=0
+    BUILD_BACKEND="$(sh "${BUILD}" --check 2>"${BUILD_ERR}")" || BUILD_RC=$?
+    cat "${BUILD_ERR}" >&2
+    if grep -q '^NO_COMPILER:' "${BUILD_ERR}"; then BUILD_NO_COMPILER=1; fi
+    return "${BUILD_RC}"
+}
+
+make_fake_cc() {
+    local dir="$1"
+    if [[ -z "${FAKE_CC_OUTPUT_LOG:-}" ]]; then
+        export FAKE_CC_OUTPUT_LOG="${T}/fake-cc.outputs"
+        : > "${FAKE_CC_OUTPUT_LOG}"
+    fi
+    mkdir -p "${dir}"
+    cat > "${dir}/cc" <<'EOF'
+#!/bin/sh
+if [ "${1-}" = --version ]; then
+    printf 'fake cc 1\n%s\n' "${FAKE_CC_SECOND_VERSION:-stable}"
+    exit 0
+fi
+out=''
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) shift; out=$1 ;;
+    esac
+    shift
+done
+[ -n "$out" ] || exit 2
+printf '#!/bin/sh\nprintf "fake obj\\n"\n' > "$out"
+printf '%s\n' "$out" >> "${FAKE_CC_OUTPUT_LOG:?}"
+if [ "${FAKE_CC_FAIL_COMPILE:-0}" = 1 ]; then
+    printf 'fake compiler failure\n' >&2
+    exit 1
+fi
+exit 0
+EOF
+    chmod +x "${dir}/cc"
+}
+
 test_builder_no_compiler() {
-    local out sh_bin
+    local sh_bin rc=0
     sh_bin="$(command -v sh)"
-    out="$(env -i PATH= CC=/nonexistent "${sh_bin}" "${BUILD}" 2>&1 || true)"
-    eq "1" "$(printf '%s\n' "${out}" | grep -c 'no C compiler')" "the build script reports no compiler honestly"
+    mkdir -p "${T}/empty-bin"
+    env -i PATH="${T}/empty-bin" HOME="${T}/home" CC=/nonexistent \
+        "${sh_bin}" "${BUILD}" > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "1" "$rc" "compiler discovery failure status"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "compiler discovery failure prints no path"
+    testframework::assert_command "grep -q '^NO_COMPILER:' '${T}/err'" "only compiler discovery uses NO_COMPILER"
+    testframework::assert_command "! grep -q '^BUILD_FAILED:' '${T}/err'" "no-compiler is not a build failure"
+}
+
+test_builder_explicit_cc_failure() {
+    local rc=0
+    env CC=false BS_CACHE_DIR="${T}/false-cache" \
+        sh "${BUILD}" > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "1" "$rc" "explicit failing CC is a build failure"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "failing CC prints no binary path"
+    testframework::assert_command "grep -q '^BUILD_FAILED:' '${T}/err'" "failing CC uses BUILD_FAILED"
+    testframework::assert_command "! grep -q '^NO_COMPILER:' '${T}/err'" "failing CC is not a no-compiler skip"
+}
+
+test_builder_argument_failure() {
+    local rc=0
+    sh "${BUILD}" --unknown > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "2" "$rc" "unknown builder argument status"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "argument failure prints no path"
+    testframework::assert_command "grep -q '^BUILD_FAILED:' '${T}/err'" "argument failure uses BUILD_FAILED"
+}
+
+test_builder_relative_cache_rejected() {
+    local cc rc=0 out
+    make_fake_cc "${T}/relative-cc"
+    cc="${T}/relative-cc/cc"
+    out="$(cd "${T}" && CC="${cc}" BS_CACHE_DIR=relative-cache sh "${BUILD}" 2>"${T}/err")" || rc=$?
+    testframework::assert_equal "1" "$rc" "relative cache directory is rejected"
+    testframework::assert_equal "" "${out}" "relative cache failure prints no path"
+    testframework::assert_command "grep -q '^BUILD_FAILED:' '${T}/err'" "relative cache uses BUILD_FAILED"
+    testframework::assert_command "grep -Fq 'absolute' '${T}/err'" "relative cache diagnostic explains the requirement"
+}
+
+test_builder_cache_failure() {
+    local rc=0
+    : > "${T}/cache-file"
+    env CC=false BS_CACHE_DIR="${T}/cache-file" \
+        sh "${BUILD}" > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "1" "$rc" "cache creation failure status"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "cache failure prints no path"
+    testframework::assert_command "grep -q '^BUILD_FAILED:' '${T}/err'" "cache failure uses BUILD_FAILED"
+}
+
+test_builder_cache_key_uses_full_version() {
+    local cache cc first second rc=0
+    cache="${T}/version-cache"
+    make_fake_cc "${T}/version-cc"
+    cc="${T}/version-cc/cc"
+    first="$(CC="${cc}" BS_CACHE_DIR="${cache}" FAKE_CC_SECOND_VERSION=alpha \
+        sh "${BUILD}" 2>"${T}/err")" || rc=$?
+    testframework::assert_equal "0" "$rc" "first fake-compiler build succeeds"
+    rc=0
+    second="$(CC="${cc}" BS_CACHE_DIR="${cache}" FAKE_CC_SECOND_VERSION=beta \
+        sh "${BUILD}" 2>"${T}/err")" || rc=$?
+    testframework::assert_equal "0" "$rc" "second fake-compiler build succeeds"
+    testframework::assert_false "[[ '${first}' == '${second}' ]]" "complete compiler version changes the cache key"
+}
+
+test_builder_cache_key_uses_compiler_path() {
+    local cache first second rc=0
+    cache="${T}/path-cache"
+    make_fake_cc "${T}/compiler-a"
+    make_fake_cc "${T}/compiler-b"
+    first="$(CC="${T}/compiler-a/cc" BS_CACHE_DIR="${cache}" \
+        sh "${BUILD}" 2>"${T}/err")" || rc=$?
+    testframework::assert_equal "0" "$rc" "first compiler-path build succeeds"
+    rc=0
+    second="$(CC="${T}/compiler-b/cc" BS_CACHE_DIR="${cache}" \
+        sh "${BUILD}" 2>"${T}/err")" || rc=$?
+    testframework::assert_equal "0" "$rc" "second compiler-path build succeeds"
+    testframework::assert_false "[[ '${first}' == '${second}' ]]" "resolved compiler path changes the cache key"
+}
+
+test_builder_private_staging_and_mode() {
+    local cache cc out logged stage rc=0
+    cache="${T}/staging-cache"
+    make_fake_cc "${T}/staging-cc"
+    cc="${T}/staging-cc/cc"
+    export FAKE_CC_OUTPUT_LOG="${T}/staging.outputs"
+    : > "${FAKE_CC_OUTPUT_LOG}"
+    out="$(CC="${cc}" BS_CACHE_DIR="${cache}" sh "${BUILD}" 2>"${T}/err")" || rc=$?
+    testframework::assert_equal "0" "$rc" "staged fake-compiler build succeeds"
+    logged="$(<"${FAKE_CC_OUTPUT_LOG}")"
+    stage="${logged%/*}"
+    testframework::assert_command "[[ '${stage}' == '${cache}'/.obj-build.* ]]" "compiler writes inside a private mktemp directory"
+    testframework::assert_false "[[ -d '${stage}' ]]" "successful build removes its staging directory"
+    testframework::assert_equal "700" "$(stat -c '%a' "$out")" "installed helper mode is 0700"
+}
+
+test_builder_failure_cleans_staging() {
+    local cache cc rc=0
+    cache="${T}/failure-cache"
+    make_fake_cc "${T}/failure-cc"
+    cc="${T}/failure-cc/cc"
+    export FAKE_CC_OUTPUT_LOG="${T}/failure.outputs" FAKE_CC_FAIL_COMPILE=1
+    : > "${FAKE_CC_OUTPUT_LOG}"
+    CC="${cc}" BS_CACHE_DIR="${cache}" sh "${BUILD}" > "${T}/out" 2> "${T}/err" || rc=$?
+    unset FAKE_CC_FAIL_COMPILE
+    testframework::assert_equal "1" "$rc" "fake compiler failure is propagated"
+    testframework::assert_command "grep -q '^BUILD_FAILED:' '${T}/err'" "compiler failure uses BUILD_FAILED"
+    testframework::assert_command "[[ ! -s '${T}/out' ]]" "compiler failure prints no path"
+    testframework::assert_equal "" "$(find "${cache}" -maxdepth 1 -type d -name '.obj-build.*' -print)" \
+        "failed build leaves no staging directory"
+}
+
+test_builder_failure_is_not_skip() {
+    local rc=0
+    CC=false build_helper_for_tests || rc=$?
+    cat "${BUILD_ERR}" >&2
+    testframework::assert_equal "1" "$rc" "test builder classifies explicit CC failure"
+    testframework::assert_equal "0" "$BUILD_NO_COMPILER" "test builder does not classify CC=false as skippable"
+    testframework::assert_equal "" "$BUILD_BACKEND" "failed test build has no backend path"
+    testframework::assert_command "grep -q '^BUILD_FAILED:' '${BUILD_ERR}'" "test builder preserves machine-readable stderr"
 }
 
 main() {
@@ -153,9 +392,17 @@ main() {
     testframework::section "Artifacts / Артефакты"
     testframework::assert_file_exists "${SRC}" "libexec/obj.c exists" || true
     testframework::assert_file_exists "${BUILD}" "builder script exists" || true
-    OBJ="$(sh "${BUILD}" --check 2>/dev/null || true)"
+    if build_helper_for_tests; then
+        OBJ="${BUILD_BACKEND}"
+    elif [[ "${BUILD_NO_COMPILER}" == 1 ]]; then
+        testframework::skip "the OBJ1 protocol cases" "NO_COMPILER: no C compiler (cc/gcc/clang)"
+        OBJ=""
+    else
+        testframework::assert_equal "0" "${BUILD_RC}" "helper build succeeds or reports NO_COMPILER"
+        OBJ=""
+    fi
     if [[ -z "${OBJ}" || ! -x "${OBJ}" ]]; then
-        testframework::skip "the OBJ1 protocol cases" "no C compiler (cc/gcc/clang) or the helper did not build"
+        :
     else
         testframework::assert_command "[[ '${OBJ}' = /* ]]" "builder prints an absolute path" || true
         testframework::section "Version / Версия"; test_version || true
@@ -164,9 +411,21 @@ main() {
         testframework::section "Input limit / Лимит входа"; test_input_limit || true
         testframework::section "Large valid batch / Большой корректный пакет"; test_large_valid_batch || true
         testframework::section "Trailing input / Хвостовые байты"; test_trailing_input || true
+        testframework::section "stdin I/O errors / Ошибки чтения stdin"; test_stdin_io_errors || true
+        testframework::section "Partial stdin errors / Ошибки после частичной строки"; test_partial_stdin_read_errors || true
+        testframework::section "stdout I/O error / Ошибка записи stdout"; test_stdout_io_error || true
         testframework::section "NUL bytes / NUL-байты"; test_nul_bytes || true
     fi
-    testframework::section "Builder fallback / Фолбэк сборщика"; test_builder_no_compiler
+    testframework::section "Builder classification / Классификация сборщика"; test_builder_no_compiler || true
+    testframework::section "Builder explicit CC / Явный CC"; test_builder_explicit_cc_failure || true
+    testframework::section "Builder arguments / Аргументы сборщика"; test_builder_argument_failure || true
+    testframework::section "Builder relative cache / Относительный кэш"; test_builder_relative_cache_rejected || true
+    testframework::section "Builder cache failure / Ошибка кэша"; test_builder_cache_failure || true
+    testframework::section "Builder version key / Ключ версии компилятора"; test_builder_cache_key_uses_full_version || true
+    testframework::section "Builder path key / Ключ пути компилятора"; test_builder_cache_key_uses_compiler_path || true
+    testframework::section "Builder private staging / Приватная staging"; test_builder_private_staging_and_mode || true
+    testframework::section "Builder staging cleanup / Очистка staging"; test_builder_failure_cleans_staging || true
+    testframework::section "Builder test classification / Классификация в тестах"; test_builder_failure_is_not_skip || true
     rm -rf "${T:?}"
     testframework::summary
 }

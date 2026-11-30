@@ -1116,9 +1116,11 @@ bs_obj__decimal() {
     -*) __bs_obj_sign=-; __bs_obj_dec=${__bs_obj_dec#-} ;;
     +*) __bs_obj_dec=${__bs_obj_dec#+} ;;
   esac
-  while [ -n "$__bs_obj_dec" ] && [ "${__bs_obj_dec#0}" != "$__bs_obj_dec" ]; do
-    __bs_obj_dec=${__bs_obj_dec#0}
-  done
+  # Весь префикс нулей удаляется одним развёртыванием параметров: внутреннее
+  # %%[!0]* оставляет нули перед первой ненулевой цифрой, внешнее # их срезает.
+  # The whole zero prefix is removed by one parameter expansion: the inner
+  # %%[!0]* leaves the zeroes before the first nonzero digit and the outer # strips them.
+  __bs_obj_dec=${__bs_obj_dec#"${__bs_obj_dec%%[!0]*}"}
   [ -n "$__bs_obj_dec" ] || __bs_obj_dec=0
   # Ноль не имеет знака: «-0» и «+0» канонизируются в «0» / Zero has no sign:
   # "-0" and "+0" canonicalize to "0"
@@ -1412,17 +1414,21 @@ bs_obj__batch_compute_shell() {
 }
 
 # @description Пакетно прибавить целую дельту к простому целому полю нескольких объектов:
-#   сначала проверяются ВСЕ записи (живость, поле, целое, диапазон), затем считаются
-#   все результаты, и только потом применяются через bs_obj_set. Любая ошибка —
-#   ни один объект не изменён. Приватные, readonly и свойства отвергаются (3).
+#   сначала проверяются ВСЕ записи (уникальность ID, живость, поле, целое, диапазон),
+#   затем считаются все результаты, и только потом применяются через bs_obj_set.
+#   Ошибки проверки и вычисления атомарны. После начала применения работает обычная
+#   семантика bs_obj_set (наблюдатели и вложенные изменения); отката уже применённых
+#   записей нет. Приватные, readonly и свойства отвергаются (3).
 #   Add an integer delta to a plain integer field of several objects in one batch:
-#   FIRST every record is validated (liveness, field, integer, range), THEN all
-#   results are computed, and only then applied through bs_obj_set. Any error leaves
-#   every object unchanged. Private, readonly and property fields are refused (3).
+#   FIRST every record is validated (unique ID, liveness, field, integer, range), THEN
+#   all results are computed, and only then applied through bs_obj_set. Validation and
+#   computation errors are atomic. Once application starts, normal bs_obj_set semantics
+#   apply (watchers and nested changes); already applied writes are not rolled back.
+#   Private, readonly and property fields are refused (3).
 # @param $1 field / поле
 # @param $2 delta (integer) / дельта (целое)
 # @param $@ object IDs / ID объектов
-# @returns 0 ok / 1 нет объекта или поля / no object or field / 2 плохой аргумент, не целое или переполнение / bad argument, non-integer or overflow / 3 приватное, readonly или свойство / private, readonly or property
+# @returns 0 ok / 1 нет объекта или поля / no object or field / 2 плохой аргумент, повтор ID, не целое или переполнение / bad argument, duplicate ID, non-integer or overflow / 3 приватное, readonly или свойство / private, readonly or property
 bs_obj_batch_add() {
   [ $# -ge 2 ] || return 2
   __bs_obj_field=$1
@@ -1443,22 +1449,36 @@ bs_obj_batch_add() {
   bs_arr_new "$__bs_obj_out"
   __bs_obj_failed=0
 
+  # Повторы проверяются отдельным проходом до проверки записи и вычислений:
+  # один ID дважды не эквивалентен двум последовательным object::set.
+  # Duplicates are checked in a separate pass before record validation or computation:
+  # one ID twice is not equivalent to two sequential object::set calls.
   for __bs_obj_id in "$@"; do
-    bs_obj_alive "$__bs_obj_id" || { __bs_obj_failed=1; break; }
-    bs_map_get_to "objI${__bs_obj_id#o}" class __bs_obj_bc || { __bs_obj_failed=1; break; }
-    if bs_obj__lookup "$__bs_obj_bc" pr "$__bs_obj_field" ||
-       bs_obj__lookup "$__bs_obj_bc" ro "$__bs_obj_field" ||
-       bs_obj__lookup "$__bs_obj_bc" p "$__bs_obj_field"; then
-      __bs_obj_failed=3; break
+    if bs_arr_contains "$__bs_obj_ids" "$__bs_obj_id"; then
+      printf 'bs_obj: duplicate object ID: %s\n' "$__bs_obj_id" >&2
+      __bs_obj_failed=2
+      break
     fi
-    bs_obj__lookup "$__bs_obj_bc" f "$__bs_obj_field" || { __bs_obj_failed=1; break; }
-    bs_map_get_to "objI${__bs_obj_id#o}" "$__bs_obj_field" __bs_obj_bv || { __bs_obj_failed=1; break; }
-    bs_obj__is_int "$__bs_obj_bv" || { __bs_obj_failed=2; break; }
-    bs_obj__decimal "$__bs_obj_bv"; __bs_obj_value=$__bs_obj_dec
-    bs_obj__add_i64 "$__bs_obj_value" 0 || { __bs_obj_failed=2; break; }
     bs_arr_push "$__bs_obj_ids" "$__bs_obj_id"
-    bs_arr_push "$__bs_obj_vals" "$__bs_obj_value"
   done
+
+  if [ "$__bs_obj_failed" -eq 0 ]; then
+    for __bs_obj_id in "$@"; do
+      bs_obj_alive "$__bs_obj_id" || { __bs_obj_failed=1; break; }
+      bs_map_get_to "objI${__bs_obj_id#o}" class __bs_obj_bc || { __bs_obj_failed=1; break; }
+      if bs_obj__lookup "$__bs_obj_bc" pr "$__bs_obj_field" ||
+         bs_obj__lookup "$__bs_obj_bc" ro "$__bs_obj_field" ||
+         bs_obj__lookup "$__bs_obj_bc" p "$__bs_obj_field"; then
+        __bs_obj_failed=3; break
+      fi
+      bs_obj__lookup "$__bs_obj_bc" f "$__bs_obj_field" || { __bs_obj_failed=1; break; }
+      bs_map_get_to "objI${__bs_obj_id#o}" "$__bs_obj_field" __bs_obj_bv || { __bs_obj_failed=1; break; }
+      bs_obj__is_int "$__bs_obj_bv" || { __bs_obj_failed=2; break; }
+      bs_obj__decimal "$__bs_obj_bv"; __bs_obj_value=$__bs_obj_dec
+      bs_obj__add_i64 "$__bs_obj_value" 0 || { __bs_obj_failed=2; break; }
+      bs_arr_push "$__bs_obj_vals" "$__bs_obj_value"
+    done
+  fi
 
   if [ "$__bs_obj_failed" -eq 0 ]; then
     bs_data_len_of "$__bs_obj_ids"; __bs_obj_bn=$__bs_dat_n

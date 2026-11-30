@@ -16,7 +16,9 @@ source "${TEST_SCRIPT_DIR}/../testframework.sh"
 T=""
 FAKE_CACHE=""
 FAKE_HELPER=""
+FAKE_CC=""
 FAKE_CALLS=""
+FAKE_FALLBACK_OBSERVED=""
 FAKE_RC=0
 
 run_bench() {
@@ -45,6 +47,15 @@ make_path_bin() {
         path="$(PATH=/usr/bin:/bin type -P "${cmd}" 2>/dev/null || true)"
         [[ -z "${path}" ]] || ln -sf "${path}" "${dest}/${cmd}"
     done
+    if [[ "${mode}" == misclassified-build ]]; then
+        rm -f "${dest}/sh"
+        cat > "${dest}/sh" <<'EOF'
+#!/bin/sh
+printf 'BUILD_FAILED: build_obj_helper: no C compiler because the cache is broken\n' >&2
+exit 1
+EOF
+        chmod +x "${dest}/sh"
+    fi
 }
 
 run_restricted_path() {
@@ -57,17 +68,33 @@ run_restricted_path() {
     printf '%s' "${rc}"
 }
 
+make_bench_cc() {
+    local path="$1"
+    cat > "${path}" <<'EOF'
+#!/bin/sh
+if [ "${1-}" = --version ]; then
+    printf 'benchmark fake cc\nstable\n'
+    exit 0
+fi
+exit 1
+EOF
+    chmod +x "${path}"
+}
+
 # Тело fake-хелпера намеренно содержит литеральные $-подстановки для дочернего /bin/sh. /
 # The fake-helper body intentionally contains literal $-expansions for its child /bin/sh.
 # shellcheck disable=SC2016
 setup_fake_helper() {
-    local mode="$1" body src_sum cc_version
+    local mode="$1" body src_sum cc_path_sum cc_version
     FAKE_CACHE="${T}/cache-${mode}"
     FAKE_CALLS="${T}/${mode}.calls"
+    FAKE_CC="${T}/fake-cc-${mode}"
+    make_bench_cc "${FAKE_CC}"
     mkdir -p "${FAKE_CACHE}"
     IFS=' ' read -r src_sum _ < <(cksum "${OBJ_SRC}")
-    IFS=' ' read -r cc_version _ < <(printf '' | cksum)
-    FAKE_HELPER="${FAKE_CACHE}/obj-1-${src_sum}-false-${cc_version}"
+    IFS=' ' read -r cc_path_sum _ < <(printf '%s' "${FAKE_CC}" | cksum)
+    IFS=' ' read -r cc_version _ < <(printf 'benchmark fake cc\nstable\n' | cksum)
+    FAKE_HELPER="${FAKE_CACHE}/obj-1-${src_sum}-${FAKE_CC##*/}-${cc_path_sum}-${cc_version}"
     case "${mode}" in
         success)
             body='printf "%s\n" "${1-}" >> "$BENCH_TEST_HELPER_CALLS"
@@ -121,9 +148,34 @@ run_fake_obj() {
     local mode="$1" count="$2" iterations="$3"
     FAKE_RC=0
     setup_fake_helper "${mode}"
-    env CC=false BS_CACHE_DIR="${FAKE_CACHE}" BENCH_TEST_HELPER_CALLS="${FAKE_CALLS}" \
+    env CC="${FAKE_CC}" BS_CACHE_DIR="${FAKE_CACHE}" BENCH_TEST_HELPER_CALLS="${FAKE_CALLS}" \
         "${BS_PROJECT_ROOT}/bs" run "${BENCH}" obj "${count}" "${iterations}" \
         > "${T}/out" 2> "${T}/err" || FAKE_RC=$?
+}
+
+run_fake_obj_observed() {
+    local mode="$1" count="$2" iterations="$3"
+    FAKE_RC=0
+    setup_fake_helper "${mode}"
+    FAKE_FALLBACK_OBSERVED="${T}/${mode}.fallback"
+    rm -f "${FAKE_FALLBACK_OBSERVED}"
+    (
+        export CC="${FAKE_CC}" BS_CACHE_DIR="${FAKE_CACHE}"
+        export BENCH_TEST_HELPER_CALLS="${FAKE_CALLS}"
+        verify_original="$(declare -f bench_object_batch::verify_native)"
+        verify_original="${verify_original/bench_object_batch::verify_native/bench_object_batch::verify_native_original}"
+        eval "$verify_original"
+        # Вызывается основным кодом бенчмарка после измеряемого пакета /
+        # Invoked by the benchmark after the timed batch.
+        # shellcheck disable=SC2329
+        bench_object_batch::verify_native() {
+            if [[ -f "$7" ]]; then
+                cp "$7" "${FAKE_FALLBACK_OBSERVED}"
+            fi
+            bench_object_batch::verify_native_original "$@"
+        }
+        bench_object_batch::main obj "${count}" "${iterations}"
+    ) > "${T}/out" 2> "${T}/err" || FAKE_RC=$?
 }
 
 test_empty_overflowing_and_extra_arguments() {
@@ -148,12 +200,14 @@ test_protocol_math_and_limits() {
     local rc probe_rc=0
     testframework::section "Protocol math / Арифметика протокола"
     # Load definitions without the final main invocation / Загрузить определения без финального main
+    sed -e '$d' -e "s|^SCRIPT_DIR=.*|SCRIPT_DIR=\"${TEST_SCRIPT_DIR}\"|" \
+        "${BENCH}" > "${T}/bench-definitions.sh"
     # shellcheck disable=SC1090
-    ( source <(sed '$d' "${BENCH}") ) >/dev/null 2>&1 || probe_rc=$?
+    ( source "${T}/bench-definitions.sh" ) >/dev/null 2>&1 || probe_rc=$?
     testframework::assert_equal "0" "${probe_rc}" "benchmark definitions load without executing main"
     (( probe_rc == 0 )) || return 0
     # shellcheck disable=SC1090
-    source <(sed '$d' "${BENCH}")
+    source "${T}/bench-definitions.sh"
     testframework::assert_equal "609" "$(bench_object_batch::protocol_input_bytes 100 100)" \
         "100x100 protocol byte count"
     testframework::assert_equal "40011" "$(bench_object_batch::protocol_input_bytes 10000 1)" \
@@ -179,10 +233,32 @@ test_maximum_inputs_reach_compiler_discovery() {
     testframework::section "Maximum valid inputs / Максимальные корректные входы"
     rc="$(run_restricted_path no-compiler obj 1000000 1000000)"
     testframework::assert_equal "0" "${rc}" "bounded maximum inputs are accepted before compiler discovery"
-    testframework::assert_command "grep -Fq 'build_obj_helper: no C compiler' '${T}/err'" \
+    testframework::assert_command "grep -q '^NO_COMPILER:' '${T}/err'" \
         "real no-compiler diagnostic is preserved"
     testframework::assert_command "grep -Fq 'SKIP: no C compiler; native benchmark unavailable' '${T}/err'" \
         "compiler discovery failure is a successful skip"
+}
+
+test_build_failure_with_no_compiler_words_is_not_skip() {
+    local rc
+    testframework::section "Builder classification / Классификация сборщика"
+    rc="$(run_restricted_path misclassified-build obj 1 1)"
+    testframework::assert_equal "1" "$rc" "BUILD_FAILED is not skipped even if its text mentions no compiler"
+    testframework::assert_command "grep -q '^BUILD_FAILED:' '${T}/err'" "machine-readable build failure is preserved"
+    testframework::assert_command "! grep -q '^SKIP:' '${T}/err'" "build failure is not a compiler-less skip"
+    testframework::assert_command "! grep -q '^mode=obj ' '${T}/out'" "misclassified build failure emits no obj row"
+}
+
+test_explicit_cc_failure_is_not_skip() {
+    local rc=0
+    testframework::section "Explicit CC failure / Отказ явного CC"
+    env CC=false BS_CACHE_DIR="${T}/false-cache" \
+        "${BS_PROJECT_ROOT}/bs" run "${BENCH}" obj 1 1 \
+        > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "1" "$rc" "CC=false fails the native benchmark"
+    testframework::assert_command "grep -q '^BUILD_FAILED:' '${T}/err'" "CC=false diagnostic is preserved"
+    testframework::assert_command "! grep -q '^SKIP:' '${T}/err'" "CC=false is not a skip"
+    testframework::assert_command "! grep -q '^mode=obj ' '${T}/out'" "CC=false emits no obj row"
 }
 
 test_missing_head_skips() {
@@ -204,6 +280,40 @@ test_successful_native_proof() {
     testframework::assert_command "grep -Eq '^mode=obj objects=2 operations=6 internal_ms=[0-9]+ checksum=6$' '${T}/out'" \
         "native row has exact operations and checksum"
     testframework::assert_equal "add" "$(<"${FAKE_CALLS}")" "real helper receives exactly one add call"
+}
+
+test_native_proof_requires_no_shell_fallback() {
+    local rc=0
+    testframework::section "Fallback marker / Маркер shell-фолбэка"
+    printf 'add\n' > "${T}/proof.calls"
+    printf '0\n' > "${T}/proof.status"
+    printf '3\n3\n' > "${T}/proof.stdout"
+    : > "${T}/proof.fallback"
+    ( bench_object_batch::verify_native "${T}/proof.calls" "${T}/proof.status" \
+        "${T}/proof.stdout" 0 2 3 "${T}/proof.fallback" ) \
+        > "${T}/out" 2> "${T}/err" || rc=$?
+    testframework::assert_equal "1" "$rc" "valid helper proof cannot hide shell fallback"
+    testframework::assert_command "grep -Fq 'shell computation fallback' '${T}/err'" \
+        "fallback marker failure is explicit"
+}
+
+test_successful_native_proof_has_no_fallback_marker() {
+    testframework::section "Native no-fallback proof / Доказательство без shell-фолбэка"
+    run_fake_obj_observed success 2 3
+    testframework::assert_equal "0" "${FAKE_RC}" "observed native batch succeeds"
+    testframework::assert_command "grep -Eq '^mode=obj objects=2 operations=6 internal_ms=[0-9]+ checksum=6$' '${T}/out'" \
+        "native no-fallback run emits its timing row"
+    testframework::assert_false "[[ -e '${FAKE_FALLBACK_OBSERVED}' ]]" \
+        "successful native batch never calls shell computation"
+}
+
+test_forced_shell_fallback_has_no_obj_row() {
+    testframework::section "Forced shell fallback / Принудительный shell-фолбэк"
+    run_fake_obj_observed failure 2 3
+    testframework::assert_equal "1" "${FAKE_RC}" "forced shell fallback fails the native benchmark"
+    testframework::assert_file_exists "${FAKE_FALLBACK_OBSERVED}" "shell computation fallback was observed"
+    testframework::assert_command "! grep -q '^mode=obj ' '${T}/out'" "forced shell fallback emits no obj row"
+    testframework::assert_equal "add" "$(<"${FAKE_CALLS}")" "forced fallback still invoked the helper once"
 }
 
 test_helper_failure_has_no_obj_row() {
@@ -235,13 +345,17 @@ test_status_zero_malformed_stdout_has_no_row() {
 }
 
 test_builder_failure_preserves_stderr() {
-    local rc=0
+    local rc=0 cc
     testframework::section "Builder failure / Ошибка сборщика"
+    cc="${T}/cache-failure-cc"
+    make_bench_cc "${cc}"
     : > "${T}/cache-file"
-    env CC=false BS_CACHE_DIR="${T}/cache-file" \
+    env CC="${cc}" BS_CACHE_DIR="${T}/cache-file" \
         "${BS_PROJECT_ROOT}/bs" run "${BENCH}" obj 1 1 \
         > "${T}/out" 2> "${T}/err" || rc=$?
     testframework::assert_equal "1" "${rc}" "cache failure is not misreported as no compiler"
+    testframework::assert_command "grep -q '^BUILD_FAILED:' '${T}/err'" \
+        "builder failure prefix is preserved"
     testframework::assert_command "grep -Fq 'build_obj_helper: cannot create' '${T}/err'" \
         "builder diagnostic is preserved"
     testframework::assert_command "grep -Fq 'obj helper build failed' '${T}/err'" \
@@ -266,8 +380,13 @@ main() {
     test_canonical_bounds || true
     test_protocol_math_and_limits || true
     test_maximum_inputs_reach_compiler_discovery || true
+    test_build_failure_with_no_compiler_words_is_not_skip || true
+    test_explicit_cc_failure_is_not_skip || true
     test_missing_head_skips || true
     test_successful_native_proof || true
+    test_native_proof_requires_no_shell_fallback || true
+    test_successful_native_proof_has_no_fallback_marker || true
+    test_forced_shell_fallback_has_no_obj_row || true
     test_helper_failure_has_no_obj_row || true
     test_status_zero_malformed_stdout_has_no_row || true
     test_builder_failure_preserves_stderr || true

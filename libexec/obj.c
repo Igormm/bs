@@ -102,9 +102,10 @@ static int read_line(char *buf, size_t size) {
         if (len == size - 2) return 2; /* truncated line */
         buf[len++] = (char)c;
     }
-    if (len == 0) return 2; /* EOF with no line at all */
+    if (ferror(stdin)) return 3; /* a partial line does not turn an I/O error into EOF */
+    if (len == 0) return 2; /* clean EOF with no line at all */
     buf[len] = '\0';
-    return 0; /* short final line at EOF */
+    return 0; /* short final line at clean EOF */
 }
 
 int main(int argc, char **argv) {
@@ -115,9 +116,13 @@ int main(int argc, char **argv) {
     int64_t *results = NULL;
     int64_t x, y;
     int rc = 0;
+    int read_rc;
 
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
-        printf("obj %d\n", PROTO_VERSION);
+        if (printf("obj %d\n", PROTO_VERSION) < 0 || fflush(stdout) != 0 || ferror(stdout)) {
+            fprintf(stderr, "obj: stdout write error\n");
+            return 3;
+        }
         return 0;
     }
     if (argc != 2 || strcmp(argv[1], "add") != 0) {
@@ -126,11 +131,21 @@ int main(int argc, char **argv) {
     }
 
     snprintf(expect, sizeof expect, "OBJ%d", PROTO_VERSION);
-    if (read_line(line, sizeof line) != 0 || strcmp(line, expect) != 0) {
+    read_rc = read_line(line, sizeof line);
+    if (read_rc == 3) {
+        fprintf(stderr, "obj: stdin read error\n");
+        return 3;
+    }
+    if (read_rc != 0 || strcmp(line, expect) != 0) {
         fprintf(stderr, "obj: expected header %s\n", expect);
         return 2;
     }
-    if (read_line(line, sizeof line) != 0 || parse_count(line, &count) != 0) {
+    read_rc = read_line(line, sizeof line);
+    if (read_rc == 3) {
+        fprintf(stderr, "obj: stdin read error\n");
+        return 3;
+    }
+    if (read_rc != 0 || parse_count(line, &count) != 0) {
         fprintf(stderr, "obj: invalid record count\n");
         return 2;
     }
@@ -145,7 +160,13 @@ int main(int argc, char **argv) {
     /* Validate the whole batch first; results stay in memory until every
      * record parsed and no addition overflowed. Token width 127 = LINE_MAX-1. */
     for (i = 0; i < count; i++) {
-        if (read_line(line, sizeof line) != 0 ||
+        read_rc = read_line(line, sizeof line);
+        if (read_rc == 3) {
+            fprintf(stderr, "obj: stdin read error\n");
+            free(results);
+            return 3;
+        }
+        if (read_rc != 0 ||
             sscanf(line, "%127s %127s %127s", a, b, extra) != 2 ||
             parse_i64(a, &x) != 0 || parse_i64(b, &y) != 0 ||
             add_i64(x, y, &results[i]) != 0) {
@@ -156,10 +177,15 @@ int main(int argc, char **argv) {
     }
     /* The batch must end exactly at the declared count: any trailing byte
      * (another line, a stray character, even whitespace) rejects it whole. */
-    if (getchar() != EOF) {
+    if (fgetc(stdin) != EOF) {
         fprintf(stderr, "obj: trailing input after %u records\n", count);
         free(results);
         return 2;
+    }
+    if (ferror(stdin)) {
+        fprintf(stderr, "obj: stdin read error\n");
+        free(results);
+        return 3;
     }
     for (i = 0; i < count; i++) {
         if (printf("%lld\n", (long long)results[i]) < 0) { rc = 3; break; }

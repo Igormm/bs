@@ -104,6 +104,8 @@ object::backend
 - Updates are applied through `object::set`, preserving watcher order and
   readonly/property/private semantics.
 - Empty `ID...` is a successful no-op.
+- Duplicate IDs are rejected atomically with status 2; a batch never silently
+  collapses repeated occurrences or emits duplicate watcher transitions.
 - A bad field, non-integer value, dead object or forbidden write returns the
   same status as the corresponding scalar operation and performs no partial
   batch update.
@@ -171,6 +173,8 @@ sentinel falls back to shell. The semantic payload limit remains
 - explicit protocol version in `--version` and batch header;
 - maximum input batch 16 MiB and maximum 1 000 000 records;
 - reject truncated records, overflow, trailing bytes and unsupported versions;
+- stdin/stdout I/O failures return 3, including `ferror(stdin)` after partial
+  reads and stdout write failure during `--version`;
 - no shell code is generated or evaluated;
 - diagnostics go to stderr; stdout is data only;
 - exit codes: 0 success, 2 invalid input/usage, 3 I/O/internal failure.
@@ -181,7 +185,10 @@ Follow `build_store_helper.sh`, with a stronger cache key:
 
 - source content + protocol version + compiler identity/version + flags;
 - `CC`, otherwise `cc/gcc/clang`;
-- cache under `BS_CACHE_DIR` or `${XDG_CACHE_HOME:-$HOME/.cache}/bs`;
+- cache under an absolute `BS_CACHE_DIR` or
+  `${XDG_CACHE_HOME:-$HOME/.cache}/bs`; relative cache roots are rejected;
+- builder diagnostics use machine-distinguishable `NO_COMPILER` and
+  `BUILD_FAILED` prefixes; only `NO_COMPILER` is a skippable condition;
 - C99 `-O2 -Wall -Wextra`, temp output + atomic `mv`, mode 0700;
 - `--check` forces rebuild;
 - no compiler prints an explicit message and returns 1.
@@ -216,6 +223,8 @@ updated and rolled-back copies before native support is advertised there.
 
 - integer parsing rejects signs other than a single leading `-`/`+`, whitespace,
   exponents and trailing junk;
+- leading-zero normalization strips the whole prefix in one operation and is
+  linear in accepted input size;
 - overflow is checked before addition;
 - input/output sizes and record counts are bounded; native stdout is capped by
   an optional POSIX stream filter before command-substitution buffering;
@@ -244,8 +253,9 @@ New `tests/unit/testobjbatchunit.sh` covers:
 Portable tests run the shell fallback in bash, zsh, dash, ash, ksh and mksh.
 Tests that use only shell-script fake backends run without a compiler, including
 malformed output, injection-shaped output, exported `SHELLOPTS`, framing and
-fallback assertions. Only tests that execute the real C helper build with the
-discovered compiler and call `testframework::skip` when no compiler exists.
+fallback assertions. Genuine compiler-less runs use a restricted PATH with no
+`cc`/`gcc`/`clang`; only builder `NO_COMPILER` skips native tests. An explicit
+failing `CC` (including `CC=false`) is a `BUILD_FAILED` error, not a skip.
 
 ### C protocol tests
 
@@ -265,10 +275,10 @@ Extend `tests/perf/` with an object batch benchmark:
 - 100 and 10 000 objects;
 - scalar shell loop versus native `object::batch_add`;
 - helper startup included;
-- an `obj` row is emitted only after an invocation marker, helper exit status and
-  exact stdout validation (record count and every expected result) prove that
-  the real helper ran successfully; missing `head`, helper failure, malformed
-  status-0 output or fallback skips/fails the native row instead of mislabeling it;
+- an `obj` row is emitted only after an invocation marker, helper status, exact
+  stdout validation and a no-shell-fallback marker prove native computation;
+  missing `head`, helper failure, malformed status-0 output or any shell fallback
+  skips/fails the native row instead of mislabeling it;
 - COUNT is bounded by 1 000 000 records and exact protocol input bytes by 16 MiB;
   COUNT/ITERATIONS are bounded canonical decimals and their product/checksum must
   be representable and equal to the expected operation count;
