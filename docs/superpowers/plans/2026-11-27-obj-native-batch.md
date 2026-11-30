@@ -1024,6 +1024,28 @@ git add tests/perf/bench-object-batch.sh documentation/en/03-modules/object.md d
 git commit -m "chore(release): 0.29.0 \"obj\"; portable object batches"
 ```
 
+#### Task 4 review corrections
+
+The benchmark must also satisfy these trust and validation corrections:
+
+- Default COUNT/ITERATIONS only when arguments are unset (`${1-100}`,
+  `${2-100}`); explicitly empty values are invalid. Reject extra arguments.
+- Bound COUNT to 1 000 000 and ITERATIONS to 1 000 000 using canonical decimal
+  validation before arithmetic. Compute and bound the exact protocol input size:
+  `5 + digits(COUNT) + 1 + COUNT * (digits(ITERATIONS) + 3)` bytes, maximum
+  16 MiB. Ensure COUNT × ITERATIONS is representable and equals the checksum.
+- In `obj` mode, require `head -c`, wrap the real helper with an invocation
+  marker and exit-status file, and verify exactly one `add` call plus status 0
+  after the timed batch. If native execution is not proven, do not emit an
+  `obj` timing row; skip/fail clearly instead.
+- Preserve builder stderr. Only actual compiler-discovery failure is a
+  successful no-compiler skip; cache/compile failures return nonzero with the
+  real diagnostic.
+- Add benchmark tests for empty/overflowing/extra arguments, protocol limits,
+  expected-checksum mismatch, missing `head`, helper failure and successful
+  native marker/status. Update EN/RU docs and CHANGELOG method text to describe
+  native-proof and input bounds.
+
 ## Completion gate
 
 The feature is complete only when Tasks 1–4 are committed, the benchmark has

@@ -263,8 +263,14 @@ discovered compiler and call `testframework::skip` when no compiler exists.
 Extend `tests/perf/` with an object batch benchmark:
 
 - 100 and 10 000 objects;
-- scalar shell loop versus `object::batch_add`;
+- scalar shell loop versus native `object::batch_add`;
 - helper startup included;
+- an `obj` row is emitted only after an invocation marker and helper exit-status
+  file prove that the real helper ran successfully; missing `head`, helper failure
+  or fallback skips/fails the native row instead of mislabeling it;
+- COUNT is bounded by 1 000 000 records and exact protocol input bytes by 16 MiB;
+  COUNT/ITERATIONS are bounded canonical decimals and their product/checksum must
+  be representable and equal to the expected operation count;
 - report median and absolute numbers, not only ratios;
 - compare the same checksum;
 - no timing assertion in the correctness suite.

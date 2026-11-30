@@ -12,8 +12,12 @@
 Five serial invocations per mode were recorded on Linux x86_64 (Intel Core i7-8650U,
 Bash 5.3.0, GCC 15.3.1), alternating shell then `obj` within each round. The helper was
 built and cached before measurement; no warm-up samples were discarded. Values below are
-absolute `internal_ms` numbers in run order. Object construction and checksum calculation
-are outside the timed region; native helper process startup is inside it.
+absolute `internal_ms` numbers in run order. Current benchmark runs accept only canonical
+`COUNT`/`ITERATIONS` values up to `1000000`, enforce the exact protocol input formula against
+16 MiB, and require `COUNT * ITERATIONS` to equal the checksum. An `obj` row is emitted only
+after POSIX `head -c` is available and a wrapper proves exactly one `add` call with helper
+status `0`. Object construction, checksum calculation and proof verification are outside the
+timed region; wrapper and helper startup are inside it.
 
 | Workload | Mode | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Median | Checksum |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -22,8 +26,10 @@ are outside the timed region; native helper process startup is inside it.
 | 10 000 objects, delta 1 (10 000 increments) | shell | 484747 | 493455 | 521582 | 478821 | 463912 | 484747 | 10000 |
 | 10 000 objects, delta 1 (10 000 increments) | obj | 415064 | 457738 | 411180 | 407747 | 406468 | 411180 | 10000 |
 
-Every shell/native pair has checksum `10000`. Scalar `get`/`set`/`call` remain shell-speed;
-these numbers do not claim scalar Python parity. A future Bash builtin is out of scope.
+Every shell/native pair has checksum `10000`. The native-proof wrapper was added after
+these samples; it adds marker/status file I/O inside native timing while leaving the timed
+scalar/native algorithms unchanged. Scalar `get`/`set`/`call` remain shell-speed; these
+numbers do not claim scalar Python parity. A future Bash builtin is out of scope.
 
 ## [0.28.1] - 2026-11-25 "flow"
 

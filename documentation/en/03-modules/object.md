@@ -119,7 +119,10 @@ sh scripts/build_obj_helper.sh
 The builder uses `CC` when it names an available command; otherwise it tries `cc`, `gcc`
 or `clang`. It caches the binary and prints its absolute path.
 `sh scripts/build_obj_helper.sh --check` forces a rebuild. No compiler is needed at
-runtime, and no compiler means a clean shell fallback.
+runtime, and no compiler means a clean shell fallback. The benchmark preserves builder
+stderr: only an actual compiler-discovery failure is a successful skip; cache or compile
+failures return nonzero with the real diagnostic (`CC=false` is a compile failure, not a
+no-compiler skip).
 
 Enable the helper only after a successful build:
 
@@ -187,9 +190,17 @@ The reproducible benchmark compares a scalar shell `get`/`set` loop with one nat
 ```
 
 Each invocation prints `mode`, object count, operation count, `internal_ms` and `checksum`.
-Object construction and checksum calculation are outside the timed region; helper startup
-is inside the native timed region. `obj` mode prints a clear skip and exits successfully
-when no C compiler is available. Five-run measurements and medians are recorded in the
+`COUNT` and `ITERATIONS` default only when absent; explicit empty values, non-canonical
+numbers, values above `1000000` and extra arguments are rejected. The exact protocol input
+size is `5 + digits(COUNT) + 1 + COUNT * (digits(ITERATIONS) + 3)` bytes and must not exceed
+16 MiB. `COUNT * ITERATIONS` must be representable and equal the final checksum.
+
+Object construction and checksum calculation are outside the timed region; wrapper and
+helper startup are inside the native timed region. An `obj` row also requires POSIX
+`head -c` and a wrapper that records exactly one `add` call and helper status `0`. Missing
+`head` is a clear skip; helper failure, checksum mismatch or unproven native execution is a
+nonzero failure with no `obj` timing row. Only actual compiler-discovery failure is a
+successful no-compiler skip. Five-run measurements and medians are recorded in the
 [0.29.0 release notes](../../../CHANGELOG.md#0290---2026-11-27-obj).
 
 Only `object::batch_add` arithmetic is accelerated. Scalar `object::get`, `object::set` and
@@ -202,3 +213,4 @@ release.
 - [Shell portability: the object model](../08-development/shell-portability.md#the-object-model-coreobjectsh)
 - [Core API reference](../04-api-reference/core-api.md)
 - `tests/unit/testobjbatchunit.sh` and `tests/unit/testobjhelperunit.sh`
+- `tests/perf/testbenchobjectbatch.sh`
