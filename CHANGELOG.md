@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.29.0] - 2026-11-27 "obj"
+
+### Added
+- feat(object): optional portable `obj` C99 batch accelerator and `object::batch_add` for plain integer fields, with shell fallback and lossless status semantics.
+- docs(object): bilingual `documentation/{en,ru}/03-modules/object.md` — object loading and lifetime, batch validation/statuses, backend selection, safe fallback, protocol limits and benchmark scope.
+- perf(object): `tests/perf/bench-object-batch.sh` — reproducible scalar-shell versus native-batch measurements with checksum verification and an explicit compiler-less skip.
+
+### Performance
+
+Five serial invocations per mode were recorded on Linux x86_64 (Intel Core i7-8650U,
+Bash 5.3.0, GCC 15.3.1), alternating shell then `obj` within each round. The helper was
+built and cached before measurement; no warm-up samples were discarded. Values below are
+absolute `internal_ms` numbers in run order. Object construction and checksum calculation
+are outside the timed region; native helper process startup is inside it.
+
+| Workload | Mode | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Median | Checksum |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 100 objects, delta 100 (10 000 increments) | shell | 470183 | 372009 | 428935 | 363551 | 436231 | 428935 | 10000 |
+| 100 objects, delta 100 (10 000 increments) | obj | 3950 | 3932 | 4119 | 3860 | 3842 | 3932 | 10000 |
+| 10 000 objects, delta 1 (10 000 increments) | shell | 484747 | 493455 | 521582 | 478821 | 463912 | 484747 | 10000 |
+| 10 000 objects, delta 1 (10 000 increments) | obj | 415064 | 457738 | 411180 | 407747 | 406468 | 411180 | 10000 |
+
+Every shell/native pair has checksum `10000`. Scalar `get`/`set`/`call` remain shell-speed;
+these numbers do not claim scalar Python parity. A future Bash builtin is out of scope.
+
 ## [0.28.1] - 2026-11-25 "flow"
 
 ### Fixed
