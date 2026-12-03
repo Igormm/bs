@@ -126,6 +126,15 @@ declare -ga SSHD_WZ_RENDER_LINES=()
 # @global SSHD_WZ_PREV_VALUES — Sshd wizard: per-param value before its last commit (undo target) (category: state)
 # @global SSHD_WZ_PREV_VALUES — Визард sshd: значение параметра ДО последнего коммита (цель undo) (категория: state)
 declare -gA SSHD_WZ_PREV_VALUES=()
+# @global SSHD_WZ_SAVE_VALUE — Sshd wizard: target path for "save to file" (category: state)
+# @global SSHD_WZ_SAVE_VALUE — Визард sshd: целевой путь «сохранить в файл» (категория: state)
+declare -g SSHD_WZ_SAVE_VALUE=""
+# @global SSHD_WZ_SAVE_CURSOR — Sshd wizard: cursor in save-path input (category: state)
+# @global SSHD_WZ_SAVE_CURSOR — Визард sshd: курсор в модалке ввода пути сохранения (категория: state)
+declare -gi SSHD_WZ_SAVE_CURSOR=0
+# @global SSHD_WZ_BACKUP_HINT — Sshd wizard: target backup path shown before applying (category: state)
+# @global SSHD_WZ_BACKUP_HINT — Визард sshd: путь будущего backup перед apply (категория: state)
+declare -g SSHD_WZ_BACKUP_HINT=""
 # Cached SGR styles (set once per frame; $(tui::style) forks a subshell).
 # Кеш SGR-стилей (заполняется раз за кадр; $(tui::style) форкает подшелл).
 # @global SSHD_WZ_ST_TITLE — Sshd wizard: title style (category: state)
@@ -284,6 +293,80 @@ sshd_wz::undo_selected() {
     return 0
 }
 
+# @private Open the save-to-file modal, default to a relative path next
+#   to the current working directory.
+# @private Открыть модалку «сохранить в файл» с путём по умолчанию в
+#   текущей директории.
+sshd_wz::begin_save() {
+    SSHD_WZ_SAVE_VALUE="${SSHD_WZ_SAVE_VALUE:-./sshd_config.bs.conf}"
+    SSHD_WZ_SAVE_CURSOR=${#SSHD_WZ_SAVE_VALUE}
+    tui::modal::open save sshd_wz::modal_save_draw
+    return 0
+}
+
+sshd_wz::modal_save_draw() {
+    local -i w=72 h=6
+    tui::center "${w}" "${h}"
+    local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
+    tui::box "${by}" "${bx}" "${w}" "${h}" "Сохранить в файл / Save to file" "${SSHD_WZ_ST_BOX_CYAN}"
+    tui::put $(( by + 1 )) $(( bx + 2 )) "целевой путь / target path (абсолютный или ./local-conf)" "${SSHD_WZ_ST_DIM}"
+    tui::input $(( by + 2 )) $(( bx + 2 )) $(( w - 4 )) "${SSHD_WZ_SAVE_VALUE}" "${SSHD_WZ_SAVE_CURSOR}"
+    tui::put $(( by + h - 1 )) $(( bx + 2 )) "Enter — записать · Esc — отмена" "${SSHD_WZ_ST_DIM}"
+}
+
+sshd_wz::handle_save_key() {
+    case "${TUI_KEY}" in
+        ENTER)
+            sshd_wz::do_save
+            ;;
+        ESC) tui::modal::close ;;
+        BACKSPACE)
+            (( SSHD_WZ_SAVE_CURSOR > 0 )) || return 0
+            SSHD_WZ_SAVE_VALUE="${SSHD_WZ_SAVE_VALUE:0:SSHD_WZ_SAVE_CURSOR-1}${SSHD_WZ_SAVE_VALUE:SSHD_WZ_SAVE_CURSOR}"
+            SSHD_WZ_SAVE_CURSOR=$(( SSHD_WZ_SAVE_CURSOR - 1 ))
+            ;;
+        LEFT)  (( SSHD_WZ_SAVE_CURSOR > 0 )) && SSHD_WZ_SAVE_CURSOR=$(( SSHD_WZ_SAVE_CURSOR - 1 )) ;;
+        RIGHT) (( SSHD_WZ_SAVE_CURSOR < ${#SSHD_WZ_SAVE_VALUE} )) && SSHD_WZ_SAVE_CURSOR=$(( SSHD_WZ_SAVE_CURSOR + 1 )) ;;
+        *)
+            if [[ "${TUI_KEY}" =~ ^[[:print:]]+$ && ${#TUI_KEY} -eq 1 ]]; then
+                SSHD_WZ_SAVE_VALUE="${SSHD_WZ_SAVE_VALUE:0:SSHD_WZ_SAVE_CURSOR}${TUI_KEY}${SSHD_WZ_SAVE_VALUE:SSHD_WZ_SAVE_CURSOR}"
+                SSHD_WZ_SAVE_CURSOR=$(( SSHD_WZ_SAVE_CURSOR + 1 ))
+            fi
+            ;;
+    esac
+    return 0
+}
+
+# @private Perform the save: render to a temp file, call sshd::save_to_file,
+#   clean up, open the result modal.
+# @private Выполнить сохранение: отрендерить во временный файл, вызвать
+#   sshd::save_to_file, почистить temp, открыть модалку результата.
+sshd_wz::do_save() {
+    is::empty "${SSHD_WZ_SAVE_VALUE}" && return 0
+    local tmpf
+    if ! tmpf="$(mktemp "${TMPDIR:-/tmp}/bs-sshd-wizard.XXXXXX.conf")"; then
+        SSHD_WZ_STATUS="Ошибка / Error: mktemp"
+        tui::modal::open result sshd_wz::modal_result_draw
+        return 0
+    fi
+    local rc=0
+    sshd_wz::render_config > "${tmpf}" || rc=$?
+    if (( rc == 0 )); then
+        local backup=""
+        backup="$(sshd::save_to_file "${tmpf}" "${SSHD_WZ_SAVE_VALUE}")" || rc=$?
+        if [[ -n "${backup}" ]]; then
+            SSHD_WZ_STATUS="Saved · backup: ${backup}"
+        else
+            SSHD_WZ_STATUS="Saved: ${SSHD_WZ_SAVE_VALUE}"
+        fi
+    else
+        SSHD_WZ_STATUS="Ошибка / Error: ${rc}"
+    fi
+    rm -f -- "${tmpf}"
+    tui::modal::open result sshd_wz::modal_result_draw
+    return 0
+}
+
 sshd_wz::modal_edit_draw() {
     local -i w=64
     # Высота модалки: для choice подгоняемся под количество вариантов,
@@ -306,7 +389,11 @@ sshd_wz::modal_edit_draw() {
     if [[ "${SSHD_WZ_EDIT_MODE}" == "choice" ]]; then
         local i
         for i in "${!SSHD_WZ_EDIT_OPTIONS[@]}"; do
-            tui::put $(( by + 1 + i )) $(( bx + 2 )) "▸ ${SSHD_WZ_EDIT_OPTIONS[$i]}" "${SSHD_WZ_ST_SEL}"
+            if (( i == SSHD_WZ_EDIT_SEL )); then
+                tui::put $(( by + 1 + i )) $(( bx + 2 )) "▸ ${SSHD_WZ_EDIT_OPTIONS[$i]}" "${SSHD_WZ_ST_SEL}"
+            else
+                tui::put $(( by + 1 + i )) $(( bx + 2 )) "  ${SSHD_WZ_EDIT_OPTIONS[$i]}" ""
+            fi
         done
     else
         tui::put $(( by + 2 )) $(( bx + 2 )) "Значение / Value:" ""
@@ -497,9 +584,9 @@ sshd_wz::update_desc() { sshd_wz::cache_tip; sshd_wz::paint_desc_rows; }
 sshd_wz::draw_status() {
     local hint
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        hint="  ↑↓ секция · → параметры · P профиль · V preview · A apply · ? справка · q выход"
+        hint="  ↑↓ секция · → параметры · P профиль · V preview · A apply · S save · ? справка · q выход"
     else
-        hint="  ↑↓ параметр · ← меню · Enter правка · T цель · V preview · A apply · R сброс · U откат · ? справка · q выход"
+        hint="  ↑↓ параметр · ← меню · Enter правка · T цель · V preview · A apply · S save · R сброс · U откат · ? справка · q выход"
     fi
     tui::statusbar "${hint}" "${SSHD_WZ_STATUS}"
 }
@@ -527,7 +614,7 @@ sshd_wz::paint_all() {
 sshd_wz::draw() { sshd_wz::paint_all; }
 
 sshd_wz::draw_help() {
-    local -i w=70 h=14
+    local -i w=70 h=15
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
     tui::box "${by}" "${bx}" "${w}" "${h}" "Справка / Help" "${SSHD_WZ_ST_BOX_CYAN}"
@@ -540,8 +627,9 @@ sshd_wz::draw_help() {
     tui::put $(( by + 8 )) $(( bx + 2 )) "A — применить / apply" ""
     tui::put $(( by + 9 )) $(( bx + 2 )) "R — сброс параметра к дефолту / reset param to default" ""
     tui::put $(( by + 10 )) $(( bx + 2 )) "U — откатить правку / undo last edit" ""
-    tui::put $(( by + 11 )) $(( bx + 2 )) "q — выход / quit" ""
-    tui::put $(( by + 12 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
+    tui::put $(( by + 11 )) $(( bx + 2 )) "S — сохранить в файл / save to file" ""
+    tui::put $(( by + 12 )) $(( bx + 2 )) "q — выход / quit" ""
+    tui::put $(( by + 13 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
 }
 
 # Preview / Apply / Просмотр и применение
@@ -634,13 +722,26 @@ sshd_wz::apply() {
     fi
     # Умолчание — No: запись в /etc/ssh и reload требуют осознанного выбора /
     # default is No: writing /etc/ssh + reload must be a deliberate choice
+    # Surface the up-coming backup target so the user sees what will be
+    # preserved before pressing Yes.
+    if [[ "${SSHD_WZ_TARGET}" == "dropin" ]]; then
+        SSHD_WZ_BACKUP_HINT="$(sshd::next_backup "${BS_SSHD_DIR}/${BS_SSHD_DROPIN}")"
+    else
+        SSHD_WZ_BACKUP_HINT="$(sshd::next_backup "${BS_SSHD_MAIN}")"
+    fi
     SSHD_WZ_CONFIRM_SEL=1
     tui::modal::open confirm sshd_wz::modal_confirm_draw
     return 0
 }
 
 sshd_wz::modal_confirm_draw() {
-    tui::confirm "Применить / Apply" "Записать в ${SSHD_WZ_TARGET} и reload? / write and reload?" "${SSHD_WZ_CONFIRM_SEL}"
+    local msg="Записать в ${SSHD_WZ_TARGET} и reload? / write and reload?"
+    if is::not_empty "${SSHD_WZ_BACKUP_HINT}"; then
+        msg="${msg}\nBACKUP: ${SSHD_WZ_BACKUP_HINT}"
+    else
+        msg="${msg}\n(нового backup еще нет — будет создан файл / no existing file to back up)"
+    fi
+    tui::confirm "Применить / Apply" "${msg}" "${SSHD_WZ_CONFIRM_SEL}"
 }
 
 sshd_wz::do_apply() {
@@ -824,6 +925,10 @@ sshd_wz::handle_view_key() {
         T|t) sshd_wz::cycle_target; sshd_wz::draw_title ;;
         M|m) sshd_wz::jump_match ;;
         C|c) sshd_wz::begin_match_edit ;;
+        # S saves the current values into a user-chosen file path
+        # (S — сохранить текущие значения в указанный путь; no reload,
+        # no target preset — caller names where the file lands).
+        S|s) sshd_wz::begin_save ;;
         '?') tui::modal::open help sshd_wz::draw_help ;;
         # R resets the currently selected parameter to its catalog default
         # (R — сбросить выбранный параметр к дефолту каталога).
@@ -872,6 +977,8 @@ main() {
             sshd_wz::handle_confirm_key
         elif [[ "${top_before}" == "matchcrit" ]]; then
             sshd_wz::handle_match_key
+        elif [[ "${top_before}" == "save" ]]; then
+            sshd_wz::handle_save_key
         elif is::not_empty "${top_before}"; then
             case "${TUI_KEY}" in
                 ENTER|ESC|q|Q) tui::modal::close ;;

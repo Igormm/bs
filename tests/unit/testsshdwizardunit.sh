@@ -12,6 +12,11 @@ source "${TEST_SCRIPT_DIR}/../testframework.sh"
 export BS_SILENT=1
 source "${BS_PROJECT_ROOT}/bootstrap/init.sh"
 export BS_HOME="${BS_PROJECT_ROOT}"
+# `bs run` defaults BS_ROOT to the installed bs copy under
+# /home/igor/.local/lib/bs. The wizard's "load lib/system/sshd" goes
+# through that copy and therefore cannot observe in-repo edits to
+# lib/system/sshd.sh (next_backup, save_to_file, etc.). Override.
+export BS_ROOT="${BS_PROJECT_ROOT}"
 
 source "${BS_PROJECT_ROOT}/examples/sshd_wizard.sh"
 
@@ -291,6 +296,58 @@ main() {
     done
     testframework::assert_equal "6" "${opts_present}" "all 6 sample enum options fit inside the modal"
     tui::modal::close
+
+    testframework::section "save modal / сохранение в файл"
+    # S triggers the save modal. Inside the modal, ENTER runs do_save.
+    # After save, the result modal carries the saved path / backup hint.
+    local savetmp; savetmp="$(mktemp -d)"
+    local savepath="${savetmp}/sshd-out.conf"
+    export BS_SSHD_DROPIN="dummy.conf" BS_SSHD_DIR="${savetmp}" BS_SSHD_MAIN="${savetmp}/sshd_main.conf" BS_SSHD_BIN="/bin/true"
+    SSHD_WZ_SECTION=0; sshd_wz::load_names
+    SSHD_WZ_VALUES[Port]="2222"
+    sshd_wz::begin_save
+    testframework::assert_equal "save" "$(tui::modal::top)" "S opens save modal"
+    testframework::assert_true "-n '${SSHD_WZ_SAVE_VALUE}'" "save modal seeds default path"
+
+    SSHD_WZ_SAVE_VALUE="${savepath}"
+    SSHD_WZ_SAVE_CURSOR=${#savepath}
+    sshd_wz::do_save
+    testframework::assert_equal "result" "$(tui::modal::top)" "save success opens result modal"
+    testframework::assert_true "-f '${savepath}'" "save writes the rendered config to the chosen path"
+    testframework::assert_command "grep -q '^Port 2222$' '${savepath}'" "saved file contains the rendered Port"
+    testframework::assert_true "'${SSHD_WZ_STATUS}' == Saved:*" "status message reports the saved path"
+    tui::modal::close
+
+    # Backup path is created when overwriting an existing target.
+    local savepath2="${savetmp}/sshd-out2.conf"
+    echo "previous content" > "${savepath2}"
+    SSHD_WZ_SAVE_VALUE="${savepath2}"
+    SSHD_WZ_SAVE_CURSOR=${#savepath2}
+    sshd_wz::do_save
+    testframework::assert_equal "result" "$(tui::modal::top)" "second save opens result modal"
+    testframework::assert_command "grep -q '^Port 2222$' '${savepath2}'" "second saved file overwritten"
+    testframework::assert_true "'${SSHD_WZ_STATUS}' == Saved*backup*" "status message includes the backup path"
+    # Locate the backup file the wizard just created and confirm contents.
+    local bk
+    bk="$(ls -t "${savepath2}".bak.* 2>/dev/null | head -1)"
+    testframework::assert_true "-n '${bk}'" "a backup of the existing target exists"
+    testframework::assert_command "grep -q 'previous content' '${bk}'" "backup contains the previous file content"
+    tui::modal::close
+    rm -rf "${savetmp}"
+
+    testframework::section "apply backup hint / подсказка backup в apply"
+    # apply populates SSHD_WZ_BACKUP_HINT from sshd::next_backup so the
+    # confirm modal can show what is about to be backed up.
+    local bkdir; bkdir="$(mktemp -d)"
+    printf 'old-main-config\n' > "${bkdir}/sshd_config"
+    export BS_SSHD_DIR="${bkdir}/sshd_config.d" BS_SSHD_DROPIN="99-bs.conf" BS_SSHD_MAIN="${bkdir}/sshd_config" BS_SSHD_BIN="/bin/true"
+    SSHD_WZ_TARGET="main"
+    SSHD_WZ_BACKUP_HINT=""
+    sshd_wz::apply
+    testframework::assert_true "'${SSHD_WZ_BACKUP_HINT}' == ${bkdir}/sshd_config.bak.*" "apply fills BACKUP_HINT with the next-backup path"
+    testframework::assert_equal "confirm" "$(tui::modal::top)" "apply opens confirm modal after filling BACKUP_HINT"
+    tui::modal::close
+    rm -rf "${bkdir}"
 
     testframework::section "rounded border / скруглённая рамка"
     sshd_wz::draw

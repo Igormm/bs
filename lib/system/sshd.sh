@@ -477,6 +477,51 @@ sshd::reload() {
     systemctl reload "${BS_SSHD_SERVICE}" >/dev/null 2>&1
 }
 
+# @description Save a rendered config to a user-selected path. No
+#   reload, no sshd -t validation: the path is arbitrary so the caller
+#   accepted whatever they asked for. Existing target gets a backup.
+# @description Сохранить отрендеренный конфиг в указанный пользователем
+#   путь. Без reload, без sshd -t: путь произвольный, вызывающий
+#   принимает то, что попросил. Существующий файл — backup.
+# @param $1 Source file / Файл-источник
+# @param $2 Target file / Целевой файл
+# @stdout Backup path if a backup was made / Путь копии, если backup создан
+# @return E_SUCCESS / LIB_ERROR_*
+sshd::save_to_file() {
+    local -r src="${1:?source file required}"
+    local -r target="${2:?target file required}"
+    is::file "${src}" || return "${LIB_ERROR_FILE_NOT_FOUND}"
+    if (( BS_SSHD_DRY_RUN == 1 )); then
+        printf 'dry-run: save %s -> %s\n' "${src}" "${target}" >&2
+        return "${E_SUCCESS}"
+    fi
+    local -r dir="$(dirname -- "${target}")"
+    if ! is::dir "${dir}"; then
+        mkdir -p -- "${dir}" 2>/dev/null || return "${LIB_ERROR_PERMISSION_DENIED}"
+    fi
+    is::writable "${dir}" || return "${LIB_ERROR_PERMISSION_DENIED}"
+    local backup=""
+    if is::file "${target}"; then
+        backup="$(sshd::backup "${target}")" || return $?
+    fi
+    cp -a -- "${src}" "${target}" || return "${LIB_ERROR_FILE_OPERATION}"
+    [[ -n "${backup}" ]] && printf '%s\n' "${backup}"
+    return "${E_SUCCESS}"
+}
+
+# @description Print the path the next backup of <target> would land at,
+#   or stay silent if no backup would happen (target missing). Used by
+#   the wizard UI to reveal the backup chain before applying.
+# @description Напечатать путь, который получит backup при save/install
+#   целевого файла. Тишина, если backup не будет (файл не существует).
+# @param $1 Target file / Целевой файл
+# @stdout Backup path / Путь копии
+sshd::next_backup() {
+    local -r target="${1:?target file required}"
+    is::file "${target}" || return 0
+    printf '%s\n' "${target}.bak.$(date +%Y%m%d%H%M%S)"
+}
+
 # @description Install a rendered config as a drop-in: ensure dir, back up an
 # existing target, validate, atomically replace, validate again, reload; on
 # any validation failure restore the backup (or remove the new file).
