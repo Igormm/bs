@@ -313,15 +313,15 @@ tui::buf::clear() {
 # @param $1 row (1-based), $2 col, $3 text, $4 [style]
 tui::put() {
   local -r r="$1" c="$2" text="$3" style="${4-}"
-  local -i i rr=$(( r - 1 )) cc=$(( c - 1 ))
-  local ch key
-  for (( i = 0; i < ${#text}; i++ )); do
+  local -i rr=$(( r - 1 )) cc=$(( c - 1 )) len=${#text}
+  local -i i
+  local ch
+  for (( i = 0; i < len; i++ )); do
     (( cc >= TUI_COLS )) && break
     ch="${text:i:1}"
-    key="${rr},${cc}"
-    TUI_BUF["${key}"]="${ch}"
-    TUI_BUF_STYLE["${key}"]="${style}"
-    TUI_DIRTY["${key}"]=1
+    TUI_BUF["${rr},${cc}"]="${ch}"
+    TUI_BUF_STYLE["${rr},${cc}"]="${style}"
+    TUI_DIRTY["${rr},${cc}"]=1
     cc=$(( cc + 1 ))
   done
 }
