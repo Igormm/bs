@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.30.0] - 2026-12-03 "tidy"
+
+### Changed
+- chore(branch): `feat/obj-native-batch` is reset to a true orphan commit whose working tree is byte-identical to the tree of `0.29.0` (`d9cbe3e`). The 32 pre-`0.29.0` commits `a600648…c65f68a` that previously hung off `feat/obj-native-batch` are intentionally severed from this branch and are no longer part of its git ancestry.
+- chore(release): the post-`0.29.0` work that lived on `feat/obj-native-batch` (13 working commits, squashed via `git rebase -i fixup` pairs to 10 cleaned commits: `fe1853c…3b693bf`) is preserved on `feat/obj-native-batch-v2` and on the remote branch `feat/obj-native-branch-v2-archive` (`HEAD = 3b693bf`). The tag `archive/feat/obj-native-batch-v1-cleaned` points at the same cleaned v1 root. The pre-rebase 13-commit history remains reachable via the tag `backup/pre-rebase-A-B-C`.
+
+### Performance
+- perf(object): duplicate ID detection in `bs_obj_batch_add` now runs in O(1) per ID through a marker map (`bs_map_*`) instead of a linear `bs_arr_contains` scan, while the order of IDs continues to live in the existing ID array used for computation and application.
+
+### Verified
+- Tree identity: `git rev-parse HEAD^{tree} = 15f5b38a8cccd925631d8de76694cdeeb3ac7e3b` matches between the pre-rebase and post-rebase states (no byte-level difference after squashing the three `docs+fix` pairs).
+- Worktree safety: eleven `backup/wt-*` branches mirror each `git worktree list` HEAD; `archive/extra-*` tags cover the unique commits in `feat/dbmanager`, `claude/mystifying-burnell-85a7c0`, and `claude/objective-mayer-6b67e9` that are not present on any remote branch.
+
 ## [0.29.0] - 2026-11-27 "obj"
 
 ### Added
