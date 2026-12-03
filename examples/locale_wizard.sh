@@ -429,6 +429,31 @@ wiz::toggle_by_name() {
 wiz::detect_current() {
     wiz::detect_session
     local cur layout model variant options loc
+    # Defensive: lib/system/keyboard and lib/system/locale must be loaded
+    # for these calls to work. If they aren't, the example was likely
+    # invoked through `bash` or `sh` directly, not `./bs` — the
+    # `load "lib/system/keyboard"` / `load "lib/system/locale"` lines at
+    # the top of this file never ran, so the functions are undefined and
+    # the shell would print `command not found` on the call below. Report
+    # a clear bilingual error instead; do not silently fall back to
+    # defaults (a silent fallback masks the real cause and surprises the
+    # user later in `wiz::apply_cli_overrides`).
+    # Защита: lib/system/keyboard и lib/system/locale должны быть загружены.
+    # Если нет — пример скорее всего запущен через `bash` или `sh`, а не
+    # через `./bs`: `load` в начале файла не отработал, функций нет, и
+    # ниже bash выдал бы `command not found`. Сообщаем понятную двуязычную
+    # ошибку; не подставляем дефолты молча (тихий fallback маскирует
+    # причину и позже удивит в `wiz::apply_cli_overrides`).
+    if ! command -v system::keyboard::current >/dev/null 2>&1; then
+        printf 'locale_wizard: lib/system/keyboard is not loaded — run via ./bs, not bash or sh\n' >&2
+        printf 'locale_wizard: lib/system/keyboard не загружен — запускайте через ./bs, а не через bash или sh\n' >&2
+        return 1
+    fi
+    if ! command -v system::locale::current >/dev/null 2>&1; then
+        printf 'locale_wizard: lib/system/locale is not loaded — run via ./bs, not bash or sh\n' >&2
+        printf 'locale_wizard: lib/system/locale не загружен — запускайте через ./bs, а не через bash или sh\n' >&2
+        return 1
+    fi
     cur="$(system::keyboard::current)"
     IFS='|' read -r layout model variant options <<< "${cur}" 2>/dev/null || true
     [[ -n "${layout}" ]] && LAYOUT="${layout}"

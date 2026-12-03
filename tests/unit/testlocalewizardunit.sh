@@ -210,6 +210,56 @@ main() {
     testframework::assert_command "grep -q 'kb_layout = us,ru' <<< \"\${OUT}\"" "config snippet uses selected layouts"
     testframework::assert_command "grep -q 'hyprctl keyword input:kb_options' <<< \"\${OUT}\"" "live commands present"
 
+    testframework::section "модуль не загружен / missing module: clear error, not crash"
+    # When the example is invoked through `bash` instead of `./bs`, the
+    # `load "lib/system/keyboard"` line at the top never runs and
+    # `system::keyboard::current` is undefined. wiz::detect_current must
+    # fail loudly with a bilingual hint instead of calling an undefined
+    # function (which would print `command not found` on the calling line
+    # and leave the user guessing).
+    local miss
+    # shellcheck disable=SC2034 # read by assert_command via eval
+    miss="$(
+        # shellcheck disable=SC1090
+        source "${BS_PROJECT_ROOT}/bootstrap/init.sh"
+        source "${BS_PROJECT_ROOT}/examples/locale_wizard.sh"
+        # Simulate lib/system/keyboard not loaded
+        unset -f system::keyboard::current
+        rc=0
+        wiz::detect_current >/dev/null 2>/tmp/miss_err || rc=$?
+        printf 'rc=%d\n' "${rc}"
+        cat /tmp/miss_err
+    )"
+    testframework::assert_command "grep -qx 'rc=1' <<< \"\${miss}\"" \
+        "missing keyboard module: wiz::detect_current exits 1"
+    testframework::assert_command "grep -q 'lib/system/keyboard is not loaded' <<< \"\${miss}\"" \
+        "missing keyboard module: English hint is printed"
+    testframework::assert_command "grep -q 'lib/system/keyboard не загружен' <<< \"\${miss}\"" \
+        "missing keyboard module: Russian hint is printed"
+    testframework::assert_command "grep -q 'bash or sh' <<< \"\${miss}\"" \
+        "missing keyboard module: hint points to the wrong launcher"
+
+    # Locale module missing: same behavior. wiz::detect_current must still
+    # get to its own guard (after the keyboard check passes).
+    # shellcheck disable=SC2034
+    miss="$(
+        # shellcheck disable=SC1090
+        source "${BS_PROJECT_ROOT}/bootstrap/init.sh"
+        source "${BS_PROJECT_ROOT}/examples/locale_wizard.sh"
+        # Keyboard module IS loaded; only locale is missing
+        unset -f system::locale::current
+        rc=0
+        wiz::detect_current >/dev/null 2>/tmp/miss_err || rc=$?
+        printf 'rc=%d\n' "${rc}"
+        cat /tmp/miss_err
+    )"
+    testframework::assert_command "grep -qx 'rc=1' <<< \"\${miss}\"" \
+        "missing locale module: wiz::detect_current exits 1"
+    testframework::assert_command "grep -q 'lib/system/locale is not loaded' <<< \"\${miss}\"" \
+        "missing locale module: English hint is printed"
+    testframework::assert_command "grep -q 'lib/system/locale не загружен' <<< \"\${miss}\"" \
+        "missing locale module: Russian hint is printed"
+
     if ! testframework::is_root; then
         testframework::section "не root: --apply отказывает / non-root refuses"
         run_wiz --layout us,ru --toggle alt_shift --apply
