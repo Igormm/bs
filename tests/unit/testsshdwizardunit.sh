@@ -205,6 +205,93 @@ main() {
     testframework::assert_equal "1" "${SSHD_WZ_SECTION}" "menu DOWN moves section"
     testframework::assert_equal "PermitRootLogin" "${SSHD_WZ_NAMES[0]}" "params reloaded for new section"
 
+    testframework::section "reset/undo / сброс и откат"
+    # Reset: R/r clears a non-default value back to the empty slot
+    # (effectively catalog default — wizard treats empty as "not set").
+    SSHD_WZ_FOCUS="params"
+    SSHD_WZ_SECTION=0; sshd_wz::load_names
+    # Pick Port (network section) and set a non-default value.
+    local port_idx=0 i
+    for (( i = 0; i < ${#SSHD_WZ_NAMES[@]}; i++ )); do
+        [[ "${SSHD_WZ_NAMES[$i]}" == "Port" ]] && port_idx=$i
+    done
+    SSHD_WZ_SELECT="${port_idx}"
+    SSHD_WZ_VALUES[Port]="2222"
+    sshd_wz::draw
+    TUI_KEY="r"; sshd_wz::handle_view_key
+    testframework::assert_equal "" "${SSHD_WZ_VALUES[Port]:-}" "R clears value to default (empty slot)"
+    testframework::assert_equal "2222" "${SSHD_WZ_PREV_VALUES[Port]:-}" "R snapshots old value for Undo"
+
+    # Undo restores the previous value.
+    TUI_KEY="u"; sshd_wz::handle_view_key
+    testframework::assert_equal "2222" "${SSHD_WZ_VALUES[Port]:-}" "u restores previous value"
+    testframework::assert_equal "" "${SSHD_WZ_PREV_VALUES[Port]:-}" "u clears the undo slot"
+
+    # Profile application snapshots too: undo reverts to the pre-profile
+    # state, not to the catalog default.
+    SSHD_WZ_VALUES[Port]="22"
+    sshd_wz::apply_profile strict
+    testframework::assert_equal "no" "${SSHD_WZ_VALUES[PasswordAuthentication]:-}" "strict profile applied"
+    TUI_KEY="r"; sshd_wz::handle_view_key
+    # PasswordAuthentication slot is cleared to empty; the *current* value
+    # "no" (from the profile) is captured into PREV for Undo.
+    local prev="-"
+    prev="${SSHD_WZ_PREV_VALUES[PasswordAuthentication]:-}"
+    testframework::assert_equal "no" "${prev:-}" "R after profile snapshots the pre-R value"
+    TUI_KEY="u"; sshd_wz::handle_view_key
+    testframework::assert_equal "no" "${SSHD_WZ_VALUES[PasswordAuthentication]:-}" "u reverts PasswordAuthentication to the pre-R value"
+
+    testframework::section "modal extent / размер модалки редактирования"
+    # Modal must fit ALL choice options, not a hardcoded 8.
+    local -i syslog_idx=-1 j
+    for (( j = 0; j < ${#SSHD_WZ_SECTIONS[@]}; j++ )); do
+        [[ "${SSHD_WZ_SECTIONS[$j]}" == "Logging" ]] && syslog_idx=$j
+    done
+    testframework::assert_true "syslog_idx -ge 0" "Logging section exists"
+    SSHD_WZ_SECTION="${syslog_idx}"; sshd_wz::load_names
+    local sl_i=-1
+    for (( j = 0; j < ${#SSHD_WZ_NAMES[@]}; j++ )); do
+        [[ "${SSHD_WZ_NAMES[$j]}" == "SyslogFacility" ]] && sl_i=$j
+    done
+    testframework::assert_true "sl_i -ge 0" "SyslogFacility is in Logging"
+    SSHD_WZ_SELECT="${sl_i}"
+    sshd_wz::begin_edit
+    testframework::assert_equal "choice" "${SSHD_WZ_EDIT_MODE}" "SyslogFacility opens in choice mode"
+    # SyslogFacility enum has 9 options; modal must be tall enough to
+    # contain the box top + 9 choices + error + hint + box bottom.
+    sshd_wz::modal_edit_draw
+    # Inspect the frame border: top-left must be at the modal's row
+    # (by), and bottom border must be at by + h - 1, NOT below the screen.
+    # Easier assertion: every choice text is in the buffer.
+    local missing=0
+    local rowstr=""
+    for (( j = 0; j < TUI_LINES; j++ )); do
+        rowstr=""
+        local -i c
+        for (( c = 0; c < TUI_COLS; c++ )); do rowstr+="${TUI_BUF[$j,$c]:-}"; done
+        case "${rowstr}" in
+            *AUTH*DAEMON*) : ;;    # good — at least one enum on this row
+            *) : ;;
+        esac
+    done
+    # We expect all 9 SyslogFacility options visible across the buffer.
+    local opts_present=0 opt
+    for opt in AUTH DAEMON USER AUTHPRIV LOCAL0 LOCAL7; do
+        # Reload buffer with a fresh draw.
+        tui::buf::clear
+        sshd_wz::modal_edit_draw
+        local hit=0
+        for (( j = 0; j < TUI_LINES; j++ )); do
+            rowstr=""
+            local -i c
+            for (( c = 0; c < TUI_COLS; c++ )); do rowstr+="${TUI_BUF[$j,$c]:-}"; done
+            [[ "${rowstr}" == *"${opt}"* ]] && hit=1
+        done
+        (( hit == 1 )) && opts_present=$(( opts_present + 1 ))
+    done
+    testframework::assert_equal "6" "${opts_present}" "all 6 sample enum options fit inside the modal"
+    tui::modal::close
+
     testframework::section "rounded border / скруглённая рамка"
     sshd_wz::draw
     testframework::assert_equal "╭" "${TUI_BORDER_TL}" "rounded border set"

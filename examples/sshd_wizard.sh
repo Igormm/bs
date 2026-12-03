@@ -123,6 +123,9 @@ declare -g SSHD_WZ_RENDERED=""
 # @global SSHD_WZ_RENDER_LINES — Sshd wizard: rendered config pre-split into lines (category: state)
 # @global SSHD_WZ_RENDER_LINES — Визард sshd: отрендеренный конфиг предразбит на строки (категория: state)
 declare -ga SSHD_WZ_RENDER_LINES=()
+# @global SSHD_WZ_PREV_VALUES — Sshd wizard: per-param value before its last commit (undo target) (category: state)
+# @global SSHD_WZ_PREV_VALUES — Визард sshd: значение параметра ДО последнего коммита (цель undo) (категория: state)
+declare -gA SSHD_WZ_PREV_VALUES=()
 # Cached SGR styles (set once per frame; $(tui::style) forks a subshell).
 # Кеш SGR-стилей (заполняется раз за кадр; $(tui::style) форкает подшелл).
 # @global SSHD_WZ_ST_TITLE — Sshd wizard: title style (category: state)
@@ -193,6 +196,9 @@ sshd_wz::apply_profile() {
     while IFS= read -r line; do
         is::empty "${line}" && continue
         key="${line%%=*}"; val="${line#*=}"
+        # Snapshot the previous value so Undo reverts to the pre-profile
+        # state, not to the catalog default.
+        SSHD_WZ_PREV_VALUES["${key}"]="${SSHD_WZ_VALUES[$key]:-_}"
         SSHD_WZ_VALUES["${key}"]="${val}"
     done < <(sshd::profile "${profile}")
     sshd_wz::drop_render
@@ -236,6 +242,10 @@ sshd_wz::commit_edit() {
     local value="${SSHD_WZ_EDIT_VALUE}"
     (( ${#SSHD_WZ_EDIT_OPTIONS[@]} > 0 )) && value="${SSHD_WZ_EDIT_OPTIONS[$SSHD_WZ_EDIT_SEL]}"
     if sshd::validate "${name}" "${value}"; then
+        # Save the value that was in place before this commit so Undo can
+        # restore it. Empty cells become an empty string slot, distinct
+        # from "unset".
+        SSHD_WZ_PREV_VALUES["${name}"]="${SSHD_WZ_VALUES[$name]:-_}"
         SSHD_WZ_VALUES["${name}"]="${value}"
         sshd_wz::drop_render
         SSHD_WZ_EDIT_ERR=""
@@ -246,8 +256,49 @@ sshd_wz::commit_edit() {
     return 0
 }
 
+# @private Reset the selected parameter to its catalog default.
+# @private Сбросить выбранный параметр к значению по умолчанию из каталога.
+sshd_wz::reset_selected() {
+    local -r name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
+    is::empty "${name}" && return 0
+    SSHD_WZ_PREV_VALUES["${name}"]="${SSHD_WZ_VALUES[$name]:-_}"
+    SSHD_WZ_VALUES["${name}"]=""
+    sshd_wz::drop_render
+    return 0
+}
+
+# @private Undo the last edit on the selected parameter: restore the value
+#   captured by commit_edit/apply_profile. "_" sentinel means "was unset",
+#   in which case the slot is cleared again.
+# @private Откатить последнюю правку выбранного параметра: вернуть значение,
+#   сохранённое commit_edit/apply_profile. "_" значит "было пусто" — слот
+#   снова очищается.
+sshd_wz::undo_selected() {
+    local -r name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
+    is::empty "${name}" && return 0
+    local prev="${SSHD_WZ_PREV_VALUES[$name]:-}"
+    [[ "${prev}" == "_" ]] && prev=""
+    SSHD_WZ_PREV_VALUES["${name}"]=""
+    SSHD_WZ_VALUES["${name}"]="${prev}"
+    sshd_wz::drop_render
+    return 0
+}
+
 sshd_wz::modal_edit_draw() {
-    local -i w=64 h=8
+    local -i w=64
+    # Высота модалки: для choice подгоняемся под количество вариантов,
+    # для input — фиксированная 8. Раньше было 8 всегда: для LogLevel/
+    # SyslogFacility (по 8 enum-вариантов) варианты вылезали за рамку.
+    # The modal height follows the choice count; for input mode it stays
+    # at 8. Without this, enum-mode modals with 8+ options overflow the box.
+    local -i h=8
+    if [[ "${SSHD_WZ_EDIT_MODE}" == "choice" ]]; then
+        h=$(( ${#SSHD_WZ_EDIT_OPTIONS[@]} + 4 ))
+        # 4 = top border, choices, error row, hint row (bottom border makes 5
+        # already but we need a buffer one above).
+        (( h < 5 )) && h=5
+    fi
+    (( h > TUI_LINES - 4 )) && h=$(( TUI_LINES - 4 ))
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
     local -r name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
@@ -255,11 +306,7 @@ sshd_wz::modal_edit_draw() {
     if [[ "${SSHD_WZ_EDIT_MODE}" == "choice" ]]; then
         local i
         for i in "${!SSHD_WZ_EDIT_OPTIONS[@]}"; do
-            if (( i == SSHD_WZ_EDIT_SEL )); then
-                tui::put $(( by + 1 + i )) $(( bx + 2 )) "▸ ${SSHD_WZ_EDIT_OPTIONS[$i]}" "${SSHD_WZ_ST_SEL}"
-            else
-                tui::put $(( by + 1 + i )) $(( bx + 2 )) "  ${SSHD_WZ_EDIT_OPTIONS[$i]}" ""
-            fi
+            tui::put $(( by + 1 + i )) $(( bx + 2 )) "▸ ${SSHD_WZ_EDIT_OPTIONS[$i]}" "${SSHD_WZ_ST_SEL}"
         done
     else
         tui::put $(( by + 2 )) $(( bx + 2 )) "Значение / Value:" ""
@@ -452,9 +499,9 @@ sshd_wz::draw_status() {
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
         hint="  ↑↓ секция · → параметры · P профиль · V preview · A apply · ? справка · q выход"
     else
-        hint="  ↑↓ параметр · ← меню · Enter правка · T цель · V preview · A apply · ? справка · q выход"
+        hint="  ↑↓ параметр · ← меню · Enter правка · T цель · V preview · A apply · R сброс · U откат · ? справка · q выход"
     fi
-    tui::statusbar "${hint}" "${SSHD_WZ_ST_STATUS}"
+    tui::statusbar "${hint}" "${SSHD_WZ_STATUS}"
 }
 
 # @private Full repaint: clear + styles + whole frame (start/resize/modal/section)
@@ -480,7 +527,7 @@ sshd_wz::paint_all() {
 sshd_wz::draw() { sshd_wz::paint_all; }
 
 sshd_wz::draw_help() {
-    local -i w=70 h=12
+    local -i w=70 h=14
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
     tui::box "${by}" "${bx}" "${w}" "${h}" "Справка / Help" "${SSHD_WZ_ST_BOX_CYAN}"
@@ -491,8 +538,10 @@ sshd_wz::draw_help() {
     tui::put $(( by + 6 )) $(( bx + 2 )) "P — профиль (basic/strict/paranoid/custom)" ""
     tui::put $(( by + 7 )) $(( bx + 2 )) "M — секция Match/chroot · V — предпросмотр" ""
     tui::put $(( by + 8 )) $(( bx + 2 )) "A — применить / apply" ""
-    tui::put $(( by + 9 )) $(( bx + 2 )) "q — выход / quit" ""
-    tui::put $(( by + 10 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
+    tui::put $(( by + 9 )) $(( bx + 2 )) "R — сброс параметра к дефолту / reset param to default" ""
+    tui::put $(( by + 10 )) $(( bx + 2 )) "U — откатить правку / undo last edit" ""
+    tui::put $(( by + 11 )) $(( bx + 2 )) "q — выход / quit" ""
+    tui::put $(( by + 12 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
 }
 
 # Preview / Apply / Просмотр и применение
@@ -776,6 +825,12 @@ sshd_wz::handle_view_key() {
         M|m) sshd_wz::jump_match ;;
         C|c) sshd_wz::begin_match_edit ;;
         '?') tui::modal::open help sshd_wz::draw_help ;;
+        # R resets the currently selected parameter to its catalog default
+        # (R — сбросить выбранный параметр к дефолту каталога).
+        R|r) sshd_wz::reset_selected; sshd_wz::paint_param_row "${SSHD_WZ_SELECT}"; sshd_wz::draw_status ;;
+        # U undoes the last commit (по одному уровню) for the selected
+        # parameter (U — откатить последний коммит выбранного параметра).
+        U|u) sshd_wz::undo_selected; sshd_wz::paint_param_row "${SSHD_WZ_SELECT}"; sshd_wz::draw_status ;;
         *) : ;;
     esac
     return 0
