@@ -25,17 +25,21 @@ readonly SSHD_MARK_END="# END bs-sshd"
 # @global SSHD_SECTIONS — Sshd: ordered section names (category: constant)
 # @global SSHD_SECTIONS — Sshd: упорядоченные имена секций (категория: constant)
 declare -ga SSHD_SECTIONS=("Network" "Authentication" "Access Control" \
-    "Forwarding" "Logging" "Cryptography" "SFTP" "Match")
+    "Forwarding" "Logging" "Display" "Cryptography" "SFTP" "Match")
 
 # @global SSHD_PARAM_ORDER — Sshd: ordered catalog keys (category: constant)
 # @global SSHD_PARAM_ORDER — Sshd: упорядоченные ключи каталога (категория: constant)
 declare -ga SSHD_PARAM_ORDER=(Port ListenAddress AddressFamily LoginGraceTime \
+    MaxStartups TCPKeepAlive ClientAliveInterval ClientAliveCountMax Compression \
     PermitRootLogin PasswordAuthentication PubkeyAuthentication \
-    PermitEmptyPasswords KbdInteractiveAuthentication AuthenticationMethods \
+    PermitEmptyPasswords KbdInteractiveAuthentication \
+    ChallengeResponseAuthentication UseDNS AuthenticationMethods \
     MaxAuthTries MaxSessions AllowUsers AllowGroups DenyUsers DenyGroups \
     X11Forwarding AllowTcpForwarding AllowAgentForwarding GatewayPorts \
-    PermitTunnel SyslogFacility LogLevel Ciphers MACs KexAlgorithms \
-    HostKeyAlgorithms UsePAM Subsystem ChrootDirectory ForceCommand PermitTTY)
+    PermitTunnel PermitOpen PermitListen DisableForwarding \
+    SyslogFacility LogLevel Banner PrintMotd \
+    Ciphers MACs KexAlgorithms HostKeyAlgorithms UsePAM \
+    Subsystem ChrootDirectory ForceCommand PermitTTY)
 
 # @global SSHD_PARAMS — Sshd: section|type|default|recommended per param (category: constant)
 # @global SSHD_PARAMS — Sshd: section|type|default|recommended на параметр (категория: constant)
@@ -72,6 +76,18 @@ declare -gA SSHD_PARAMS=(
     [ChrootDirectory]='Match|string||%h'
     [ForceCommand]='Match|string||internal-sftp'
     [PermitTTY]='Match|bool|yes|no'
+    [MaxStartups]='Network|colon-ints|10:30:100|10:30:60'
+    [TCPKeepAlive]='Network|bool|yes|no'
+    [ClientAliveInterval]='Network|time|0|0'
+    [ClientAliveCountMax]='Network|int|3|2'
+    [Compression]='Network|enum:no,yes,delayed|delayed|no'
+    [ChallengeResponseAuthentication]='Authentication|bool|yes|no'
+    [UseDNS]='Authentication|bool|yes|no'
+    [PermitOpen]='Forwarding|enum:any,none|any|none'
+    [PermitListen]='Forwarding|enum:any,none|any|none'
+    [DisableForwarding]='Forwarding|bool|no|no'
+    [Banner]='Display|path|/etc/issue.net|/etc/issue.net'
+    [PrintMotd]='Display|bool|yes|no'
 )
 
 # @global SSHD_TIPS — Sshd: two-line Russian tip per param (category: constant)
@@ -109,6 +125,18 @@ declare -gA SSHD_TIPS=(
     [ChrootDirectory]=$'Каталог-тюрьма внутри Match-блока.\n%h — домашний каталог; требует владельца root и прав 755.'
     [ForceCommand]=$'Принудительная команда внутри Match.\ninternal-sftp превращает доступ в чистый SFTP-доступ.'
     [PermitTTY]=$'Выдавать ли псевдотерминал внутри Match.\nno для SFTP-тюрьмы: терминал не нужен.'
+    [MaxStartups]=$'Старт:рейт:фул — лимиты неаутентифицированных соединений.\n10:30:60 — мягче дефолта, защищает от переполнения на пиках.'
+    [TCPKeepAlive]=$'Отправлять TCP-пакеты для проверки «жив ли клиент».\nno экономит трафик и сразу отлавливает мёртвые сессии.'
+    [ClientAliveInterval]=$'Интервал секунд бездействия, после которого sshd спрашивает клиента «ты тут?».\n0 (по умолчанию) — не проверять; 300 — разумно.'
+    [ClientAliveCountMax]=$'Сколько «ты тут?» подряд без ответа — потом разрыв.\n2-3 для большинства, 0 — отключает проверки вообще.'
+    [Compression]=$'Включить ли сжатие SSH-сессии.\ndelayed ждёт запроса клиента; no часто безопаснее по CPU.'
+    [ChallengeResponseAuthentication]=$'PAM-вызовы (kbd-interactive).\nno для серверов с ключами — лишний путь атаки.'
+    [UseDNS]=$'Резолвить имя клиента при подключении.\nno отключает обратный DNS — экономит секунды и не светит имя.'
+    [PermitOpen]=$'Какие tcp-порты клиент может пробрасывать через -L/-R.\nnone жёстко запрещает туннель; any снимает ограничения.'
+    [PermitListen]=$'Какие серверные порты клиент может экспортировать через -R.\nnone жёстко запрещает; any разрешает -R на любом порту.'
+    [DisableForwarding]=$'Отключить все виды проброса одной директивой.\nno обходит AllowTcpForwarding и подобные, удобно для SFTP-тюрьмы.'
+    [Banner]=$'Файл-баннер перед запросом пароля или ключа.\n/etc/issue.net — стандартное место; пустое значение убирает строку из конфига.'
+    [PrintMotd]=$'Печатать /etc/motd после входа.\nno отключает лишний вывод; motd удобнее делать отдельным механизмом.'
 )
 
 # @description List catalog entries as TSV; optional section filter.
@@ -253,6 +281,11 @@ sshd::validate() {
             ;;
         time)
             [[ "${value}" =~ ^[0-9]+[smhd]?$ ]] || return "${LIB_ERROR_INVALID_INPUT}"
+            ;;
+        colon-ints)
+            # Двоеточие-разделённые положительные целые (до 4-х частей):
+            # 10:30:100 — формат MaxStartups и подобных / 10:30:100.
+            [[ "${value}" =~ ^[0-9]+(:[0-9]+){0,3}$ ]] || return "${LIB_ERROR_INVALID_INPUT}"
             ;;
         *)
             return "${LIB_ERROR_INVALID_ARGS}"
