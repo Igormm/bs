@@ -719,8 +719,18 @@ tui::list() {
 tui::input() {
   local -r r="$1" c="$2" w="$3" value="$4" cur="${5:-${#4}}"
   local -r style="${6-}"
-  local shown="${value:0:${w}}"
-  tui::put "${r}" "${c}" "${shown}" "${style}"
+  local -i len="${#value}"
+  (( len > w )) && len=w
+  tui::put "${r}" "${c}" "${value:0:len}" "${style}"
+  # Clear the tail so a shorter value doesn't leave chars from the previous
+  # longer value behind the cursor (those are the "grey ghosts" the user
+  # reports after backspace). Fill from after the last written char up to
+  # the right edge of the input box.
+  if (( len < w )); then
+      local pad
+      printf -v pad '%*s' $(( w - len )) ''
+      tui::put "${r}" $(( c + len )) "${pad}" ""
+  fi
   # блочный курсор / block cursor
   local -i cur_x=$(( c + cur ))
   (( cur_x >= c + w )) && cur_x=$(( c + w - 1 ))
