@@ -140,6 +140,9 @@ declare -g SSHD_WZ_ST_STATUS=""
 # @global SSHD_WZ_ST_RED — Sshd wizard: error style (category: state)
 # @global SSHD_WZ_ST_RED — Визард sshd: стиль ошибки (категория: state)
 declare -g SSHD_WZ_ST_RED=""
+# @global SSHD_WZ_ST_BOX_CYAN — Sshd wizard: bold cyan for modal frames (help/edit/match/result) (category: state)
+# @global SSHD_WZ_ST_BOX_CYAN — Визард sshd: bold cyan для рамок модалок (справка/правка/match/результат) (категория: state)
+declare -g SSHD_WZ_ST_BOX_CYAN=""
 
 # @private Fill SSHD_WZ_SECTIONS from the catalog / Заполнить секции из каталога
 sshd_wz::load_sections() {
@@ -231,12 +234,12 @@ sshd_wz::modal_edit_draw() {
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
     local -r name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
-    tui::box "${by}" "${bx}" "${w}" "${h}" "Правка / Edit: ${name}" "$(tui::style bold cyan)"
+    tui::box "${by}" "${bx}" "${w}" "${h}" "Правка / Edit: ${name}" "${SSHD_WZ_ST_BOX_CYAN}"
     if [[ "${SSHD_WZ_EDIT_MODE}" == "choice" ]]; then
         local i
         for i in "${!SSHD_WZ_EDIT_OPTIONS[@]}"; do
             if (( i == SSHD_WZ_EDIT_SEL )); then
-                tui::put $(( by + 1 + i )) $(( bx + 2 )) "▸ ${SSHD_WZ_EDIT_OPTIONS[$i]}" "$(tui::style bold reverse cyan)"
+                tui::put $(( by + 1 + i )) $(( bx + 2 )) "▸ ${SSHD_WZ_EDIT_OPTIONS[$i]}" "${SSHD_WZ_ST_SEL}"
             else
                 tui::put $(( by + 1 + i )) $(( bx + 2 )) "  ${SSHD_WZ_EDIT_OPTIONS[$i]}" ""
             fi
@@ -245,8 +248,8 @@ sshd_wz::modal_edit_draw() {
         tui::put $(( by + 2 )) $(( bx + 2 )) "Значение / Value:" ""
         tui::input $(( by + 3 )) $(( bx + 2 )) $(( w - 4 )) "${SSHD_WZ_EDIT_VALUE}" "${SSHD_WZ_EDIT_CURSOR}"
     fi
-    is::not_empty "${SSHD_WZ_EDIT_ERR}" && tui::put $(( by + h - 2 )) $(( bx + 2 )) "${SSHD_WZ_EDIT_ERR}" "$(tui::style bold red)"
-    tui::put $(( by + h - 1 )) $(( bx + 2 )) "Enter — OK · Esc — отмена" "$(tui::style dim)"
+    is::not_empty "${SSHD_WZ_EDIT_ERR}" && tui::put $(( by + h - 2 )) $(( bx + 2 )) "${SSHD_WZ_EDIT_ERR}" "${SSHD_WZ_ST_RED}"
+    tui::put $(( by + h - 1 )) $(( bx + 2 )) "Enter — OK · Esc — отмена" "${SSHD_WZ_ST_DIM}"
 }
 
 sshd_wz::handle_edit_key() {
@@ -298,6 +301,7 @@ sshd_wz::cache_styles() {
     SSHD_WZ_ST_SEL_OFF="$(tui::style reverse)"
     SSHD_WZ_ST_STATUS="$(tui::style bg_black white)"
     SSHD_WZ_ST_RED="$(tui::style bold red)"
+    SSHD_WZ_ST_BOX_CYAN="$(tui::style bold cyan)"
     return 0
 }
 
@@ -444,7 +448,7 @@ sshd_wz::draw_help() {
     local -i w=70 h=12
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
-    tui::box "${by}" "${bx}" "${w}" "${h}" "Справка / Help" "$(tui::style bold cyan)"
+    tui::box "${by}" "${bx}" "${w}" "${h}" "Справка / Help" "${SSHD_WZ_ST_BOX_CYAN}"
     tui::put $(( by + 2 )) $(( bx + 2 )) "←→  секция / section" ""
     tui::put $(( by + 3 )) $(( bx + 2 )) "↑↓  параметр / param" ""
     tui::put $(( by + 4 )) $(( bx + 2 )) "Enter — правка значения / edit value" ""
@@ -453,7 +457,7 @@ sshd_wz::draw_help() {
     tui::put $(( by + 7 )) $(( bx + 2 )) "M — секция Match/chroot · V — предпросмотр" ""
     tui::put $(( by + 8 )) $(( bx + 2 )) "A — применить / apply" ""
     tui::put $(( by + 9 )) $(( bx + 2 )) "q — выход / quit" ""
-    tui::put $(( by + 10 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "$(tui::style dim)"
+    tui::put $(( by + 10 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
 }
 
 # Preview / Apply / Просмотр и применение
@@ -501,9 +505,9 @@ sshd_wz::open_preview() {
 sshd_wz::modal_result_draw() {
     local -i w=64 h=6
     tui::center "${w}" "${h}"
-    tui::box "${TUI_CENTER_Y}" "${TUI_CENTER_X}" "${w}" "${h}" "Результат / Result" "$(tui::style bold cyan)"
+    tui::box "${TUI_CENTER_Y}" "${TUI_CENTER_X}" "${w}" "${h}" "Результат / Result" "${SSHD_WZ_ST_BOX_CYAN}"
     tui::put $(( TUI_CENTER_Y + 2 )) $(( TUI_CENTER_X + 2 )) "${SSHD_WZ_STATUS:0:$(( w - 4 ))}" ""
-    tui::put $(( TUI_CENTER_Y + 4 )) $(( TUI_CENTER_X + 2 )) "Enter — закрыть / close" "$(tui::style dim)"
+    tui::put $(( TUI_CENTER_Y + 4 )) $(( TUI_CENTER_X + 2 )) "Enter — закрыть / close" "${SSHD_WZ_ST_DIM}"
 }
 
 sshd_wz::apply() {
@@ -582,10 +586,10 @@ sshd_wz::modal_match_draw() {
     local -i w=64 h=6
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
-    tui::box "${by}" "${bx}" "${w}" "${h}" "Match критерии / criteria" "$(tui::style bold cyan)"
-    tui::put $(( by + 1 )) $(( bx + 2 )) "напр. / e.g. User alice · Group sftponly · Address 10.0.0.0/8" "$(tui::style dim)"
+    tui::box "${by}" "${bx}" "${w}" "${h}" "Match критерии / criteria" "${SSHD_WZ_ST_BOX_CYAN}"
+    tui::put $(( by + 1 )) $(( bx + 2 )) "напр. / e.g. User alice · Group sftponly · Address 10.0.0.0/8" "${SSHD_WZ_ST_DIM}"
     tui::input $(( by + 2 )) $(( bx + 2 )) $(( w - 4 )) "${SSHD_WZ_MATCH_VALUE}" "${SSHD_WZ_MATCH_CURSOR}"
-    tui::put $(( by + h - 1 )) $(( bx + 2 )) "Enter — OK · Esc — назад / back" "$(tui::style dim)"
+    tui::put $(( by + h - 1 )) $(( bx + 2 )) "Enter — OK · Esc — назад / back" "${SSHD_WZ_ST_DIM}"
 }
 
 sshd_wz::handle_match_key() {
