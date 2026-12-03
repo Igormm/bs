@@ -11,6 +11,87 @@ bs::guard "SYSTEM_LOCALE" || return 0
 # Зависимости / Dependencies
 bs::source_relative "../../core/const.sh" "../../core/logger.sh" "../../core/utils.sh"
 
+# @description Current system locale: localectl «System Locale: LANG=…», else $LANG /
+# Текущая системная локаль: localectl «System Locale: LANG=…», иначе $LANG
+# @stdout One locale name, e.g. ru_RU.UTF-8 / Одно имя локали, например ru_RU.UTF-8
+system::locale::current() {
+    local val=""
+    if utils::has localectl; then
+        val="$(utils::attempt localectl status | sed -n 's/.*System Locale:[[:space:]]*LANG=\([A-Za-z0-9_.@-]*\).*/\1/p')"
+    fi
+    printf '%s\n' "${val:-${LANG:-C}}"
+}
+
+# @description Is the locale generated on this system? Compares case-insensitively
+# and treats UTF-8/utf8 as the same name (locale -a prints ru_RU.utf8) / Сгенерирована
+# ли локаль в системе? Сравнивает без учёта регистра и считает UTF-8/utf8 одним именем
+# (locale -a печатает ru_RU.utf8)
+# @param $1 Locale name / Имя локали
+# @return 0 if available (or the locale tool is absent and we cannot verify) /
+# 0 если доступна (или утилиты locale нет и проверить невозможно)
+system::locale::available() {
+    local -r want="${1:-}"
+    [[ -n "${want}" ]] || return 1
+    # Without the locale tool we cannot verify; do not block the caller
+    # Без утилиты locale проверить нельзя; не блокируем вызывающего
+    utils::has locale || return 0
+    local norm="${want,,}" l
+    norm="${norm//utf-8/utf8}"
+    while IFS= read -r l; do
+        l="${l,,}"
+        l="${l//utf-8/utf8}"
+        [[ "${l}" == "${norm}" ]] && return 0
+    done < <(utils::attempt locale -a)
+    return 1
+}
+
+# @description Make the locale usable: if it is not generated, uncomment it in
+# locale.gen and run locale-gen, else build it with localedef (needs root).
+# localectl set-locale alone does NOT generate locales — without this step glibc
+# silently falls back to C and no translated text appears / Сделать локаль рабочей:
+# если она не сгенерирована, раскомментировать её в locale.gen и запустить locale-gen,
+# иначе собрать через localedef (нужен root). localectl set-locale сам локали НЕ
+# генерирует — без этого шага glibc молча откатывается к C и переводы не появляются
+# @param $1 Locale name / Имя локали
+# @return 0 if the locale is available afterwards / 0 если локаль доступна после вызова
+system::locale::ensure() {
+    local -r locale="${1:?locale required}"
+    if system::locale::available "${locale}"; then
+        return 0
+    fi
+    local -r base="${locale%%.*}"
+    local charset="${locale#*.}"
+    [[ "${charset}" == "${locale}" ]] && charset="UTF-8"
+    local -r locale_gen="${BS_LOCALE_GEN:-/etc/locale.gen}"
+
+    if is::file "${locale_gen}" && utils::has locale-gen; then
+        # The name is a literal, not a regex: dots are escaped / Имя — литерал,
+        # а не регулярное выражение: точки экранируются
+        local -r pattern="${locale//./\\.}"
+        if ! sed -i "s/^#[[:space:]]*\(${pattern}\([[:space:]]\|\$\)\)/\1/" "${locale_gen}"; then
+            log::warn "Cannot edit ${locale_gen}"
+            return 1
+        fi
+        if ! utils::quiet locale-gen; then
+            log::warn "locale-gen failed"
+            return 1
+        fi
+    elif utils::has localedef; then
+        if (( EUID != 0 )); then
+            log::warn "Generating ${locale} needs root (localedef)"
+            return 1
+        fi
+        if ! utils::quiet localedef -c -i "${base}" -f "${charset}" "${locale}"; then
+            log::warn "localedef failed for ${locale}"
+            return 1
+        fi
+    else
+        log::warn "No locale-gen or localedef: cannot generate ${locale}"
+        return 1
+    fi
+    system::locale::available "${locale}"
+}
+
 # @description Set system locale / Установить системную локаль
 # @param $1 Locale (e.g., "en_US.UTF-8", "ru_RU.UTF-8") / Локаль (например, "en_US.UTF-8",
 # "ru_RU.UTF-8")
@@ -60,11 +141,19 @@ system::locale::set() {
             fi
         else
             export LANG="${locale}"
+            if ! system::locale::ensure "${locale}"; then
+                log::error "Locale ${locale} is not generated: translated text will not appear"
+                return "${E_ERROR}"
+            fi
             log::warn "No ${default_locale}: locale set for this session only"
             return 0
         fi
     fi
     
+    if ! system::locale::ensure "${locale}"; then
+        log::error "Locale ${locale} is not generated: translated text will not appear"
+        return "${E_ERROR}"
+    fi
     log::info "System locale set to ${locale}"
 }
 
@@ -102,14 +191,9 @@ driver::locale::__catalog() {
     printf 'lang\tstring\t\t\tlocale / локаль (en_US.UTF-8, ru_RU.UTF-8, …)\n'
 }
 
-# @private Текущая системная локаль: localectl status «System Locale: LANG=…» или $LANG.
+# @private Текущая системная локаль / current system locale.
 driver::locale::__current() {
-    local -r val="$(utils::attempt localectl status | sed -n 's/.*System Locale:[[:space:]]*LANG=\([A-Za-z0-9_.@-]*\).*/\1/p')"
-    if [[ -n "${val}" ]]; then
-        printf '%s' "${val}"
-    else
-        printf '%s' "${LANG:-}"
-    fi
+    system::locale::current
 }
 
 # @description Список устройств: одна логическая локаль системы.
