@@ -108,6 +108,12 @@ declare -gA SSHD_WZ_PAR_LEN=()
 # @global SSHD_WZ_DESC_LEN — Sshd wizard: painted desc text lengths (category: state)
 # @global SSHD_WZ_DESC_LEN — Визард sshd: длины нарисованной подсказки (категория: state)
 declare -gA SSHD_WZ_DESC_LEN=()
+# @global SSHD_WZ_TIP1 — Sshd wizard: first tip line, pre-split per selection (category: state)
+# @global SSHD_WZ_TIP1 — Визард sshd: первая строка подсказки, разделено на выборе (категория: state)
+declare -g SSHD_WZ_TIP1=""
+# @global SSHD_WZ_TIP2 — Sshd wizard: second tip line, pre-split per selection (category: state)
+# @global SSHD_WZ_TIP2 — Визард sshd: вторая строка подсказки, разделено на выборе (категория: state)
+declare -g SSHD_WZ_TIP2=""
 # Cached SGR styles (set once per frame; $(tui::style) forks a subshell).
 # Кеш SGR-стилей (заполняется раз за кадр; $(tui::style) форкает подшелл).
 # @global SSHD_WZ_ST_TITLE — Sshd wizard: title style (category: state)
@@ -395,13 +401,29 @@ sshd_wz::draw_params() {
 sshd_wz::paint_desc_rows() {
     local -i top=$(( TUI_LINES - 5 ))
     local name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
-    local tip=""
-    is::not_empty "${name}" && tip="${SSHD_TIPS[$name]:-}"
-    local -a lines=()
-    mapfile -t lines <<< "${tip}"
     sshd_wz::put_row $(( top + 1 )) 3 "Параметр: ${name}" "${SSHD_WZ_ST_DIM}" SSHD_WZ_DESC_LEN 0
-    sshd_wz::put_row $(( top + 2 )) 3 "${lines[0]:-}" "" SSHD_WZ_DESC_LEN 1
-    sshd_wz::put_row $(( top + 3 )) 3 "${lines[1]:-}" "${SSHD_WZ_ST_DIM}" SSHD_WZ_DESC_LEN 2
+    sshd_wz::put_row $(( top + 2 )) 3 "${SSHD_WZ_TIP1:-}" "" SSHD_WZ_DESC_LEN 1
+    sshd_wz::put_row $(( top + 3 )) 3 "${SSHD_WZ_TIP2:-}" "${SSHD_WZ_ST_DIM}" SSHD_WZ_DESC_LEN 2
+    return 0
+}
+
+# @private Pre-split the selected param tip into two lines so paint_desc_rows
+#   never forks a mapfile subshell.
+# @private Предрасколоть подсказку выбранного параметра на две строки, чтобы
+#   paint_desc_rows не форкал подшелл через mapfile.
+sshd_wz::cache_tip() {
+    local name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
+    SSHD_WZ_TIP1="" SSHD_WZ_TIP2=""
+    is::empty "${name}" && return 0
+    local tip="${SSHD_TIPS[$name]:-}"
+    is::empty "${tip}" && return 0
+    # Двухстрочный tip: первая строка до '\n', вторая — после. read -d ''
+    #   тут не нужен — он ждёт EOF и блокирует; просто два параметризованных
+    #   извлечения.
+    # Two-line tip: line 1 = before '\n', line 2 = after. read -d '' isn't
+    #   suitable here (it blocks on EOF), so use two substring extractions.
+    SSHD_WZ_TIP1="${tip%%$'\\n'*}"
+    [[ "${tip}" == *$'\n'* ]] && SSHD_WZ_TIP2="${tip#*$'\n'}"
     return 0
 }
 
@@ -411,7 +433,7 @@ sshd_wz::draw_desc() {
     sshd_wz::paint_desc_rows
 }
 
-sshd_wz::update_desc() { sshd_wz::paint_desc_rows; }
+sshd_wz::update_desc() { sshd_wz::cache_tip; sshd_wz::paint_desc_rows; }
 
 sshd_wz::draw_status() {
     local hint
@@ -429,6 +451,7 @@ sshd_wz::paint_all() {
     TUI_LINES_MINUS=$(( TUI_LINES - 7 ))
     tui::border::set rounded
     sshd_wz::cache_styles
+    sshd_wz::cache_tip
     tui::buf::clear
     SSHD_WZ_PARAMS_PAINTED=0
     SSHD_WZ_SEC_LEN=()
