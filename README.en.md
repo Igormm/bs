@@ -156,7 +156,7 @@ All of this lives in [examples/](examples/) and runs with one command.
 |---|---|
 | ✅ **Todo list** `examples/todo.sh`<br>Windows, modals, a task file. | <img src="documentation/assets/todo.gif" alt="TUI todo: adding, ticking and deleting tasks" width="420"> |
 | 🔐 **sshd setup wizard** `examples/sshd_wizard.sh --dry-run`<br>Profiles, a tip for every option, safe apply. | <img src="documentation/assets/tui-sshd.gif" alt="sshd wizard: sections, options and tips" width="420"> |
-| 🌍 **Locale wizard** `examples/locale_wizard.sh`<br>Steps for language, encoding and keyboard. | <img src="documentation/assets/tui-locale.gif" alt="Locale wizard step by step" width="420"> |
+| 🌍 **Locale wizard** `examples/locale_wizard.sh`<br>Language, encoding, layouts; language switching, saving and a profile. UI follows the locale (ru → Russian). | <img src="documentation/assets/tui-locale.gif" alt="Locale wizard step by step" width="420"> |
 | 🌐 **Network** `examples/netconn.sh`<br>Interfaces, addresses, live traffic. | <img src="documentation/assets/tui-netconn.png" alt="Network TUI" width="420"> |
 | 🧩 **TUI demo** `examples/tui_demo.sh`<br>Sections, a task list, an input modal, progress. | <img src="documentation/assets/tui-demo.png" alt="TUI demo" width="420"> |
 

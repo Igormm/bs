@@ -152,6 +152,53 @@ main() {
     testframework::assert_command "grep -qx 'id=alt_shift' <<< \"\${lists}\"" "switch key is detected back"
     testframework::assert_command "grep -qx 'off=ctrl:swapcaps' <<< \"\${lists}\"" "none removes only the group option"
 
+    testframework::section "язык интерфейса / UI language follows locale"
+    local i18n
+    # shellcheck disable=SC2034 # read by assert_command via eval
+    i18n="$(
+        # shellcheck disable=SC1090
+        source "${BS_PROJECT_ROOT}/examples/locale_wizard.sh"
+        wiz::detect_current
+        printf 'detected_base=%s\n' "${BASE}"
+        localectl() { :; }
+        export LANG=ru_RU.UTF-8
+        wiz::detect_current
+        printf 'lang_base=%s\n' "${BASE}"
+        BASE="ru_RU"; wiz::lang_detect
+        printf 'ru_steps=%s\n' "$(wiz::tr steps)"
+        printf 'ru_action=%s\n' "$(wiz::review_label 1)"
+        printf 'ru_field=%s\n' "$(wiz::field_label "Switch key")"
+        BASE="en_US"; wiz::lang_detect
+        printf 'en_steps=%s\n' "$(wiz::tr steps)"
+        printf 'en_action=%s\n' "$(wiz::review_label 1)"
+    )"
+    testframework::assert_command "grep -qx 'detected_base=en_US' <<< \"\${i18n}\"" "wizard starts from the system locale (localectl)"
+    testframework::assert_command "grep -qx 'lang_base=ru_RU' <<< \"\${i18n}\"" "without localectl it follows LANG"
+    testframework::assert_command "grep -qx 'ru_steps=Шаги' <<< \"\${i18n}\"" "ru locale gives Russian labels"
+    testframework::assert_command "grep -qx 'ru_action=Применить сейчас (эта сессия)' <<< \"\${i18n}\"" "review actions are translated"
+    testframework::assert_command "grep -qx 'ru_field=Переключение' <<< \"\${i18n}\"" "keyboard fields are translated"
+    testframework::assert_command "grep -qx 'en_steps=Steps' <<< \"\${i18n}\"" "en locale gives English labels"
+    testframework::assert_command "grep -qx 'en_action=Apply keyboard now (this session)' <<< \"\${i18n}\"" "English actions intact"
+
+    testframework::section "кодировка и кириллица / encoding guard"
+    local enc
+    # shellcheck disable=SC2034
+    enc="$(
+        # shellcheck disable=SC1090
+        source "${BS_PROJECT_ROOT}/examples/locale_wizard.sh"
+        BASE="ru_RU"
+        ENCODING="UTF-8";     wiz::encoding_ok && printf 'ru_utf8=ok\n'
+        ENCODING="KOI8-R";    wiz::encoding_ok && printf 'ru_koi8=ok\n'
+        ENCODING="CP1251";    wiz::encoding_ok && printf 'ru_cp1251=ok\n'
+        ENCODING="ISO-8859-1"; wiz::encoding_ok || printf 'ru_latin1=bad\n'
+        BASE="en_US"; ENCODING="ISO-8859-1"; wiz::encoding_ok && printf 'en_latin1=ok\n'
+    )"
+    testframework::assert_command "grep -qx 'ru_utf8=ok' <<< \"\${enc}\"" "UTF-8 works for Russian"
+    testframework::assert_command "grep -qx 'ru_koi8=ok' <<< \"\${enc}\"" "KOI8-R works for Russian"
+    testframework::assert_command "grep -qx 'ru_cp1251=ok' <<< \"\${enc}\"" "CP1251 works for Russian"
+    testframework::assert_command "grep -qx 'ru_latin1=bad' <<< \"\${enc}\"" "ISO-8859-1 cannot show Cyrillic"
+    testframework::assert_command "grep -qx 'en_latin1=ok' <<< \"\${enc}\"" "Latin locales keep any encoding"
+
     if ! testframework::is_root; then
         testframework::section "не root: --apply отказывает / non-root refuses"
         run_wiz --layout us,ru --toggle alt_shift --apply

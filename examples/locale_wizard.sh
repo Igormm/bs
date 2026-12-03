@@ -23,6 +23,11 @@
 # Применение в систему требует root; просмотр, экспорт и смена на сессию — нет.
 # Applying to the system needs root; browsing, exporting and live session changes do not.
 #
+# Язык интерфейса следует локали: ru_* → русский, иначе английский. Локаль
+# генерируется при применении (locale-gen/localedef), иначе переводы не появятся.
+# The UI language follows the locale: ru_* → Russian, else English. The locale is
+# generated on apply (locale-gen/localedef), otherwise translated text never appears.
+#
 # Клавиши / Keys (TUI):
 #   ←→ Tab      переключение шага / switch step
 #   ↑↓ j k      выбор / select
@@ -78,6 +83,142 @@ VARIANT=""
 OPTIONS=""
 
 STATUS_MSG=""
+
+# UI language / Язык интерфейса: follows the selected locale (ru_* → Russian)
+# Язык интерфейса следует выбранной локали (ru_* → русский)
+WIZ_LANG="en"
+
+wiz::lang_detect() {
+    case "${BASE}" in
+        ru_*) WIZ_LANG="ru" ;;
+        *)    WIZ_LANG="en" ;;
+    esac
+    return 0
+}
+
+# @description UI string by key in the current WIZ_LANG / Строка интерфейса по ключу
+# на текущем WIZ_LANG. Internal keys and sentinels ("Other…", "(none)") stay English;
+# only display is translated / Внутренние ключи и маркеры остаются английскими,
+# переводится только отображение
+wiz::tr() {
+    local -r ru="${WIZ_LANG}"
+    case "$1" in
+        steps)        [[ "${ru}" == "ru" ]] && printf 'Шаги' || printf 'Steps' ;;
+        sec_locale)   [[ "${ru}" == "ru" ]] && printf 'Локаль' || printf 'Locale' ;;
+        sec_encoding) [[ "${ru}" == "ru" ]] && printf 'Кодировка' || printf 'Encoding' ;;
+        sec_keyboard) [[ "${ru}" == "ru" ]] && printf 'Клавиатура' || printf 'Keyboard' ;;
+        sec_review)   [[ "${ru}" == "ru" ]] && printf 'Проверка' || printf 'Review' ;;
+        title_review) [[ "${ru}" == "ru" ]] && printf 'Проверка и применение' || printf 'Review & apply' ;;
+        f_layouts)    [[ "${ru}" == "ru" ]] && printf 'Раскладки' || printf 'Layouts' ;;
+        f_model)      [[ "${ru}" == "ru" ]] && printf 'Модель' || printf 'Model' ;;
+        f_variant)    [[ "${ru}" == "ru" ]] && printf 'Вариант' || printf 'Variant' ;;
+        f_toggle)     [[ "${ru}" == "ru" ]] && printf 'Переключение' || printf 'Switch key' ;;
+        f_options)    [[ "${ru}" == "ru" ]] && printf 'Опции' || printf 'Options' ;;
+        f_preset)     [[ "${ru}" == "ru" ]] && printf 'Набор' || printf 'Preset' ;;
+        kb_hints)     [[ "${ru}" == "ru" ]] && printf 'Enter — изменить · o — вручную · s — профиль · r — перечитать' || printf 'Enter — edit · o — custom · s — save profile · r — reload' ;;
+        rv_locale)    [[ "${ru}" == "ru" ]] && printf 'Локаль:' || printf 'Locale:' ;;
+        rv_layouts)   [[ "${ru}" == "ru" ]] && printf 'Раскладки:' || printf 'Layouts:' ;;
+        rv_model)     [[ "${ru}" == "ru" ]] && printf 'Модель:' || printf 'Model:' ;;
+        rv_variant)   [[ "${ru}" == "ru" ]] && printf 'Вариант:' || printf 'Variant:' ;;
+        rv_switch)    [[ "${ru}" == "ru" ]] && printf 'Переключение:' || printf 'Switch:' ;;
+        rv_options)   [[ "${ru}" == "ru" ]] && printf 'Опции:' || printf 'Options:' ;;
+        act_all)      [[ "${ru}" == "ru" ]] && printf 'Применить локаль + клавиатуру (сохранить)' || printf 'Apply locale + keyboard (save all)' ;;
+        act_all_kb)   [[ "${ru}" == "ru" ]] && printf 'Применить клавиатуру (сессия + сохранение)' || printf 'Apply keyboard now + save' ;;
+        act_now)      [[ "${ru}" == "ru" ]] && printf 'Применить сейчас (эта сессия)' || printf 'Apply keyboard now (this session)' ;;
+        act_persist)  [[ "${ru}" == "ru" ]] && printf 'Сохранить на перезагрузку' || printf 'Save keyboard for reboot' ;;
+        act_save)     [[ "${ru}" == "ru" ]] && printf 'Сохранить профиль' || printf 'Save profile file' ;;
+        act_load)     [[ "${ru}" == "ru" ]] && printf 'Загрузить профиль' || printf 'Load profile file' ;;
+        act_verify)   [[ "${ru}" == "ru" ]] && printf 'Проверить текущие настройки' || printf 'Verify current settings' ;;
+        pk_layouts)   [[ "${ru}" == "ru" ]] && printf 'Раскладки — Enter добавить/убрать' || printf 'Layouts — Enter add/remove' ;;
+        pk_model)     [[ "${ru}" == "ru" ]] && printf 'Модель' || printf 'Model' ;;
+        pk_variant)   [[ "${ru}" == "ru" ]] && printf 'Вариант' || printf 'Variant' ;;
+        pk_toggle)    [[ "${ru}" == "ru" ]] && printf 'Клавиша переключения' || printf 'Switch key' ;;
+        pk_options)   [[ "${ru}" == "ru" ]] && printf 'Опции' || printf 'Options' ;;
+        pk_preset)    [[ "${ru}" == "ru" ]] && printf 'Готовый набор' || printf 'Preset' ;;
+        none)         [[ "${ru}" == "ru" ]] && printf '(нет)' || printf '(none)' ;;
+        other)        [[ "${ru}" == "ru" ]] && printf 'Другое…' || printf 'Other…' ;;
+        filter)       [[ "${ru}" == "ru" ]] && printf 'фильтр:' || printf 'filter:' ;;
+        nothing)      [[ "${ru}" == "ru" ]] && printf 'ничего не найдено' || printf 'nothing found' ;;
+        empty)        [[ "${ru}" == "ru" ]] && printf 'пусто' || printf 'empty' ;;
+        in_base)      [[ "${ru}" == "ru" ]] && printf 'База локали (например en_US)' || printf 'Locale base (e.g. en_US)' ;;
+        in_encoding)  [[ "${ru}" == "ru" ]] && printf 'Кодировка (например UTF-8)' || printf 'Encoding (e.g. UTF-8)' ;;
+        in_layout)    [[ "${ru}" == "ru" ]] && printf 'Добавить раскладку (например ru)' || printf 'Add layout (e.g. ru)' ;;
+        in_layouts)   [[ "${ru}" == "ru" ]] && printf 'Раскладки через запятую (us,ru)' || printf 'Layouts (comma-separated, e.g. us,ru)' ;;
+        in_model)     [[ "${ru}" == "ru" ]] && printf 'Модель' || printf 'Model' ;;
+        in_variant)   [[ "${ru}" == "ru" ]] && printf 'Вариант' || printf 'Variant' ;;
+        in_options)   [[ "${ru}" == "ru" ]] && printf 'Опции через запятую' || printf 'Options (comma-separated)' ;;
+        st_notroot)   [[ "${ru}" == "ru" ]] && printf 'Не root — только просмотр/правка/профиль; применение через sudo' || printf 'Not root — browse/edit/save profile only; apply needs sudo' ;;
+        st_locale_root) [[ "${ru}" == "ru" ]] && printf 'Для локали нужен root — запустите с sudo' || printf 'Locale needs root — run with sudo' ;;
+        st_locale_saved) [[ "${ru}" == "ru" ]] && printf 'Локаль сохранена:' || printf 'Locale saved:' ;;
+        st_relogin)   [[ "${ru}" == "ru" ]] && printf '— войдите заново или откройте новый терминал' || printf '— re-login or open a new terminal' ;;
+        st_saving_root) [[ "${ru}" == "ru" ]] && printf 'Для сохранения нужен root — запустите с sudo' || printf 'Saving needs root — run with sudo' ;;
+        st_kb_applied) [[ "${ru}" == "ru" ]] && printf 'Клавиатура применена' || printf 'Keyboard applied' ;;
+        st_keep_one)  [[ "${ru}" == "ru" ]] && printf 'Оставьте хотя бы одну раскладку' || printf 'Keep at least one layout' ;;
+        st_preset)    [[ "${ru}" == "ru" ]] && printf 'Набор применён:' || printf 'Preset applied:' ;;
+        st_loaded)    [[ "${ru}" == "ru" ]] && printf 'Профиль загружен:' || printf 'Loaded profile:' ;;
+        st_saved)     [[ "${ru}" == "ru" ]] && printf 'Профиль сохранён:' || printf 'Saved profile:' ;;
+        st_nowrite)   [[ "${ru}" == "ru" ]] && printf 'Не удалось записать' || printf 'Cannot write' ;;
+        st_nomkdir)   [[ "${ru}" == "ru" ]] && printf 'Не удалось создать каталог для' || printf 'Cannot create directory for' ;;
+        st_noprofile) [[ "${ru}" == "ru" ]] && printf 'Нет профиля:' || printf 'No profile:' ;;
+        st_badprofile) [[ "${ru}" == "ru" ]] && printf 'В профиле нет раскладок:' || printf 'Profile has no layouts:' ;;
+        st_reloaded)  [[ "${ru}" == "ru" ]] && printf 'Текущие настройки перечитаны' || printf 'Reloaded current settings' ;;
+        st_live)      [[ "${ru}" == "ru" ]] && printf 'Сейчас:' || printf 'Live:' ;;
+        st_locale_fail) [[ "${ru}" == "ru" ]] && printf 'сбой локали' || printf 'locale failed' ;;
+        st_kb_fail)   [[ "${ru}" == "ru" ]] && printf 'сбой применения клавиатуры' || printf 'keyboard apply failed' ;;
+        st_enc_bad)   [[ "${ru}" == "ru" ]] && printf 'Эта кодировка не покажет кириллицу — используйте UTF-8' || printf 'This encoding cannot show Cyrillic — use UTF-8' ;;
+        st_not_utf8)  [[ "${ru}" == "ru" ]] && printf 'Терминал не в UTF-8 — кириллица может искажаться' || printf 'Terminal is not UTF-8 — Cyrillic may look garbled' ;;
+        hint_main)    [[ "${ru}" == "ru" ]] && printf '←→ шаги  ↑↓ выбор  Enter выбрать  q выход' || printf '←→ steps  ↑↓ select  Enter choose  q quit' ;;
+        hint_kb)      [[ "${ru}" == "ru" ]] && printf '←→ шаги  ↑↓ строка  Enter изменить  o вручную  s профиль  r перечитать  q выход' || printf '←→ steps  ↑↓ row  Enter edit  o custom  s save  r reload  q quit' ;;
+        hint_review)  [[ "${ru}" == "ru" ]] && printf '←→ шаги  ↑↓ действие  Enter выполнить  q выход' || printf '←→ steps  ↑↓ action  Enter run  q quit' ;;
+        small1)       [[ "${ru}" == "ru" ]] && printf 'Терминал слишком мал — нужен побольше' || printf 'Terminal too small — нужен терминал побольше' ;;
+        small2)       [[ "${ru}" == "ru" ]] && printf 'Минимум 64x16, сейчас' || printf 'Minimum 64x16, now' ;;
+        small3)       [[ "${ru}" == "ru" ]] && printf 'Измените размер окна или нажмите q' || printf 'Resize the window or press q' ;;
+        quit)         [[ "${ru}" == "ru" ]] && printf 'q выход' || printf 'q quit' ;;
+        *)            printf '%s' "$1" ;;
+    esac
+    return 0
+}
+
+# Display label for a keyboard field row / Подпись строки клавиатурного шага
+wiz::field_label() {
+    case "$1" in
+        Layouts)      wiz::tr f_layouts ;;
+        Model)        wiz::tr f_model ;;
+        Variant)      wiz::tr f_variant ;;
+        "Switch key") wiz::tr f_toggle ;;
+        Options)      wiz::tr f_options ;;
+        Preset)       wiz::tr f_preset ;;
+        *)            printf '%s' "$1" ;;
+    esac
+    return 0
+}
+
+# Display label for a review action (index) / Подпись действия проверки (индекс)
+wiz::review_label() {
+    case "$1" in
+        0) if (( KEYBOARD_ONLY )); then wiz::tr act_all_kb; else wiz::tr act_all; fi ;;
+        1) wiz::tr act_now ;;
+        2) wiz::tr act_persist ;;
+        3) wiz::tr act_save ;;
+        4) wiz::tr act_load ;;
+        5) wiz::tr act_verify ;;
+        *) printf '%s' "${REVIEW_ACTIONS[$1]:-}" ;;
+    esac
+    return 0
+}
+
+# Cyrillic locales need a Cyrillic-capable encoding; UTF-8 always works
+# Кириллическим локалям нужна кодировка с кириллицей; UTF-8 подходит всегда
+wiz::encoding_ok() {
+    case "${BASE}" in
+        ru_*|uk_*|be_*|bg_*|sr_*|mk_*|kk_*)
+            case "${ENCODING}" in
+                UTF-8|KOI8-R|CP1251|ISO-8859-5) return 0 ;;
+                *) return 1 ;;
+            esac ;;
+    esac
+    return 0
+}
 
 INPUT_LABEL=""
 INPUT_VALUE=""
@@ -226,7 +367,7 @@ wiz::toggle_label() {
         ctrl_shift) printf 'Ctrl+Shift' ;;
         win_space)  printf 'Win+Space' ;;
         caps)       printf 'Caps Lock' ;;
-        *)          printf '(none)' ;;
+        *)          wiz::tr none ;;
     esac
 }
 
@@ -270,13 +411,22 @@ wiz::toggle_by_name() {
 # Current settings / Текущие настройки
 
 wiz::detect_current() {
-    local cur layout model variant options
+    local cur layout model variant options loc
     cur="$(system::keyboard::current)"
     IFS='|' read -r layout model variant options <<< "${cur}" 2>/dev/null || true
     [[ -n "${layout}" ]] && LAYOUT="${layout}"
     [[ -n "${model}" ]] && MODEL="${model}"
     VARIANT="${variant}"
     OPTIONS="${options}"
+    # Start from the system locale so the UI opens in the user's language
+    # Стартуем с системной локали, чтобы интерфейс открылся на языке пользователя
+    loc="$(system::locale::current)"
+    if [[ "${loc}" == *.* ]]; then
+        BASE="${loc%%.*}"
+        ENCODING="${loc#*.}"
+    elif [[ -n "${loc}" && "${loc}" != "C" && "${loc}" != "POSIX" ]]; then
+        BASE="${loc}"
+    fi
     return 0
 }
 
@@ -293,7 +443,7 @@ wiz::summary_short() {
 wiz::profile_save() {
     local -r file="${PROFILE_FILE}"
     if ! mkdir -p "$(dirname "${file}")" 2>/dev/null; then
-        STATUS_MSG="Cannot create directory for ${file}"
+        STATUS_MSG="$(wiz::tr st_nomkdir) ${file}"
         return 1
     fi
     if {
@@ -303,17 +453,17 @@ wiz::profile_save() {
         printf 'variant=%s\n' "${VARIANT}"
         printf 'options=%s\n' "${OPTIONS}"
     } > "${file}" 2>/dev/null; then
-        STATUS_MSG="Saved profile: ${file}"
+        STATUS_MSG="$(wiz::tr st_saved) ${file}"
         return 0
     fi
-    STATUS_MSG="Cannot write ${file}"
+    STATUS_MSG="$(wiz::tr st_nowrite) ${file}"
     return 1
 }
 
 wiz::profile_load() {
     local -r file="$1"
     if [[ ! -f "${file}" ]]; then
-        STATUS_MSG="No profile: ${file}"
+        STATUS_MSG="$(wiz::tr st_noprofile) ${file}"
         return 1
     fi
     local k v have_layout=0
@@ -324,7 +474,7 @@ wiz::profile_load() {
             layout)
                 v="$(wiz::normalize_layouts "${v}")"
                 if [[ -z "${v}" ]]; then
-                    STATUS_MSG="Profile has no layouts: ${file}"
+                    STATUS_MSG="$(wiz::tr st_badprofile) ${file}"
                     return 1
                 fi
                 LAYOUT="${v}"; have_layout=1 ;;
@@ -334,10 +484,10 @@ wiz::profile_load() {
         esac
     done < "${file}"
     if (( have_layout == 0 )); then
-        STATUS_MSG="Profile has no layouts: ${file}"
+        STATUS_MSG="$(wiz::tr st_badprofile) ${file}"
         return 1
     fi
-    STATUS_MSG="Loaded profile: ${file}"
+    STATUS_MSG="$(wiz::tr st_loaded) ${file}"
     return 0
 }
 
@@ -345,12 +495,12 @@ wiz::profile_load() {
 
 wiz::draw_sidebar() {
     local -i i
-    tui::box 2 1 20 7 "Steps" "$(tui::style bold magenta)"
+    tui::box 2 1 20 7 "$(wiz::tr steps)" "$(tui::style bold magenta)"
     for (( i = 0; i < ${#SECTIONS[@]}; i++ )); do
         if (( i == SECTION )); then
-            tui::put $(( 3 + i )) 3 "▸ ${SECTIONS[${i}]}" "$(tui::style bold reverse white)"
+            tui::put $(( 3 + i )) 3 "▸ $(wiz::tr "sec_${SECTIONS[${i}],,}")" "$(tui::style bold reverse white)"
         else
-            tui::put $(( 3 + i )) 3 "  ${SECTIONS[${i}]}" ""
+            tui::put $(( 3 + i )) 3 "  $(wiz::tr "sec_${SECTIONS[${i}],,}")" ""
         fi
     done
 }
@@ -362,7 +512,7 @@ wiz::draw_list_box() {
     local -i i total=${#vals[@]} h=${WIZ_BOX_H}
     tui::box 2 23 "${WIZ_RIGHT}" "${h}" "${title}" "$(tui::style bold cyan)"
     if (( total == 0 )); then
-        tui::put 4 25 "empty" "$(tui::style dim)"
+        tui::put 4 25 "$(wiz::tr empty)" "$(tui::style dim)"
         return 0
     fi
     local -i vis=$(( h - 2 )) offset=0 idx tw=${WIZ_TEXT}
@@ -372,6 +522,7 @@ wiz::draw_list_box() {
         idx=$(( offset + i ))
         (( idx >= total )) && break
         local line="${vals[${idx}]}"
+        if [[ "${line}" == "Other…" ]]; then line="$(wiz::tr other)"; fi
         if (( idx == sel )); then
             tui::put $(( 3 + i )) 25 "▸ ${line:0:tw}" "$(tui::style bold reverse cyan)"
         else
@@ -382,20 +533,20 @@ wiz::draw_list_box() {
 }
 
 wiz::draw_locale() {
-    wiz::draw_list_box "Locale (${BASE}.${ENCODING})" "BASE_LOCALES" "SEL"
+    wiz::draw_list_box "$(wiz::tr sec_locale) (${BASE}.${ENCODING})" "BASE_LOCALES" "SEL"
 }
 
 wiz::draw_encoding() {
-    wiz::draw_list_box "Encoding" "ENCODINGS" "SEL"
+    wiz::draw_list_box "$(wiz::tr sec_encoding)" "ENCODINGS" "SEL"
 }
 
 wiz::kb_display() {
     case "${1}" in
         layouts) printf '%s' "${LAYOUT}" ;;
         model)   printf '%s' "${MODEL:-default}" ;;
-        variant) [[ -n "${VARIANT}" ]] && printf '%s' "${VARIANT}" || printf '(none)' ;;
+        variant) [[ -n "${VARIANT}" ]] && printf '%s' "${VARIANT}" || printf '%s' "$(wiz::tr none)" ;;
         switch\ key|toggle) wiz::toggle_label "$(wiz::toggle_id)" ;;
-        options) [[ -n "${OPTIONS}" ]] && printf '%s' "${OPTIONS}" || printf '(none)' ;;
+        options) [[ -n "${OPTIONS}" ]] && printf '%s' "${OPTIONS}" || printf '%s' "$(wiz::tr none)" ;;
         preset)  printf 'press Enter' ;;
     esac
 }
@@ -403,32 +554,32 @@ wiz::kb_display() {
 wiz::draw_keyboard() {
     local -i i
     local -i h=${WIZ_BOX_H}
-    tui::box 2 23 "${WIZ_RIGHT}" "${h}" "Keyboard" "$(tui::style bold cyan)"
+    tui::box 2 23 "${WIZ_RIGHT}" "${h}" "$(wiz::tr sec_keyboard)" "$(tui::style bold cyan)"
     local -i total=${#KBFIELDS[@]} tw=${WIZ_TEXT}
     for (( i = 0; i < total; i++ )); do
         local key label
         key="${KBFIELDS[${i}]}"
         key="${key,,}"
-        label="${KBFIELDS[${i}]}: $(wiz::kb_display "${key}")"
+        label="$(wiz::field_label "${KBFIELDS[${i}]}"): $(wiz::kb_display "${key}")"
         if (( i == SEL )); then
             tui::put $(( 3 + i )) 25 "▸ ${label:0:tw}" "$(tui::style bold reverse cyan)"
         else
             tui::put $(( 3 + i )) 25 "  ${label:0:tw}" ""
         fi
     done
-    tui::put $(( 3 + total + 1 )) 25 "Enter — edit · o — custom · s — save profile · r — reload" "$(tui::style dim)"
+    tui::put $(( 3 + total + 1 )) 25 "$(wiz::tr kb_hints)" "$(tui::style dim)"
 }
 
 wiz::draw_review() {
     local -i i row=3 h=${WIZ_BOX_H} tw=${WIZ_TEXT}
     local s
-    tui::box 2 23 "${WIZ_RIGHT}" "${h}" "Review & apply" "$(tui::style bold green)"
-    s="Locale:   ${BASE}.${ENCODING}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
-    s="Layouts:  ${LAYOUT}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
-    s="Model:    ${MODEL}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
-    s="Variant:  ${VARIANT:-none}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
-    s="Switch:   $(wiz::toggle_label "$(wiz::toggle_id)")"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
-    s="Options:  ${OPTIONS:-none}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
+    tui::box 2 23 "${WIZ_RIGHT}" "${h}" "$(wiz::tr title_review)" "$(tui::style bold green)"
+    s="$(wiz::tr rv_locale) ${BASE}.${ENCODING}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
+    s="$(wiz::tr rv_layouts) ${LAYOUT}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
+    s="$(wiz::tr rv_model) ${MODEL}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
+    s="$(wiz::tr rv_variant) ${VARIANT:-$(wiz::tr none)}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
+    s="$(wiz::tr rv_switch) $(wiz::toggle_label "$(wiz::toggle_id)")"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
+    s="$(wiz::tr rv_options) ${OPTIONS:-$(wiz::tr none)}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
     row=$(( row + 1 ))
 
     local -i vis=$(( h - row + 1 ))
@@ -438,10 +589,12 @@ wiz::draw_review() {
     for (( i = 0; i < vis; i++ )); do
         idx=$(( offset + i ))
         (( idx >= ${#REVIEW_ACTIONS[@]} )) && break
+        local al
+        al="$(wiz::review_label "${idx}")"
         if (( idx == SEL )); then
-            tui::put $(( row + i )) 25 "▸ ${REVIEW_ACTIONS[${idx}]:0:tw}" "$(tui::style bold reverse green)"
+            tui::put $(( row + i )) 25 "▸ ${al:0:tw}" "$(tui::style bold reverse green)"
         else
-            tui::put $(( row + i )) 25 "  ${REVIEW_ACTIONS[${idx}]:0:tw}" ""
+            tui::put $(( row + i )) 25 "  ${al:0:tw}" ""
         fi
     done
     return 0
@@ -450,10 +603,10 @@ wiz::draw_review() {
 wiz::draw_frame() {
     if (( TUI_COLS < 64 || TUI_LINES < 16 )); then
         tui::titlebar "  BS Locale Wizard" "$(tui::style bold bg_blue white)"
-        tui::put 3 2 "Terminal too small — нужен терминал побольше" "$(tui::style bold red)"
-        tui::put 4 2 "Minimum 64x16, now ${TUI_COLS}x${TUI_LINES}" "$(tui::style dim)"
-        tui::put 5 2 "Resize the window or press q / измените размер или нажмите q" "$(tui::style dim)"
-        tui::statusbar "  q quit" "$(tui::style bg_black white)"
+        tui::put 3 2 "$(wiz::tr small1)" "$(tui::style bold red)"
+        tui::put 4 2 "$(wiz::tr small2) ${TUI_COLS}x${TUI_LINES}" "$(tui::style dim)"
+        tui::put 5 2 "$(wiz::tr small3)" "$(tui::style dim)"
+        tui::statusbar "  $(wiz::tr quit)" "$(tui::style bg_black white)"
         return 0
     fi
     tui::titlebar "  BS Locale Wizard • ${TUI_COLS}x${TUI_LINES}" "$(tui::style bold bg_blue white)"
@@ -468,10 +621,11 @@ wiz::draw_frame() {
     if [[ -n "${STATUS_MSG}" ]]; then
         tui::statusbar "  ${STATUS_MSG}" "$(tui::style bg_black white)"
     else
-        local hints="←→ steps  ↑↓ select  Enter choose  q quit"
+        local hints
+        hints="$(wiz::tr hint_main)"
         case "$(wiz::section_name)" in
-            Keyboard) hints="←→ steps  ↑↓ row  Enter edit  o custom  s save  r reload  q quit" ;;
-            Review)   hints="←→ steps  ↑↓ action  Enter run  q quit" ;;
+            Keyboard) hints="$(wiz::tr hint_kb)" ;;
+            Review)   hints="$(wiz::tr hint_review)" ;;
         esac
         tui::statusbar "  ${hints}" "$(tui::style bg_black white)"
     fi
@@ -516,18 +670,22 @@ wiz::draw_picker() {
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}" i
     tui::box "${by}" "${bx}" "${w}" "${h}" "${PICKER_TITLE}" "$(tui::style bold cyan)"
-    tui::put $(( by + 1 )) $(( bx + 2 )) "filter: ${PICKER_FILTER}▏" "$(tui::style dim)"
+    tui::put $(( by + 1 )) $(( bx + 2 )) "$(wiz::tr filter) ${PICKER_FILTER}▏" "$(tui::style dim)"
     local -i vis=$(( h - 3 )) offset=0 idx
     (( vis < 1 )) && vis=1
     (( PICKER_SEL >= offset + vis )) && offset=$(( PICKER_SEL - vis + 1 ))
     if (( ${#PICKER_VALS[@]} == 0 )); then
-        tui::put $(( by + 2 )) $(( bx + 2 )) "  nothing found" "$(tui::style dim)"
+        tui::put $(( by + 2 )) $(( bx + 2 )) "  $(wiz::tr nothing)" "$(tui::style dim)"
         return 0
     fi
     for (( i = 0; i < vis; i++ )); do
         idx=$(( offset + i ))
         (( idx >= ${#PICKER_VALS[@]} )) && break
         local mark="  " line="${PICKER_VALS[${idx}]}"
+        case "${line}" in
+            "Other…") line="$(wiz::tr other)" ;;
+            "(none)") line="$(wiz::tr none)" ;;
+        esac
         if (( PICKER_MULTI )); then
             if wiz::layout_has "${PICKER_IDS[${idx}]}"; then
                 mark="[x]"
@@ -565,7 +723,7 @@ wiz::picker_open() {
     local v
     case "${PICKER_KIND}" in
         layout)
-            PICKER_TITLE="Layouts — Enter add/remove"
+            PICKER_TITLE="$(wiz::tr pk_layouts)"
             PICKER_MULTI=1
             for v in "${KB_LAYOUTS[@]}"; do
                 PICKER_ALL+=("${v}")
@@ -573,33 +731,33 @@ wiz::picker_open() {
             done
             ;;
         model)
-            PICKER_TITLE="Model"
+            PICKER_TITLE="$(wiz::tr pk_model)"
             for v in "${KB_MODELS[@]}"; do
                 PICKER_ALL+=("${v}")
                 PICKER_ALL_IDS+=("${v}")
             done
             ;;
         variant)
-            PICKER_TITLE="Variant"
+            PICKER_TITLE="$(wiz::tr pk_variant)"
             for v in "${KB_VARIANTS[@]}"; do
                 PICKER_ALL+=("${v}")
                 PICKER_ALL_IDS+=("${v}")
             done
             ;;
         toggle)
-            PICKER_TITLE="Switch key"
+            PICKER_TITLE="$(wiz::tr pk_toggle)"
             PICKER_ALL=("Alt+Shift" "Ctrl+Shift" "Win+Space" "Caps Lock" "(none)")
             PICKER_ALL_IDS=(alt_shift ctrl_shift win_space caps none)
             ;;
         options)
-            PICKER_TITLE="Options"
+            PICKER_TITLE="$(wiz::tr pk_options)"
             for v in "${KB_OPTIONS[@]}"; do
                 PICKER_ALL+=("${v}")
                 PICKER_ALL_IDS+=("${v}")
             done
             ;;
         preset)
-            PICKER_TITLE="Preset"
+            PICKER_TITLE="$(wiz::tr pk_preset)"
             local id label pl pv po
             while IFS=$'\037' read -r id label pl pv po; do
                 [[ -z "${id}" ]] && continue
@@ -625,11 +783,11 @@ wiz::kb_open_row() {
 
 wiz::kb_custom_row() {
     case "$1" in
-        0) wiz::open_input "Layouts (comma-separated, e.g. us,ru)" layout ;;
-        1) wiz::open_input "Model" model ;;
-        2) wiz::open_input "Variant" variant ;;
+        0) wiz::open_input "$(wiz::tr in_layouts)" layout ;;
+        1) wiz::open_input "$(wiz::tr in_model)" model ;;
+        2) wiz::open_input "$(wiz::tr in_variant)" variant ;;
         3) wiz::picker_open toggle ;;
-        4) wiz::open_input "Options (comma-separated)" options ;;
+        4) wiz::open_input "$(wiz::tr in_options)" options ;;
         5) wiz::picker_open preset ;;
     esac
 }
@@ -641,16 +799,16 @@ wiz::picker_accept() {
         layout)
             if [[ "${disp}" == "Other…" ]]; then
                 tui::modal::close picker
-                wiz::open_input "Add layout (e.g. ru)" layout
+                wiz::open_input "$(wiz::tr in_layout)" layout
                 return 0
             fi
-            wiz::layout_toggle "${id}" || STATUS_MSG="Keep at least one layout"
+            wiz::layout_toggle "${id}" || STATUS_MSG="$(wiz::tr st_keep_one)"
             wiz::picker_refilter
             ;;
         model)
             tui::modal::close picker
             if [[ "${disp}" == "Other…" ]]; then
-                wiz::open_input "Model" model
+                wiz::open_input "$(wiz::tr in_model)" model
             else
                 MODEL="${id}"
             fi
@@ -658,7 +816,7 @@ wiz::picker_accept() {
         variant)
             tui::modal::close picker
             if [[ "${disp}" == "Other…" ]]; then
-                wiz::open_input "Variant" variant
+                wiz::open_input "$(wiz::tr in_variant)" variant
             elif [[ "${id}" == "(none)" ]]; then
                 VARIANT=""
             else
@@ -668,7 +826,7 @@ wiz::picker_accept() {
         options)
             tui::modal::close picker
             if [[ "${disp}" == "Other…" ]]; then
-                wiz::open_input "Options (comma-separated)" options
+                wiz::open_input "$(wiz::tr in_options)" options
             elif [[ "${id}" == "(none)" ]]; then
                 OPTIONS=""
             else
@@ -686,7 +844,7 @@ wiz::picker_accept() {
             LAYOUT="${pl}"
             VARIANT="${pv}"
             OPTIONS="${po}"
-            STATUS_MSG="Preset applied: ${disp}"
+            STATUS_MSG="$(wiz::tr st_preset) ${disp}"
             ;;
     esac
     return 0
@@ -697,8 +855,10 @@ wiz::apply_input() {
     local -a parts=()
     local p
     case "${INPUT_TARGET}" in
-        base)     BASE="${v}" ;;
-        encoding) ENCODING="${v}" ;;
+        base)     BASE="${v}"; wiz::lang_detect ;;
+        encoding)
+            ENCODING="${v}"
+            wiz::encoding_ok || STATUS_MSG="$(wiz::tr st_enc_bad)" ;;
         layout)
             # Accept "us ru" as well as "us,ru" / принимаем и "us ru", и "us,ru"
             v="$(wiz::normalize_layouts "${v}")"
@@ -716,45 +876,51 @@ wiz::apply_input() {
 
 wiz::do_locale() {
     if (( EUID != 0 )); then
-        STATUS_MSG="Locale needs root — run with sudo"
+        STATUS_MSG="$(wiz::tr st_locale_root)"
+        return 1
+    fi
+    if ! wiz::encoding_ok; then
+        STATUS_MSG="$(wiz::tr st_enc_bad)"
         return 1
     fi
     local out
     if out="$(system::locale::set "${BASE}.${ENCODING}" 2>&1)"; then
-        STATUS_MSG="Locale saved: ${BASE}.${ENCODING}"
+        STATUS_MSG="$(wiz::tr st_locale_saved) ${BASE}.${ENCODING} $(wiz::tr st_relogin)"
         return 0
     fi
-    STATUS_MSG="${out:-locale failed}"
+    STATUS_MSG="${out:-$(wiz::tr st_locale_fail)}"
     return 1
 }
 
 wiz::do_apply() {
     local -r mode="$1"
     if [[ "${mode}" != "now" ]] && (( EUID != 0 )); then
-        STATUS_MSG="Saving needs root — run with sudo"
+        STATUS_MSG="$(wiz::tr st_saving_root)"
         return 1
     fi
     local out
     if out="$(system::keyboard::apply "${LAYOUT}" "${MODEL}" "${VARIANT}" "${OPTIONS}" "${mode}" 2>&1)"; then
-        STATUS_MSG="Keyboard applied (${mode}): ${LAYOUT} · ${MODEL}"
+        STATUS_MSG="$(wiz::tr st_kb_applied) (${mode}): ${LAYOUT} · ${MODEL}"
         return 0
     fi
-    STATUS_MSG="${out:-keyboard apply failed}"
+    STATUS_MSG="${out:-$(wiz::tr st_kb_fail)}"
     return 1
 }
 
 wiz::verify() {
     local cur
     cur="$(system::keyboard::current)"
-    STATUS_MSG="Live: ${cur//|/ · }"
+    STATUS_MSG="$(wiz::tr st_live) ${cur//|/ · }"
     return 0
 }
 
 wiz::run_review_action() {
     case "$1" in
         0)
-            if (( KEYBOARD_ONLY == 0 )); then wiz::do_locale || true; fi
-            wiz::do_apply both || true ;;
+            local -i loc_ok=0
+            if (( KEYBOARD_ONLY == 0 )); then wiz::do_locale && loc_ok=1; fi
+            wiz::do_apply both || true
+            if (( loc_ok == 1 )); then STATUS_MSG="${STATUS_MSG} $(wiz::tr st_relogin)"; fi ;;
         1) wiz::do_apply now || true ;;
         2) wiz::do_apply persist || true ;;
         3) wiz::profile_save || true ;;
@@ -928,12 +1094,14 @@ wiz::handle_main_key() {
                     local v
                     v="${BASE_LOCALES[${SEL}]:-}"
                     if [[ "${v}" == "Other…" ]]; then
-                        wiz::open_input "Locale base (e.g. en_US)" base
+                        wiz::open_input "$(wiz::tr in_base)" base
                     else
                         BASE="${v}"
+                        wiz::lang_detect
                     fi ;;
                 Encoding)
-                    ENCODING="${ENCODINGS[${SEL}]:-UTF-8}" ;;
+                    ENCODING="${ENCODINGS[${SEL}]:-UTF-8}"
+                    wiz::encoding_ok || STATUS_MSG="$(wiz::tr st_enc_bad)" ;;
                 Keyboard)
                     wiz::kb_open_row "${SEL}" ;;
                 Review)
@@ -941,8 +1109,8 @@ wiz::handle_main_key() {
             esac ;;
         o|O|щ|Щ)
             case "$(wiz::section_name)" in
-                Locale)   wiz::open_input "Locale base (e.g. en_US)" base ;;
-                Encoding) wiz::open_input "Encoding (e.g. UTF-8)" encoding ;;
+                Locale)   wiz::open_input "$(wiz::tr in_base)" base ;;
+                Encoding) wiz::open_input "$(wiz::tr in_encoding)" encoding ;;
                 Keyboard) wiz::kb_custom_row "${SEL}" ;;
             esac ;;
         s|S|ы|Ы)
@@ -952,7 +1120,8 @@ wiz::handle_main_key() {
         r|R|к|К)
             if [[ "$(wiz::section_name)" == "Keyboard" ]]; then
                 wiz::detect_current
-                STATUS_MSG="Reloaded current settings"
+                wiz::lang_detect
+                STATUS_MSG="$(wiz::tr st_reloaded)"
             fi ;;
     esac
     return 0
@@ -1016,14 +1185,20 @@ wiz::handle_input_key() {
 wiz::run_tui() {
     if (( KEYBOARD_ONLY )); then
         SECTIONS=("Keyboard" "Review")
-        REVIEW_ACTIONS[0]="Apply keyboard now + save"
         SECTION=0
     fi
     SEL=0
 
     tui::init
-    if (( EUID != 0 )); then
-        STATUS_MSG="Not root — browse/edit/save profile only; apply needs sudo"
+    wiz::lang_detect
+    # Warn when the terminal itself cannot show UTF-8 Cyrillic
+    # Предупреждаем, если сам терминал не умеет UTF-8 кириллицу
+    local cm=""
+    cm="$(utils::attempt locale charmap)"
+    if [[ -n "${cm}" && "${cm}" != "UTF-8" ]]; then
+        STATUS_MSG="$(wiz::tr st_not_utf8)"
+    elif (( EUID != 0 )); then
+        STATUS_MSG="$(wiz::tr st_notroot)"
     fi
 
     local running=1
