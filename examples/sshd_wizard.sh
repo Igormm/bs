@@ -466,15 +466,14 @@ sshd_wz::do_save() {
 sshd_wz::modal_edit_draw() {
     local -i w=64
     # Высота модалки: для choice подгоняемся под количество вариантов,
-    # для input — фиксированная 8. Раньше было 8 всегда: для LogLevel/
-    # SyslogFacility (по 8 enum-вариантов) варианты вылезали за рамку.
+    # для input — минимум 10 (Value-label / input / presets / error / hint /
+    # 2 borders). Раньше input был 8 — после добавления строки presets row
+    # требуется больше места.
     # The modal height follows the choice count; for input mode it stays
-    # at 8. Without this, enum-mode modals with 8+ options overflow the box.
-    local -i h=8
+    # at >=10 (Value-label / input / presets / error / hint / 2 borders).
+    local -i h=10
     if [[ "${SSHD_WZ_EDIT_MODE}" == "choice" ]]; then
         h=$(( ${#SSHD_WZ_EDIT_OPTIONS[@]} + 4 ))
-        # 4 = top border, choices, error row, hint row (bottom border makes 5
-        # already but we need a buffer one above).
         (( h < 5 )) && h=5
     fi
     (( h > TUI_LINES - 4 )) && h=$(( TUI_LINES - 4 ))
@@ -494,6 +493,12 @@ sshd_wz::modal_edit_draw() {
     else
         tui::put $(( by + 2 )) $(( bx + 2 )) "Значение / Value:" ""
         tui::input $(( by + 3 )) $(( bx + 2 )) $(( w - 4 )) "${SSHD_WZ_EDIT_VALUE}" "${SSHD_WZ_EDIT_CURSOR}"
+        # Presets (common values) row — visible hint below the input field so
+        # the operator sees typical choices without typing from memory.
+        local presets; presets="$(sshd::param_presets "${name}")"
+        if is::not_empty "${presets}"; then
+            tui::put $(( by + 5 )) $(( bx + 2 )) "common: ${presets:0:$(( w - 12 ))}" "${SSHD_WZ_ST_DIM}"
+        fi
     fi
     is::not_empty "${SSHD_WZ_EDIT_ERR}" && tui::put $(( by + h - 2 )) $(( bx + 2 )) "${SSHD_WZ_EDIT_ERR}" "${SSHD_WZ_ST_RED}"
     tui::put $(( by + h - 1 )) $(( bx + 2 )) "Enter — OK · Esc — отмена" "${SSHD_WZ_ST_DIM}"

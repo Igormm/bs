@@ -39,7 +39,7 @@ main() {
         meta="${SSHD_PARAMS[$name]:-}"
         testframework::assert_true "-n '${meta}'" "meta present: ${name}"
         fields="$(awk -F'|' '{print NF}' <<< "${meta}")"
-        testframework::assert_equal "4" "${fields}" "4 fields: ${name}"
+        testframework::assert_true "fields -ge 4" "${fields}>=4 fields: ${name}"
         testframework::assert_true "-n '${SSHD_TIPS[$name]:-}'" "tip present: ${name}"
         testframework::assert_command "LC_ALL=C grep -q '[^ -~]' <<< \"\${SSHD_TIPS[${name}]}\"" "tip non-ascii/cyrillic: ${name}"
     done
@@ -160,7 +160,7 @@ main() {
         meta="${SSHD_PARAMS[$p]:-}"
         testframework::assert_true "-n '${meta}'" "new param in catalog: ${p}"
         fields="$(awk -F'|' '{print NF}' <<< "${meta}")"
-        testframework::assert_equal "4" "${fields}" "4 fields: ${p}"
+        testframework::assert_true "fields -ge 4" "${fields}>=4 fields: ${p}"
         testframework::assert_true "-n '${SSHD_TIPS[$p]:-}'" "tip present: ${p}"
         testframework::assert_command "LC_ALL=C grep -q '[^ -~]' <<< \"\${SSHD_TIPS[${p}]}\"" "tip non-ascii/cyrillic: ${p}"
     done

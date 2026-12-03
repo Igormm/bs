@@ -377,6 +377,29 @@ main() {
     tui::modal::close
     rm -rf "${bm}"
 
+    testframework::section "presets row / common values inline"
+    # Input mode shows a "common: ..." row with sshd::param_presets hints so
+    # the operator can see typical values without retyping from memory.
+    SSHD_WZ_SECTION=0; sshd_wz::load_names
+    local port_idx=0 idx
+    for (( idx = 0; idx < ${#SSHD_WZ_NAMES[@]}; idx++ )); do
+        [[ "${SSHD_WZ_NAMES[$idx]}" == "Port" ]] && port_idx=$idx
+    done
+    SSHD_WZ_SELECT="${port_idx}"
+    sshd_wz::begin_edit
+    # Port is port-typed (no presets in modal — only preset VIEW line).
+    testframework::assert_command "printf '%s' \"\$(sshd::param_presets Port)\" | grep -q '2222'" "Port presets list contains 2222"
+    testframework::assert_command "printf '%s' \"\$(sshd::param_presets Port)\" | grep -q '8022'" "Port presets list contains 8022"
+    tui::modal::draw > /dev/null 2>&1 || true
+    tui::modal::close
+
+    # Verify render_config still produces correct output after catalog
+    # upgrade (5 fields, extra presets).
+    SSHD_WZ_VALUES[Port]="2222"
+    cfg="$(sshd_wz::render_config 2>/dev/null)"
+    testframework::assert_command "printf '%s' '${cfg}' | grep -q '^Port 2222$'" "render_config still emits Port"
+    tui::modal::close
+
     testframework::section "rounded border / скруглённая рамка"
     sshd_wz::draw
     testframework::assert_equal "╭" "${TUI_BORDER_TL}" "rounded border set"

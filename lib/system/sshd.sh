@@ -41,55 +41,57 @@ declare -ga SSHD_PARAM_ORDER=(Port ListenAddress AddressFamily LoginGraceTime \
     Ciphers MACs KexAlgorithms HostKeyAlgorithms UsePAM \
     Subsystem ChrootDirectory ForceCommand PermitTTY)
 
-# @global SSHD_PARAMS — Sshd: section|type|default|recommended per param (category: constant)
-# @global SSHD_PARAMS — Sshd: section|type|default|recommended на параметр (категория: constant)
+# @global SSHD_PARAMS — Sshd: section|type|default|recommended|presets per param (category: constant)
+# @global SSHD_PARAMS — Sshd: section|type|default|recommended|presets на параметр (категория: constant)
+#   The 5th pipe-separated field is "name1:hint1|name2:hint2|..." and is used
+#   by the wizard to show common values inline in input modals (presets row).
 declare -gA SSHD_PARAMS=(
-    [Port]='Network|port|22|22'
-    [ListenAddress]='Network|addr|0.0.0.0|0.0.0.0'
+    [Port]='Network|port|22|22|2222:custom / 8022:web / 443:tls'
+    [ListenAddress]='Network|addr|0.0.0.0|0.0.0.0|*:all / 127.0.0.1:loopback / 0.0.0.0:any'
     [AddressFamily]='Network|enum:any,inet,inet6|any|inet'
-    [LoginGraceTime]='Network|time|120|30'
-    [PermitRootLogin]='Authentication|enum:yes,no,prohibit-password,forced-commands-only|prohibit-password|no'
-    [PasswordAuthentication]='Authentication|bool|yes|no'
+    [LoginGraceTime]='Network|time|120|30|60:medium / 15:strict'
+    [MaxStartups]='Network|colon-ints|10:30:100|10:30:60|10:30:60:moderate / 5:10:30:strict'
+    [PermitRootLogin]='Authentication|enum:yes,no,prohibit-password,forced-commands-only|prohibit-password|no|prohibit-password:recommended / no:strictest / forced-commands-only:scripts only'
+    [PasswordAuthentication]='Authentication|bool|yes|no|no:keys only / yes:legacy OK'
     [PubkeyAuthentication]='Authentication|bool|yes|yes'
-    [PermitEmptyPasswords]='Authentication|bool|no|no'
-    [KbdInteractiveAuthentication]='Authentication|bool|yes|no'
-    [AuthenticationMethods]='Authentication|csv||publickey'
+    [PermitEmptyPasswords]='Authentication|bool|no|no|no:never'
+    [KbdInteractiveAuthentication]='Authentication|bool|yes|no|no:PAM off'
+    [AuthenticationMethods]='Authentication|csv||publickey|publickey:keys only / publickey,password:keys + fallback / password:legacy only'
     [MaxAuthTries]='Authentication|int|6|3'
     [MaxSessions]='Authentication|int|10|5'
-    [AllowUsers]='Access Control|userlist||'
-    [AllowGroups]='Access Control|grouplist||sshusers'
-    [DenyUsers]='Access Control|userlist||'
-    [DenyGroups]='Access Control|grouplist||'
+    [AllowUsers]='Access Control|userlist|||alice:example / @admins:NIS group'
+    [AllowGroups]='Access Control|grouplist|||sshusers:NIS / wheel:admin'
     [X11Forwarding]='Forwarding|bool|no|no'
     [AllowTcpForwarding]='Forwarding|enum:yes,no,all,local,remote|yes|no'
+    [Compression]='Network|enum:no,yes,delayed|delayed|no|delayed:on-demand / no:less CPU'
+    [Banner]='Display|path|/etc/issue.net|/etc/issue.net|/etc/issue.net:default / /etc/banner:traditional / none:disabled'
+    [LogLevel]='Logging|enum:QUIET,FATAL,ERROR,INFO,VERBOSE,DEBUG1,DEBUG2,DEBUG3|INFO|VERBOSE'
+    [SyslogFacility]='Logging|enum:AUTH,DAEMON,USER,AUTHPRIV,LOCAL0,LOCAL1,LOCAL2,LOCAL3,LOCAL4,LOCAL5,LOCAL6,LOCAL7|AUTH|AUTH'
+    [Ciphers]='Cryptography|csv||chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr'
+    [MACs]='Cryptography|csv||hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-64-etm@openssh.com'
+    [ChrootDirectory]='Match|string||%h|%h:user home / /home/%u:per user / /var/sftp:jailed chroot'
+    [ForceCommand]='Match|string||internal-sftp|internal-sftp:SFTP-only / /bin/false:no shell / accept-and-lock:debug'
+
+    [DenyUsers]='Access Control|userlist||'
+    [DenyGroups]='Access Control|grouplist||'
     [AllowAgentForwarding]='Forwarding|bool|yes|no'
     [GatewayPorts]='Forwarding|bool|no|no'
     [PermitTunnel]='Forwarding|enum:yes,no,point-to-point,ethernet|no|no'
-    [SyslogFacility]='Logging|enum:AUTH,DAEMON,USER,AUTHPRIV,LOCAL0,LOCAL1,LOCAL2,LOCAL3,LOCAL4,LOCAL5,LOCAL6,LOCAL7|AUTH|AUTH'
-    [LogLevel]='Logging|enum:QUIET,FATAL,ERROR,INFO,VERBOSE,DEBUG1,DEBUG2,DEBUG3|INFO|VERBOSE'
-    [Ciphers]='Cryptography|csv||chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr'
-    [MACs]='Cryptography|csv||hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-64-etm@openssh.com'
     [KexAlgorithms]='Cryptography|csv||curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group-exchange-sha256'
     [HostKeyAlgorithms]='Cryptography|csv||'
     [UsePAM]='Cryptography|bool|yes|yes'
     [Subsystem]='SFTP|path|internal-sftp|internal-sftp'
-    [ChrootDirectory]='Match|string||%h'
-    [ForceCommand]='Match|string||internal-sftp'
     [PermitTTY]='Match|bool|yes|no'
-    [MaxStartups]='Network|colon-ints|10:30:100|10:30:60'
-    [TCPKeepAlive]='Network|bool|yes|no'
     [ClientAliveInterval]='Network|time|0|0'
     [ClientAliveCountMax]='Network|int|3|2'
-    [Compression]='Network|enum:no,yes,delayed|delayed|no'
+    [TCPKeepAlive]='Network|bool|yes|no|no:no probe / yes:probe by default'
     [ChallengeResponseAuthentication]='Authentication|bool|yes|no'
     [UseDNS]='Authentication|bool|yes|no'
     [PermitOpen]='Forwarding|enum:any,none|any|none'
     [PermitListen]='Forwarding|enum:any,none|any|none'
     [DisableForwarding]='Forwarding|bool|no|no'
-    [Banner]='Display|path|/etc/issue.net|/etc/issue.net'
     [PrintMotd]='Display|bool|yes|no'
 )
-
 # @global SSHD_TIPS — Sshd: two-line Russian tip per param (category: constant)
 # @global SSHD_TIPS — Sshd: двухстрочная русская подсказка на параметр (категория: constant)
 declare -gA SSHD_TIPS=(
@@ -194,7 +196,28 @@ sshd::param_recommended() {
     local -r name="${1:?param name required}"
     local -r meta="${SSHD_PARAMS[$name]:-}"
     is::empty "${meta}" && return "${LIB_ERROR_INVALID_ARGS}"
-    printf '%s\n' "${meta##*|}"
+    # Strip section|type| then strip default| to leave recommended (4th field).
+    local rest="${meta#*|*|}"
+    rest="${rest#*|}"
+    printf '%s\n' "${rest%%|*}"
+}
+
+# @description Preset hints for input modals ("name:hint|name:hint|...").
+#   5th pipe-separated field in SSHD_PARAMS. May be empty if no presets
+#   were registered for this key. Returned verbatim, no parsing.
+# @description Подсказки пресетов для модалки ввода ("name:hint|...").
+#   5-е pipe-разделённое поле в SSHD_PARAMS. Пустая строка, если пресетов
+#   нет. Отдаётся как есть, без разбора.
+# @param $1 Param name / Имя параметра
+# @stdout presets / пресеты
+sshd::param_presets() {
+    local -r name="${1:?param name required}"
+    local -r meta="${SSHD_PARAMS[$name]:-}"
+    is::empty "${meta}" && return 0
+    local rest="${meta#*|*|}"
+    rest="${rest#*|}"
+    rest="${rest#*|}"
+    printf '%s\n' "${rest}"
 }
 
 # @description Validate a value for a catalog parameter by its type.
