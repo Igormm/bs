@@ -1,0 +1,361 @@
+#!/usr/bin/env bs
+# shellcheck shell=bash
+# tests/unit/testsshdunit.sh — Unit tests for lib/system/sshd
+# tests/unit/testsshdunit.sh — Модульные тесты для lib/system/sshd
+
+set -euo pipefail
+
+readonly TEST_SCRIPT_DIR="$(bs::script_dir)"
+readonly BS_PROJECT_ROOT="$(cd "${TEST_SCRIPT_DIR}/../.." && pwd)"
+
+source "${TEST_SCRIPT_DIR}/../testframework.sh"
+export BS_SILENT=1
+source "${BS_PROJECT_ROOT}/bootstrap/init.sh"
+export BS_HOME="${BS_PROJECT_ROOT}"
+
+load "lib/system/sshd"
+
+main() {
+    print_header "SSHd Unit Tests / Модульные тесты sshd"
+    testframework::init
+
+    # Подставной systemctl: тесты не должны перезагружать настоящий sshd
+    # (у root это реальный reload, у обычного пользователя — запрос polkit)
+    # Fake systemctl: tests must not reload the real sshd (a real reload for
+    # root, a polkit prompt for a regular user)
+    local fake_bin
+    fake_bin="$(mktemp -d)"
+    printf '#!/bin/sh\nexit 0\n' > "${fake_bin}/systemctl"
+    chmod +x "${fake_bin}/systemctl"
+    export PATH="${fake_bin}:${PATH}"
+
+    testframework::section "catalog shape / форма каталога"
+    local name meta fields
+    for name in "${SSHD_PARAM_ORDER[@]}"; do
+        meta="${SSHD_PARAMS[$name]:-}"
+        testframework::assert_true "-n '${meta}'" "meta present: ${name}"
+        fields="$(awk -F'|' '{print NF}' <<< "${meta}")"
+        testframework::assert_equal "4" "${fields}" "4 fields: ${name}"
+        testframework::assert_true "-n '${SSHD_TIPS[$name]:-}'" "tip present: ${name}"
+        testframework::assert_command "LC_ALL=C grep -q '[^ -~]' <<< \"\${SSHD_TIPS[${name}]}\"" "tip non-ascii/cyrillic: ${name}"
+    done
+
+    testframework::section "param_list / список параметров"
+    local count filtered
+    count="$(sshd::param_list | wc -l)"
+    testframework::assert_equal "${#SSHD_PARAM_ORDER[@]}" "${count}" "all params listed"
+    filtered="$(sshd::param_list Network)"
+    testframework::assert_true "-n '${filtered}'" "Network filter non-empty"
+    testframework::assert_command "! printf '%s' '${filtered}' | grep -q 'Authentication'" "Network filter excludes others"
+
+    testframework::section "param_type / param_desc"
+    testframework::assert_equal "bool" "$(sshd::param_type PasswordAuthentication)" "bool type"
+    testframework::assert_equal "port" "$(sshd::param_type Port)" "port type"
+    local desc
+    desc="$(sshd::param_desc PasswordAuthentication)"
+    testframework::assert_equal "2" "$(printf '%s\n' "${desc}" | wc -l)" "desc is two lines"
+    local rc=0; sshd::param_type no_such_param >/dev/null 2>&1 || rc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_ARGS}" "${rc}" "unknown param → invalid args"
+
+    testframework::section "param_default / param_recommended"
+    testframework::assert_equal "22" "$(sshd::param_default Port)" "Port default 22"
+    testframework::assert_equal "no" "$(sshd::param_recommended PasswordAuthentication)" "pw recommended no"
+
+    testframework::section "validate / валидация значений"
+    local vrc=0
+    sshd::validate PasswordAuthentication yes || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "bool yes ok"
+    vrc=0; sshd::validate PasswordAuthentication maybe || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "bool maybe rejected"
+
+    vrc=0; sshd::validate Port 65535 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "port 65535 ok"
+    vrc=0; sshd::validate Port 70000 || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "port 70000 rejected"
+    vrc=0; sshd::validate Port "22;rm -rf /" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "port injection rejected"
+
+    vrc=0; sshd::validate PermitRootLogin prohibit-password || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "enum ok"
+    vrc=0; sshd::validate PermitRootLogin root || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "enum bad rejected"
+    vrc=0; sshd::validate AddressFamily "any,inet" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "enum comma multi-value rejected"
+    vrc=0; sshd::validate Port 08 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "port 08 valid (no octal misparse)"
+
+    vrc=0; sshd::validate AllowUsers "alice,bob" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "userlist ok"
+    vrc=0; sshd::validate AllowUsers "alice root" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "userlist space rejected"
+
+    vrc=0; sshd::validate Ciphers "aes256-ctr,chacha20-poly1305@openssh.com" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "ciphers ok"
+    vrc=0; sshd::validate Ciphers "aes256-ctr,"$'\n'"PermitRootLogin yes" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "newline injection rejected"
+
+    vrc=0; sshd::validate Subsystem internal-sftp || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "path internal-sftp ok"
+    vrc=0; sshd::validate ChrootDirectory "%h" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "string %h ok"
+    vrc=0; sshd::validate LoginGraceTime 30 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "time 30 ok"
+    vrc=0; sshd::validate LoginGraceTime "1h30" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "time bad rejected"
+
+    testframework::section "profiles / профили"
+    local out
+    out="$(sshd::profile basic)"
+    testframework::assert_command "printf '%s' '${out}' | grep -q '^PubkeyAuthentication=yes$'" "basic pubkey"
+    testframework::assert_command "printf '%s' '${out}' | grep -q '^PasswordAuthentication=no$'" "basic no password"
+    out="$(sshd::profile strict)"
+    testframework::assert_command "printf '%s' '${out}' | grep -q '^PermitRootLogin=no$'" "strict root no"
+    testframework::assert_command "printf '%s' '${out}' | grep -q '^AllowTcpForwarding=no$'" "strict no tcp fwd"
+    out="$(sshd::profile paranoid)"
+    testframework::assert_command "printf '%s' '${out}' | grep -q '^AddressFamily=inet$'" "paranoid inet"
+    testframework::assert_command "printf '%s' '${out}' | grep -q '^Ciphers='" "paranoid ciphers"
+    local prc=0; sshd::profile no_such >/dev/null 2>&1 || prc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_ARGS}" "${prc}" "unknown profile rejected"
+
+    testframework::section "render / рендер конфига"
+    local rendered
+    rendered="$(printf 'PasswordAuthentication=no\nPort=2222\n' | sshd::render)"
+    testframework::assert_command "printf '%s' '${rendered}' | grep -qF '${SSHD_MARK_BEGIN}'" "begin marker"
+    testframework::assert_command "printf '%s' '${rendered}' | grep -qF '${SSHD_MARK_END}'" "end marker"
+    testframework::assert_command "printf '%s' '${rendered}' | grep -q '^Port 2222$'" "port rendered"
+    testframework::assert_command "printf '%s' '${rendered}' | grep -q '^PasswordAuthentication no$'" "pw rendered"
+    local port_line pw_line
+    port_line="$(printf '%s\n' "${rendered}" | grep -n '^Port ' | cut -d: -f1)"
+    pw_line="$(printf '%s\n' "${rendered}" | grep -n '^PasswordAuthentication ' | cut -d: -f1)"
+    testframework::assert_true "port_line -lt pw_line" "catalog order (Port before Password…)"
+
+    # без -q: grep -q закрывает pipe, sshd::render получает SIGPIPE, а pipefail делает FAIL
+    # no -q: grep -q closes the pipe, sshd::render gets SIGPIPE, and pipefail turns it into FAIL
+    testframework::assert_command "printf 'Subsystem=internal-sftp\n' | sshd::render | grep '^Subsystem sftp internal-sftp$' >/dev/null" "Subsystem rendered as 'Subsystem sftp …'"
+    vrc=0; sshd::validate AuthenticationMethods publickey,password || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "AuthenticationMethods accepts comma list"
+
+    rendered="$(printf 'AllowUsers=\nPort=22\n' | sshd::render)"
+    testframework::assert_command "! printf '%s' '${rendered}' | grep -q 'AllowUsers '" "empty value skipped"
+
+    rendered="$(printf '@match Group sftponly\nChrootDirectory=%%h\nForceCommand=internal-sftp\n\n' | sshd::render)"
+    testframework::assert_command "printf '%s' '${rendered}' | grep -q '^Match Group sftponly$'" "match header"
+    testframework::assert_command "printf '%s' '${rendered}' | grep -q '^    ChrootDirectory %h$'" "match indented directive"
+
+    testframework::section "test/backup/install/revert / установка"
+    local tmp; tmp="$(mktemp -d)"
+    export BS_SSHD_DIR="${tmp}" BS_SSHD_DROPIN="99-bs.conf"
+    export BS_SSHD_BIN="${tmp}/sshd-fake" BS_SSHD_SERVICE="sshd"
+
+    cat > "${BS_SSHD_BIN}" <<'EOF'
+#!/bin/bash
+file="${!#}"
+if grep -q BAD "${file}"; then echo "bad config" >&2; exit 1; fi
+exit 0
+EOF
+    chmod +x "${BS_SSHD_BIN}"
+
+    printf 'Port 2222\n' > "${tmp}/good.conf"
+    local trc=0; sshd::test "${tmp}/good.conf" || trc=$?
+    testframework::assert_equal "0" "${trc}" "fake sshd accepts good"
+
+    printf 'BAD directive\n' > "${tmp}/bad.conf"
+    trc=0; sshd::test "${tmp}/bad.conf" || trc=$?
+    testframework::assert_equal "1" "${trc}" "fake sshd rejects bad"
+
+    local old_bin="${BS_SSHD_BIN}"; BS_SSHD_BIN="no-such-sshd-xyz"
+    trc=0; sshd::test "${tmp}/good.conf" 2>/dev/null || trc=$?
+    testframework::assert_equal "${LIB_ERROR_DEPENDENCY_MISSING}" "${trc}" "missing sshd → dependency missing"
+
+    local irc=0
+    irc=0; sshd::install "${tmp}/good.conf" 2>/dev/null || irc=$?
+    testframework::assert_equal "${LIB_ERROR_DEPENDENCY_MISSING}" "${irc}" "install with missing sshd → dependency missing"
+    BS_SSHD_BIN="${old_bin}"
+
+    irc=0; sshd::install "${tmp}/good.conf" || irc=$?
+    testframework::assert_equal "0" "${irc}" "install good ok"
+    testframework::assert_file_exists "${tmp}/99-bs.conf" "target written"
+    testframework::assert_command "grep -q '^Port 2222$' '${tmp}/99-bs.conf'" "installed content"
+
+    printf 'Port 2200\n' > "${tmp}/good2.conf"
+    sshd::install "${tmp}/good2.conf" || irc=$?
+    testframework::assert_command "ls '${tmp}/99-bs.conf.bak.'* >/dev/null 2>&1" "backup created on overwrite"
+
+    irc=0; sshd::install "${tmp}/bad.conf" 2>/dev/null || irc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${irc}" "bad source rejected"
+    testframework::assert_command "grep -q '^Port 2200$' '${tmp}/99-bs.conf'" "target unchanged after bad source"
+
+    local rrc=0; sshd::revert "${tmp}/99-bs.conf" >/dev/null || rrc=$?
+    testframework::assert_equal "0" "${rrc}" "revert ok"
+
+    rrc=0; sshd::revert "${tmp}/never-existed.conf" 2>/dev/null || rrc=$?
+    testframework::assert_equal "${LIB_ERROR_FILE_NOT_FOUND}" "${rrc}" "revert without backup → file not found"
+
+    rm -f "${tmp}/99-bs.conf"
+    export BS_SSHD_DRY_RUN=1
+    sshd::install "${tmp}/good.conf" || irc=$?
+    testframework::assert_true "! -f '${tmp}/99-bs.conf'" "dry-run writes nothing"
+    export BS_SSHD_DRY_RUN=0
+
+    if (( EUID != 0 )); then
+        local ro="${tmp}/ro"; mkdir -p "${ro}"; chmod 500 "${ro}"
+        irc=0; sshd::install "${tmp}/good.conf" "${ro}/99-bs.conf" 2>/dev/null || irc=$?
+        testframework::assert_equal "${LIB_ERROR_PERMISSION_DENIED}" "${irc}" "non-writable dir → permission denied"
+        chmod 700 "${ro}"
+    fi
+
+    rm -rf "${tmp}"
+
+    testframework::section "install_main / managed block"
+    local mt; mt="$(mktemp -d)"
+    export BS_SSHD_MAIN="${mt}/sshd_config"
+    export BS_SSHD_BIN="${mt}/sshd-fake"
+    cat > "${BS_SSHD_BIN}" <<'EOF'
+#!/bin/bash
+file="${!#}"
+grep -q BAD "${file}" && exit 1
+exit 0
+EOF
+    chmod +x "${BS_SSHD_BIN}"
+    printf 'Include /etc/ssh/sshd_config.d/*.conf\n' > "${BS_SSHD_MAIN}"
+    printf '%s\nPort 2222\n%s\n' "${SSHD_MARK_BEGIN}" "${SSHD_MARK_END}" > "${mt}/block.conf"
+    local mrc=0; sshd::install_main "${mt}/block.conf" || mrc=$?
+    testframework::assert_equal "0" "${mrc}" "install_main ok"
+    testframework::assert_command "grep -q '^Include ' '${BS_SSHD_MAIN}'" "preexisting line preserved"
+    testframework::assert_command "grep -q '^Port 2222$' '${BS_SSHD_MAIN}'" "block content inserted"
+    testframework::assert_equal "1" "$(grep -cF "${SSHD_MARK_BEGIN}" "${BS_SSHD_MAIN}")" "single begin marker"
+    sshd::install_main "${mt}/block.conf" || true
+    testframework::assert_equal "1" "$(grep -cF "${SSHD_MARK_BEGIN}" "${BS_SSHD_MAIN}")" "no duplicate block"
+
+    # sshd takes the FIRST value and a Match lasts to the next Match/EOF:
+    # global parameters must precede the old lines, our Match goes last
+    # sshd берёт ПЕРВОЕ значение, а Match действует до следующего Match/EOF:
+    # общие параметры идут перед старыми строками, наш Match — в конце
+    printf 'X11Forwarding yes\nMatch User bob\n    AllowTcpForwarding yes\n' > "${BS_SSHD_MAIN}"
+    chmod 644 "${BS_SSHD_MAIN}"
+    printf '%s\nX11Forwarding no\n\nMatch Group sftp\n    ForceCommand internal-sftp\n%s\n' \
+        "${SSHD_MARK_BEGIN}" "${SSHD_MARK_END}" > "${mt}/block2.conf"
+    mrc=0; sshd::install_main "${mt}/block2.conf" || mrc=$?
+    testframework::assert_equal "0" "${mrc}" "install_main with a Match section ok"
+    local ln_block ln_old ln_foreign ln_ours
+    ln_block="$(grep -n '^X11Forwarding no$' "${BS_SSHD_MAIN}" | cut -d: -f1)"
+    ln_old="$(grep -n '^X11Forwarding yes$' "${BS_SSHD_MAIN}" | cut -d: -f1)"
+    ln_foreign="$(grep -n '^Match User bob$' "${BS_SSHD_MAIN}" | cut -d: -f1)"
+    ln_ours="$(grep -n '^Match Group sftp$' "${BS_SSHD_MAIN}" | cut -d: -f1)"
+    testframework::assert_true "${ln_block} -lt ${ln_old}" "global block parameters precede the old lines"
+    testframework::assert_true "${ln_ours} -gt ${ln_foreign}" "our Match section goes after the foreign Match"
+    testframework::assert_equal "2" "$(grep -cF "${SSHD_MARK_BEGIN}" "${BS_SSHD_MAIN}")" "global part and Match part are both marked"
+    sshd::install_main "${mt}/block2.conf" || true
+    testframework::assert_equal "2" "$(grep -cF "${SSHD_MARK_BEGIN}" "${BS_SSHD_MAIN}")" "a rerun replaces the blocks, no duplicates"
+    testframework::assert_equal "644" "$(stat -c %a "${BS_SSHD_MAIN}")" "main config mode is preserved"
+    rm -rf "${mt}"
+
+    testframework::section "addr validation / валидация адресов"
+    vrc=0; sshd::validate ListenAddress 192.168.0.1 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "ipv4 ok"
+    vrc=0; sshd::validate ListenAddress 999.1.1.1 || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "ipv4 octet >255 rejected"
+    vrc=0; sshd::validate ListenAddress ::1 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "ipv6 loopback ok"
+    vrc=0; sshd::validate ListenAddress deadbeef || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "colon-less ipv6 rejected"
+    vrc=0; sshd::validate ListenAddress :::: || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "triple colon rejected"
+
+    testframework::section "install rollback / откат после установки"
+    local rb; rb="$(mktemp -d)"
+    export BS_SSHD_DIR="${rb}" BS_SSHD_DROPIN="99-bs.conf"
+    # Фейк принимает источник, но отвергает установленную цель / fake accepts
+    # the source but rejects the installed target
+    cat > "${rb}/sshd-fake" <<'EOF'
+#!/bin/bash
+file="${!#}"
+case "${file}" in
+  */99-bs.conf) echo "target rejected" >&2; exit 1 ;;
+esac
+exit 0
+EOF
+    chmod +x "${rb}/sshd-fake"
+    export BS_SSHD_BIN="${rb}/sshd-fake"
+    printf 'Port 2200\n' > "${rb}/99-bs.conf"
+    printf 'Port 2222\n' > "${rb}/good.conf"
+    local brc=0; sshd::install "${rb}/good.conf" 2>/dev/null || brc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${brc}" "post-install rejection reported"
+    testframework::assert_command "grep -q '^Port 2200$' '${rb}/99-bs.conf'" "backup restored over failed target"
+    testframework::assert_command "ls '${rb}/99-bs.conf.bak.'* >/dev/null 2>&1" "backup kept after rollback"
+    testframework::assert_command "! compgen -G '${rb}/99-bs.conf.tmp.*' >/dev/null" "no leftover temp file"
+    # Ветка без backup: цель удаляется / no-backup branch: target removed
+    rm -f "${rb}/99-bs.conf" "${rb}/99-bs.conf.bak."*
+    brc=0; sshd::install "${rb}/good.conf" 2>/dev/null || brc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${brc}" "fresh install rejection reported"
+    testframework::assert_true "! -f '${rb}/99-bs.conf'" "failed fresh target removed"
+    rm -rf "${rb}"
+
+    testframework::section "revert newest / откат на новейший backup"
+    local rv; rv="$(mktemp -d)"
+    printf 'Port 1\n' > "${rv}/c.bak.20200101000000"
+    printf 'Port 2\n' > "${rv}/c.bak.20240101000000"
+    printf 'Port 9\n' > "${rv}/c"
+    sshd::revert "${rv}/c" >/dev/null
+    testframework::assert_command "grep -q '^Port 2$' '${rv}/c'" "revert picks newest backup"
+    # nullglob вызывающего сохраняется / caller's nullglob is preserved
+    local ng
+    shopt -s nullglob
+    sshd::revert "${rv}/c" >/dev/null
+    shopt -q nullglob && ng=on || ng=off
+    testframework::assert_equal "on" "${ng}" "nullglob stays ON after revert"
+    shopt -u nullglob
+    sshd::revert "${rv}/c" >/dev/null
+    shopt -q nullglob && ng=on || ng=off
+    testframework::assert_equal "off" "${ng}" "nullglob stays OFF after revert"
+
+    testframework::section "backup collision / коллизия backup"
+    printf 'x\n' > "${rv}/f"
+    local b1 b2
+    b1="$(sshd::backup "${rv}/f")"
+    b2="$(sshd::backup "${rv}/f")"
+    testframework::assert_true "'${b1}' != '${b2}'" "two backups in one second get distinct names"
+    testframework::assert_file_exists "${b2}" "second backup exists"
+    rm -rf "${rv}"
+
+    testframework::section "install_main failure / провалы install_main"
+    local mf; mf="$(mktemp -d)"
+    export BS_SSHD_MAIN="${mf}/sshd_config"
+    # Фейк отвергает временный файл блока / fake rejects the block temp file
+    cat > "${mf}/sshd-fake" <<'EOF'
+#!/bin/bash
+file="${!#}"
+case "${file}" in
+  *.bs.*) exit 1 ;;
+esac
+exit 0
+EOF
+    chmod +x "${mf}/sshd-fake"
+    export BS_SSHD_BIN="${mf}/sshd-fake"
+    printf 'Port 2200\n' > "${BS_SSHD_MAIN}"
+    printf '%s\nPort 2222\n%s\n' "${SSHD_MARK_BEGIN}" "${SSHD_MARK_END}" > "${mf}/block.conf"
+    local frc=0; sshd::install_main "${mf}/block.conf" 2>/dev/null || frc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${frc}" "install_main rejects failing block"
+    testframework::assert_command "grep -q '^Port 2200$' '${BS_SSHD_MAIN}'" "main config unchanged after failed block"
+    testframework::assert_command "! compgen -G '${mf}/sshd_config.bs.*' >/dev/null" "block temp file cleaned"
+    if (( EUID != 0 )); then
+        chmod 000 "${BS_SSHD_MAIN}"
+        frc=0; sshd::install_main "${mf}/block.conf" 2>/dev/null || frc=$?
+        testframework::assert_equal "${LIB_ERROR_FILE_OPERATION}" "${frc}" "unreadable main → file operation error"
+        chmod 600 "${BS_SSHD_MAIN}"
+    fi
+    rm -rf "${mf}"
+
+    testframework::section "reload/init"
+    export BS_SSHD_DRY_RUN=1
+    local rout; rout="$(sshd::reload 2>&1)"
+    testframework::assert_true "'${rout}' == dry-run:*" "reload honors dry-run"
+    export BS_SSHD_DRY_RUN=0
+    sshd::init >/dev/null 2>&1
+    testframework::assert_equal "0" "$?" "init returns success"
+
+    rm -rf "${fake_bin}"
+    testframework::summary
+}
+
+main "$@"

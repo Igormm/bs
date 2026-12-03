@@ -1,0 +1,770 @@
+#!/usr/bin/env bs
+# shellcheck shell=bash
+# examples/sshd_wizard.sh — interactive TUI for building an sshd config
+# examples/sshd_wizard.sh — интерактивный TUI для сборки конфига sshd
+#
+# Full-screen wizard on lib/tui/tui. Left: sections. Center: parameters of the
+# selected section with their values. Bottom: a two-line Russian tip for the
+# selected parameter. Modals edit values. P — profile; V — preview; A — apply.
+# Полноэкранный визард на lib/tui/tui. Слева — секции. По центру — параметры
+# секции со значениями. Внизу — двухстрочная русская подсказка выбранного
+# параметра. Модалки редактируют значения. P — профиль, V — предпросмотр,
+# A — применить.
+#
+# Run / Запуск:
+#   bs run examples/sshd_wizard.sh
+#   ./examples/sshd_wizard.sh [--dry-run] [--help]
+#
+# Keys / Клавиши:
+#   ← — фокус в левое меню секций · → — назад к параметрам · ↑↓ — выбор в
+#   панели под фокусом · Enter — правка (в меню — вход в параметры) ·
+#   T цель · P профиль · M match · C критерии · V preview · A apply ·
+#   ? справка · q выход
+#   ← — focus the left sections menu · → — back to parameters · ↑↓ — move in
+#   the focused pane · Enter — edit (in the menu — enter parameters) ·
+#   T target · P profile · M match · C criteria · V preview · A apply ·
+#   ? help · q quit
+
+load "lib/system/sshd"
+load "lib/tui/tui"
+
+# State / Состояние
+
+# @global SSHD_WZ_SECTIONS — Sshd wizard: section names (category: state)
+# @global SSHD_WZ_SECTIONS — Визард sshd: имена секций (категория: state)
+declare -ga SSHD_WZ_SECTIONS=()
+# @global SSHD_WZ_NAMES — Sshd wizard: params of current section (category: state)
+# @global SSHD_WZ_NAMES — Визард sshd: параметры текущей секции (категория: state)
+declare -ga SSHD_WZ_NAMES=()
+# @global SSHD_WZ_VALUES — Sshd wizard: chosen param=value (category: state)
+# @global SSHD_WZ_VALUES — Визард sshd: выбранные param=value (категория: state)
+declare -gA SSHD_WZ_VALUES=()
+# @global SSHD_WZ_SECTION — Sshd wizard: selected section index (category: state)
+# @global SSHD_WZ_SECTION — Визард sshd: индекс выбранной секции (категория: state)
+declare -gi SSHD_WZ_SECTION=0
+# @global SSHD_WZ_SELECT — Sshd wizard: selected param index (category: state)
+# @global SSHD_WZ_SELECT — Визард sshd: индекс выбранного параметра (категория: state)
+declare -gi SSHD_WZ_SELECT=0
+# @global SSHD_WZ_PROFILE — Sshd wizard: chosen profile (category: state)
+# @global SSHD_WZ_PROFILE — Визард sshd: выбранный профиль (категория: state)
+declare -g SSHD_WZ_PROFILE="custom"
+# @global SSHD_WZ_TARGET — Sshd wizard: apply target dropin|main|print (category: state)
+# @global SSHD_WZ_TARGET — Визард sshd: цель dropin|main|print (категория: state)
+declare -g SSHD_WZ_TARGET="dropin"
+# @global SSHD_WZ_VIEW — Sshd wizard: active view (category: state)
+# @global SSHD_WZ_VIEW — Визард sshd: активный экран (категория: state)
+declare -g SSHD_WZ_VIEW="params"
+# @global SSHD_WZ_STATUS — Sshd wizard: status message (category: state)
+# @global SSHD_WZ_STATUS — Визард sshd: сообщение статуса (категория: state)
+declare -g SSHD_WZ_STATUS=""
+# @global TUI_LINES_MINUS — Sshd wizard: section box height (category: state)
+# @global TUI_LINES_MINUS — Визард sshd: высота рамки секций (категория: state)
+declare -gi TUI_LINES_MINUS=20
+# @global SSHD_WZ_EDIT_VALUE — Sshd wizard: input modal buffer (category: state)
+# @global SSHD_WZ_EDIT_VALUE — Визард sshd: буфер ввода модалки (категория: state)
+declare -g SSHD_WZ_EDIT_VALUE=""
+# @global SSHD_WZ_EDIT_CURSOR — Sshd wizard: input modal cursor (category: state)
+# @global SSHD_WZ_EDIT_CURSOR — Визард sshd: курсор ввода модалки (категория: state)
+declare -gi SSHD_WZ_EDIT_CURSOR=0
+# @global SSHD_WZ_EDIT_OPTIONS — Sshd wizard: choice options (category: state)
+# @global SSHD_WZ_EDIT_OPTIONS — Визард sshd: варианты выбора (категория: state)
+declare -ga SSHD_WZ_EDIT_OPTIONS=()
+# @global SSHD_WZ_EDIT_SEL — Sshd wizard: choice selection (category: state)
+# @global SSHD_WZ_EDIT_SEL — Визард sshd: выбранный вариант (категория: state)
+declare -gi SSHD_WZ_EDIT_SEL=0
+# @global SSHD_WZ_EDIT_ERR — Sshd wizard: validation error (category: state)
+# @global SSHD_WZ_EDIT_ERR — Визард sshd: ошибка валидации (категория: state)
+declare -g SSHD_WZ_EDIT_ERR=""
+# @global SSHD_WZ_EDIT_MODE — Sshd wizard: input|choice (category: state)
+# @global SSHD_WZ_EDIT_MODE — Визард sshd: input|choice (категория: state)
+declare -g SSHD_WZ_EDIT_MODE=""
+# @global SSHD_WZ_MATCH_CRITERIA — Sshd wizard: Match criteria (category: state)
+# @global SSHD_WZ_MATCH_CRITERIA — Визард sshd: критерии Match (категория: state)
+declare -g SSHD_WZ_MATCH_CRITERIA="Group sftponly"
+# @global SSHD_WZ_MATCH_VALUE — Sshd wizard: Match criteria input buffer (category: state)
+# @global SSHD_WZ_MATCH_VALUE — Визард sshd: буфер ввода критериев Match (категория: state)
+declare -g SSHD_WZ_MATCH_VALUE=""
+# @global SSHD_WZ_MATCH_CURSOR — Sshd wizard: Match criteria cursor (category: state)
+# @global SSHD_WZ_MATCH_CURSOR — Визард sshd: курсор ввода критериев Match (категория: state)
+declare -gi SSHD_WZ_MATCH_CURSOR=0
+# @global SSHD_WZ_CONFIRM_SEL — Sshd wizard: confirm selection (category: state)
+# @global SSHD_WZ_CONFIRM_SEL — Визард sshd: выбор подтверждения (категория: state)
+declare -gi SSHD_WZ_CONFIRM_SEL=0
+# @global SSHD_WZ_FOCUS — Sshd wizard: focused pane menu|params (category: state)
+# @global SSHD_WZ_FOCUS — Визард sshd: панель под фокусом menu|params (категория: state)
+declare -g SSHD_WZ_FOCUS="params"
+# @global SSHD_WZ_PARAMS_PAINTED — Sshd wizard: param rows currently painted (category: state)
+# @global SSHD_WZ_PARAMS_PAINTED — Визард sshd: сколько строк параметров нарисовано (категория: state)
+declare -gi SSHD_WZ_PARAMS_PAINTED=0
+# @global SSHD_WZ_PAD — Sshd wizard: padding scratch buffer (category: state)
+# @global SSHD_WZ_PAD — Визард sshd: буфер выравнивания (категория: state)
+declare -g SSHD_WZ_PAD=""
+# @global SSHD_WZ_SEC_LEN — Sshd wizard: painted section text lengths (category: state)
+# @global SSHD_WZ_SEC_LEN — Визард sshd: длины нарисованных секций (категория: state)
+declare -gA SSHD_WZ_SEC_LEN=()
+# @global SSHD_WZ_PAR_LEN — Sshd wizard: painted param text lengths (category: state)
+# @global SSHD_WZ_PAR_LEN — Визард sshd: длины нарисованных параметров (категория: state)
+declare -gA SSHD_WZ_PAR_LEN=()
+# @global SSHD_WZ_DESC_LEN — Sshd wizard: painted desc text lengths (category: state)
+# @global SSHD_WZ_DESC_LEN — Визард sshd: длины нарисованной подсказки (категория: state)
+declare -gA SSHD_WZ_DESC_LEN=()
+# Cached SGR styles (set once per frame; $(tui::style) forks a subshell).
+# Кеш SGR-стилей (заполняется раз за кадр; $(tui::style) форкает подшелл).
+# @global SSHD_WZ_ST_TITLE — Sshd wizard: title style (category: state)
+# @global SSHD_WZ_ST_TITLE — Визард sshd: стиль заголовка (категория: state)
+declare -g SSHD_WZ_ST_TITLE=""
+# @global SSHD_WZ_ST_SEC — Sshd wizard: sections box style (category: state)
+# @global SSHD_WZ_ST_SEC — Визард sshd: стиль рамки секций (категория: state)
+declare -g SSHD_WZ_ST_SEC=""
+# @global SSHD_WZ_ST_PAR — Sshd wizard: params box style (category: state)
+# @global SSHD_WZ_ST_PAR — Визард sshd: стиль рамки параметров (категория: state)
+declare -g SSHD_WZ_ST_PAR=""
+# @global SSHD_WZ_ST_DESC — Sshd wizard: desc box style (category: state)
+# @global SSHD_WZ_ST_DESC — Визард sshd: стиль рамки подсказки (категория: state)
+declare -g SSHD_WZ_ST_DESC=""
+# @global SSHD_WZ_ST_OK — Sshd wizard: set-value style (category: state)
+# @global SSHD_WZ_ST_OK — Визард sshd: стиль заданного значения (категория: state)
+declare -g SSHD_WZ_ST_OK=""
+# @global SSHD_WZ_ST_DIM — Sshd wizard: dim style (category: state)
+# @global SSHD_WZ_ST_DIM — Визард sshd: приглушённый стиль (категория: state)
+declare -g SSHD_WZ_ST_DIM=""
+# @global SSHD_WZ_ST_SEL — Sshd wizard: focused selection style (category: state)
+# @global SSHD_WZ_ST_SEL — Визард sshd: стиль выбора в фокусе (категория: state)
+declare -g SSHD_WZ_ST_SEL=""
+# @global SSHD_WZ_ST_SEL_OFF — Sshd wizard: unfocused selection style (category: state)
+# @global SSHD_WZ_ST_SEL_OFF — Визард sshd: стиль выбора без фокуса (категория: state)
+declare -g SSHD_WZ_ST_SEL_OFF=""
+# @global SSHD_WZ_ST_STATUS — Sshd wizard: statusbar style (category: state)
+# @global SSHD_WZ_ST_STATUS — Визард sshd: стиль статус-бара (категория: state)
+declare -g SSHD_WZ_ST_STATUS=""
+# @global SSHD_WZ_ST_RED — Sshd wizard: error style (category: state)
+# @global SSHD_WZ_ST_RED — Визард sshd: стиль ошибки (категория: state)
+declare -g SSHD_WZ_ST_RED=""
+
+# @private Fill SSHD_WZ_SECTIONS from the catalog / Заполнить секции из каталога
+sshd_wz::load_sections() {
+    SSHD_WZ_SECTIONS=()
+    local name section
+    for name in "${SSHD_PARAM_ORDER[@]}"; do
+        section="${SSHD_PARAMS[$name]%%|*}"
+        arr::contains SSHD_WZ_SECTIONS "${section}" || SSHD_WZ_SECTIONS+=("${section}")
+    done
+}
+
+# @private Fill SSHD_WZ_NAMES with the parameters of the current section
+sshd_wz::load_names() {
+    SSHD_WZ_NAMES=()
+    local -r section="${SSHD_WZ_SECTIONS[$SSHD_WZ_SECTION]:-}"
+    local name
+    for name in "${SSHD_PARAM_ORDER[@]}"; do
+        [[ "${SSHD_PARAMS[$name]%%|*}" == "${section}" ]] && SSHD_WZ_NAMES+=("${name}")
+    done
+    if (( SSHD_WZ_SELECT >= ${#SSHD_WZ_NAMES[@]} )); then
+        SSHD_WZ_SELECT=0
+    fi
+    return 0
+}
+
+# @private Apply a profile into SSHD_WZ_VALUES / Применить профиль в значения
+# @param $1 basic|strict|paranoid|custom
+sshd_wz::apply_profile() {
+    local -r profile="${1:?profile required}"
+    SSHD_WZ_PROFILE="${profile}"
+    [[ "${profile}" == "custom" ]] && return 0
+    local line key val
+    while IFS= read -r line; do
+        is::empty "${line}" && continue
+        key="${line%%=*}"; val="${line#*=}"
+        SSHD_WZ_VALUES["${key}"]="${val}"
+    done < <(sshd::profile "${profile}")
+    return 0
+}
+
+# @private Open the right editor for the selected parameter
+sshd_wz::begin_edit() {
+    local -r name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
+    is::empty "${name}" && return 0
+    SSHD_WZ_EDIT_ERR=""
+    SSHD_WZ_EDIT_SEL=0
+    local -r type="$(sshd::param_type "${name}")"
+    local current="${SSHD_WZ_VALUES[$name]:-$(sshd::param_default "${name}")}"
+    case "${type}" in
+        bool) SSHD_WZ_EDIT_OPTIONS=("yes" "no") ;;
+        enum:*)
+            local IFS=','
+            read -ra SSHD_WZ_EDIT_OPTIONS <<< "${type#enum:}"
+            ;;
+        *) SSHD_WZ_EDIT_OPTIONS=() ;;
+    esac
+    if (( ${#SSHD_WZ_EDIT_OPTIONS[@]} > 0 )); then
+        SSHD_WZ_EDIT_MODE="choice"
+        local i
+        for i in "${!SSHD_WZ_EDIT_OPTIONS[@]}"; do
+            [[ "${SSHD_WZ_EDIT_OPTIONS[$i]}" == "${current}" ]] && SSHD_WZ_EDIT_SEL=$i
+        done
+    else
+        SSHD_WZ_EDIT_MODE="input"
+        SSHD_WZ_EDIT_VALUE="${current}"
+        SSHD_WZ_EDIT_CURSOR=${#current}
+    fi
+    tui::modal::open edit sshd_wz::modal_edit_draw
+    return 0
+}
+
+# @private Validate and commit the editor value
+sshd_wz::commit_edit() {
+    local -r name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
+    local value="${SSHD_WZ_EDIT_VALUE}"
+    (( ${#SSHD_WZ_EDIT_OPTIONS[@]} > 0 )) && value="${SSHD_WZ_EDIT_OPTIONS[$SSHD_WZ_EDIT_SEL]}"
+    if sshd::validate "${name}" "${value}"; then
+        SSHD_WZ_VALUES["${name}"]="${value}"
+        SSHD_WZ_EDIT_ERR=""
+        tui::modal::close
+    else
+        SSHD_WZ_EDIT_ERR="Недопустимое значение / invalid value: ${value}"
+    fi
+    return 0
+}
+
+sshd_wz::modal_edit_draw() {
+    local -i w=64 h=8
+    tui::center "${w}" "${h}"
+    local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
+    local -r name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
+    tui::box "${by}" "${bx}" "${w}" "${h}" "Правка / Edit: ${name}" "$(tui::style bold cyan)"
+    if [[ "${SSHD_WZ_EDIT_MODE}" == "choice" ]]; then
+        local i
+        for i in "${!SSHD_WZ_EDIT_OPTIONS[@]}"; do
+            if (( i == SSHD_WZ_EDIT_SEL )); then
+                tui::put $(( by + 1 + i )) $(( bx + 2 )) "▸ ${SSHD_WZ_EDIT_OPTIONS[$i]}" "$(tui::style bold reverse cyan)"
+            else
+                tui::put $(( by + 1 + i )) $(( bx + 2 )) "  ${SSHD_WZ_EDIT_OPTIONS[$i]}" ""
+            fi
+        done
+    else
+        tui::put $(( by + 2 )) $(( bx + 2 )) "Значение / Value:" ""
+        tui::input $(( by + 3 )) $(( bx + 2 )) $(( w - 4 )) "${SSHD_WZ_EDIT_VALUE}" "${SSHD_WZ_EDIT_CURSOR}"
+    fi
+    is::not_empty "${SSHD_WZ_EDIT_ERR}" && tui::put $(( by + h - 2 )) $(( bx + 2 )) "${SSHD_WZ_EDIT_ERR}" "$(tui::style bold red)"
+    tui::put $(( by + h - 1 )) $(( bx + 2 )) "Enter — OK · Esc — отмена" "$(tui::style dim)"
+}
+
+sshd_wz::handle_edit_key() {
+    if [[ "${SSHD_WZ_EDIT_MODE}" == "choice" ]]; then
+        case "${TUI_KEY}" in
+            UP|k|K|о|О)   (( SSHD_WZ_EDIT_SEL > 0 )) && SSHD_WZ_EDIT_SEL=$(( SSHD_WZ_EDIT_SEL - 1 )) ;;
+            DOWN|j|J|л|Л) (( SSHD_WZ_EDIT_SEL < ${#SSHD_WZ_EDIT_OPTIONS[@]} - 1 )) && SSHD_WZ_EDIT_SEL=$(( SSHD_WZ_EDIT_SEL + 1 )) ;;
+            ENTER) sshd_wz::commit_edit ;;
+            ESC|q|Q) tui::modal::close ;;
+            *) : ;;
+        esac
+        return 0
+    fi
+    case "${TUI_KEY}" in
+        ENTER) sshd_wz::commit_edit ;;
+        ESC) tui::modal::close ;;
+        BACKSPACE)
+            (( SSHD_WZ_EDIT_CURSOR > 0 )) || return 0
+            SSHD_WZ_EDIT_VALUE="${SSHD_WZ_EDIT_VALUE:0:SSHD_WZ_EDIT_CURSOR-1}${SSHD_WZ_EDIT_VALUE:SSHD_WZ_EDIT_CURSOR}"
+            SSHD_WZ_EDIT_CURSOR=$(( SSHD_WZ_EDIT_CURSOR - 1 ))
+            ;;
+        LEFT)  (( SSHD_WZ_EDIT_CURSOR > 0 )) && SSHD_WZ_EDIT_CURSOR=$(( SSHD_WZ_EDIT_CURSOR - 1 )) ;;
+        RIGHT) (( SSHD_WZ_EDIT_CURSOR < ${#SSHD_WZ_EDIT_VALUE} )) && SSHD_WZ_EDIT_CURSOR=$(( SSHD_WZ_EDIT_CURSOR + 1 )) ;;
+        *)
+            if [[ "${TUI_KEY}" =~ ^[[:print:]]+$ && ${#TUI_KEY} -eq 1 ]]; then
+                SSHD_WZ_EDIT_VALUE="${SSHD_WZ_EDIT_VALUE:0:SSHD_WZ_EDIT_CURSOR}${TUI_KEY}${SSHD_WZ_EDIT_VALUE:SSHD_WZ_EDIT_CURSOR}"
+                SSHD_WZ_EDIT_CURSOR=$(( SSHD_WZ_EDIT_CURSOR + 1 ))
+            fi
+            ;;
+    esac
+    return 0
+}
+
+# Draw / Отрисовка
+
+# @private Cache SGR style strings once per frame / Заполнить стили раз за кадр
+sshd_wz::cache_styles() {
+    SSHD_WZ_ST_TITLE="$(tui::style bold bg_blue white)"
+    SSHD_WZ_ST_SEC="$(tui::style bold magenta)"
+    SSHD_WZ_ST_PAR="$(tui::style bold cyan)"
+    SSHD_WZ_ST_DESC="$(tui::style bold yellow)"
+    SSHD_WZ_ST_OK="$(tui::style green)"
+    SSHD_WZ_ST_DIM="$(tui::style dim)"
+    SSHD_WZ_ST_SEL="$(tui::style bold reverse cyan)"
+    # reverse без явных цветов: инверсия дефолтных (reverse black давал
+    # чёрное-на-чёрном на чёрном фоне терминала).
+    # reverse with default colors: inverts the terminal defaults (reverse
+    # black rendered black-on-black on a black-background terminal).
+    SSHD_WZ_ST_SEL_OFF="$(tui::style reverse)"
+    SSHD_WZ_ST_STATUS="$(tui::style bg_black white)"
+    SSHD_WZ_ST_RED="$(tui::style bold red)"
+    return 0
+}
+
+sshd_wz::draw_title() {
+    tui::titlebar "  BS sshd wizard  •  профиль/profile: ${SSHD_WZ_PROFILE}  •  цель/target: ${SSHD_WZ_TARGET}" "${SSHD_WZ_ST_TITLE}"
+}
+
+# @private Put a row and erase the tail left over from a longer previous text
+# @private Нарисовать строку и стереть хвост от более длинного прежнего текста
+# @param $1 row, $2 col, $3 text, $4 style, $5 length-map name, $6 key
+sshd_wz::put_row() {
+    local -i r="$1" c="$2"
+    local text="$3" st="$4"
+    local -n __lenmap="$5"
+    local key="$6"
+    local -i prev="${__lenmap[${key}]:-0}" len=${#text}
+    tui::put "${r}" "${c}" "${text}" "${st}"
+    if (( prev > len )); then
+        printf -v SSHD_WZ_PAD '%*s' $(( prev - len )) ''
+        tui::put "${r}" $(( c + len )) "${SSHD_WZ_PAD}" ""
+    fi
+    __lenmap["${key}"]="${len}"
+    return 0
+}
+
+# @private Paint one section row / Нарисовать одну строку секций
+sshd_wz::paint_section_row() {
+    local -i i="$1"
+    local -i row=$(( 3 + i ))
+    local name="${SSHD_WZ_SECTIONS[$i]:-}"
+    local text="  ${name}" st=""
+    if (( i == SSHD_WZ_SECTION )); then
+        text="▸ ${name}"
+        if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then st="${SSHD_WZ_ST_SEL}"; else st="${SSHD_WZ_ST_SEL_OFF}"; fi
+    fi
+    sshd_wz::put_row "${row}" 3 "${text}" "${st}" SSHD_WZ_SEC_LEN "${i}"
+}
+
+sshd_wz::draw_sections() {
+    tui::box 2 1 26 "${TUI_LINES_MINUS}" "Секции / Sections" "${SSHD_WZ_ST_SEC}"
+    local -i i
+    for (( i = 0; i < ${#SSHD_WZ_SECTIONS[@]}; i++ )); do
+        sshd_wz::paint_section_row "${i}"
+    done
+}
+
+# @private Paint one parameter row (blank if the index is past the list)
+# @private Нарисовать одну строку параметра (пусто, если индекс за списком)
+sshd_wz::paint_param_row() {
+    local -i i="$1"
+    local -i row=$(( 3 + i ))
+    local name="${SSHD_WZ_NAMES[$i]:-}"
+    local text="" st=""
+    if is::not_empty "${name}"; then
+        local value="${SSHD_WZ_VALUES[$name]:-}"
+        text="${name} = ${value}"
+        if (( i == SSHD_WZ_SELECT )); then
+            if [[ "${SSHD_WZ_FOCUS}" == "params" ]]; then st="${SSHD_WZ_ST_SEL}"; else st="${SSHD_WZ_ST_SEL_OFF}"; fi
+        elif is::not_empty "${value}"; then
+            st="${SSHD_WZ_ST_OK}"
+        else
+            st="${SSHD_WZ_ST_DIM}"
+        fi
+    fi
+    sshd_wz::put_row "${row}" 30 "${text}" "${st}" SSHD_WZ_PAR_LEN "${i}"
+}
+
+# @private Repaint param rows only (box borders are static)
+# @private Перерисовать только строки параметров (рамка статична)
+sshd_wz::paint_params_rows() {
+    local -i n=${#SSHD_WZ_NAMES[@]}
+    local -i total=$(( n > SSHD_WZ_PARAMS_PAINTED ? n : SSHD_WZ_PARAMS_PAINTED ))
+    local -i i
+    for (( i = 0; i < total; i++ )); do
+        sshd_wz::paint_param_row "${i}"
+    done
+    SSHD_WZ_PARAMS_PAINTED=$n
+    return 0
+}
+
+sshd_wz::draw_params() {
+    local -i top=2 left=28
+    local -i width=$(( TUI_COLS - left - 1 ))
+    local -i height=$(( TUI_LINES - 8 ))
+    tui::box "${top}" "${left}" "${width}" "${height}" "Параметры / Parameters" "${SSHD_WZ_ST_PAR}"
+    sshd_wz::paint_params_rows
+}
+
+# @private Repaint the three desc text rows (the desc box is static)
+# @private Перерисовать три текстовые строки подсказки (рамка статична)
+sshd_wz::paint_desc_rows() {
+    local -i top=$(( TUI_LINES - 5 ))
+    local name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
+    local tip=""
+    is::not_empty "${name}" && tip="${SSHD_TIPS[$name]:-}"
+    local -a lines=()
+    mapfile -t lines <<< "${tip}"
+    sshd_wz::put_row $(( top + 1 )) 3 "Параметр: ${name}" "${SSHD_WZ_ST_DIM}" SSHD_WZ_DESC_LEN 0
+    sshd_wz::put_row $(( top + 2 )) 3 "${lines[0]:-}" "" SSHD_WZ_DESC_LEN 1
+    sshd_wz::put_row $(( top + 3 )) 3 "${lines[1]:-}" "${SSHD_WZ_ST_DIM}" SSHD_WZ_DESC_LEN 2
+    return 0
+}
+
+sshd_wz::draw_desc() {
+    local -i top=$(( TUI_LINES - 5 ))
+    tui::box "${top}" 1 "${TUI_COLS}" 5 "Подсказка / Tip" "${SSHD_WZ_ST_DESC}"
+    sshd_wz::paint_desc_rows
+}
+
+sshd_wz::update_desc() { sshd_wz::paint_desc_rows; }
+
+sshd_wz::draw_status() {
+    local hint
+    if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
+        hint="  ↑↓ секция · → параметры · P профиль · V preview · A apply · ? справка · q выход"
+    else
+        hint="  ↑↓ параметр · ← меню · Enter правка · T цель · V preview · A apply · ? справка · q выход"
+    fi
+    tui::statusbar "${hint}" "${SSHD_WZ_ST_STATUS}"
+}
+
+# @private Full repaint: clear + styles + whole frame (start/resize/modal/section)
+# @private Полная перерисовка: очистка, стили, весь кадр (старт/resize/модалка/секция)
+sshd_wz::paint_all() {
+    TUI_LINES_MINUS=$(( TUI_LINES - 7 ))
+    tui::border::set rounded
+    sshd_wz::cache_styles
+    tui::buf::clear
+    SSHD_WZ_PARAMS_PAINTED=0
+    SSHD_WZ_SEC_LEN=()
+    SSHD_WZ_PAR_LEN=()
+    SSHD_WZ_DESC_LEN=()
+    sshd_wz::draw_title
+    sshd_wz::draw_sections
+    sshd_wz::draw_params
+    sshd_wz::draw_desc
+    sshd_wz::draw_status
+}
+
+# Legacy alias used by tests / Алиас для тестов
+sshd_wz::draw() { sshd_wz::paint_all; }
+
+sshd_wz::draw_help() {
+    local -i w=70 h=12
+    tui::center "${w}" "${h}"
+    local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
+    tui::box "${by}" "${bx}" "${w}" "${h}" "Справка / Help" "$(tui::style bold cyan)"
+    tui::put $(( by + 2 )) $(( bx + 2 )) "←→  секция / section" ""
+    tui::put $(( by + 3 )) $(( bx + 2 )) "↑↓  параметр / param" ""
+    tui::put $(( by + 4 )) $(( bx + 2 )) "Enter — правка значения / edit value" ""
+    tui::put $(( by + 5 )) $(( bx + 2 )) "T — цель (dropin/main/print) · C — критерии Match" ""
+    tui::put $(( by + 6 )) $(( bx + 2 )) "P — профиль (basic/strict/paranoid/custom)" ""
+    tui::put $(( by + 7 )) $(( bx + 2 )) "M — секция Match/chroot · V — предпросмотр" ""
+    tui::put $(( by + 8 )) $(( bx + 2 )) "A — применить / apply" ""
+    tui::put $(( by + 9 )) $(( bx + 2 )) "q — выход / quit" ""
+    tui::put $(( by + 10 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "$(tui::style dim)"
+}
+
+# Preview / Apply / Просмотр и применение
+
+# @private Render current values as config text / Отрендерить текущие значения
+sshd_wz::render_config() {
+    local name value
+    {
+        for name in "${SSHD_PARAM_ORDER[@]}"; do
+            value="${SSHD_WZ_VALUES[$name]:-}"
+            is::not_empty "${value}" || continue
+            [[ "${SSHD_PARAMS[$name]%%|*}" == "Match" ]] && continue
+            printf '%s=%s\n' "${name}" "${value}"
+        done
+        local -a mparams=()
+        for name in "${SSHD_PARAM_ORDER[@]}"; do
+            value="${SSHD_WZ_VALUES[$name]:-}"
+            is::not_empty "${value}" || continue
+            [[ "${SSHD_PARAMS[$name]%%|*}" == "Match" ]] || continue
+            mparams+=("${name}=${value}")
+        done
+        if (( ${#mparams[@]} > 0 )); then
+            printf '@match %s\n' "${SSHD_WZ_MATCH_CRITERIA}"
+            printf '%s\n' "${mparams[@]}"
+            printf '\n'
+        fi
+    } | sshd::render
+}
+
+sshd_wz::draw_preview() {
+    local text; text="$(sshd_wz::render_config)"
+    local -i w=$(( TUI_COLS - 4 )) h=$(( TUI_LINES - 2 ))
+    tui::box 1 1 "${w}" "${h}" "Предпросмотр / Preview" "$(tui::style bold green)"
+    local -a lines=(); mapfile -t lines <<< "${text}"
+    local -i i
+    for (( i = 0; i < h - 2 && i < ${#lines[@]}; i++ )); do
+        tui::put $(( 2 + i )) 3 "${lines[$i]:0:$(( w - 4 ))}" ""
+    done
+}
+
+sshd_wz::open_preview() {
+    tui::modal::open preview sshd_wz::draw_preview
+}
+
+sshd_wz::modal_result_draw() {
+    local -i w=64 h=6
+    tui::center "${w}" "${h}"
+    tui::box "${TUI_CENTER_Y}" "${TUI_CENTER_X}" "${w}" "${h}" "Результат / Result" "$(tui::style bold cyan)"
+    tui::put $(( TUI_CENTER_Y + 2 )) $(( TUI_CENTER_X + 2 )) "${SSHD_WZ_STATUS:0:$(( w - 4 ))}" ""
+    tui::put $(( TUI_CENTER_Y + 4 )) $(( TUI_CENTER_X + 2 )) "Enter — закрыть / close" "$(tui::style dim)"
+}
+
+sshd_wz::apply() {
+    if [[ "${SSHD_WZ_TARGET}" == "print" ]]; then
+        SSHD_WZ_VIEW="preview"
+        sshd_wz::open_preview
+        return 0
+    fi
+    # Умолчание — No: запись в /etc/ssh и reload требуют осознанного выбора /
+    # default is No: writing /etc/ssh + reload must be a deliberate choice
+    SSHD_WZ_CONFIRM_SEL=1
+    tui::modal::open confirm sshd_wz::modal_confirm_draw
+    return 0
+}
+
+sshd_wz::modal_confirm_draw() {
+    tui::confirm "Применить / Apply" "Записать в ${SSHD_WZ_TARGET} и reload? / write and reload?" "${SSHD_WZ_CONFIRM_SEL}"
+}
+
+sshd_wz::do_apply() {
+    # local + присваивание раздельно: иначе статус mktemp маскируется / split
+    # local and assignment: otherwise mktemp's exit status is masked
+    local tmpf
+    if ! tmpf="$(mktemp "${TMPDIR:-/tmp}/bs-sshd-wizard.XXXXXX.conf")"; then
+        SSHD_WZ_STATUS="Ошибка / Error: mktemp"
+        tui::modal::open result sshd_wz::modal_result_draw
+        return 0
+    fi
+    local rc=0
+    sshd_wz::render_config > "${tmpf}" || rc=$?
+    if (( rc == 0 )); then
+        if [[ "${SSHD_WZ_TARGET}" == "main" ]]; then
+            sshd::install_main "${tmpf}" || rc=$?
+        else
+            sshd::install "${tmpf}" || rc=$?
+        fi
+    fi
+    rm -f -- "${tmpf}"
+    if (( rc == 0 )); then
+        SSHD_WZ_STATUS="Установлено / Installed (${SSHD_WZ_TARGET})"
+    else
+        SSHD_WZ_STATUS="Ошибка / Error: ${rc}"
+    fi
+    tui::modal::open result sshd_wz::modal_result_draw
+    return 0
+}
+
+sshd_wz::handle_confirm_key() {
+    case "${TUI_KEY}" in
+        ENTER) tui::modal::close; (( SSHD_WZ_CONFIRM_SEL == 0 )) && sshd_wz::do_apply ;;
+        ESC|n|N|н|Н) tui::modal::close ;;
+        LEFT|RIGHT|TAB) SSHD_WZ_CONFIRM_SEL=$(( 1 - SSHD_WZ_CONFIRM_SEL )) ;;
+        y|Y|д|Д) tui::modal::close; sshd_wz::do_apply ;;
+        *) : ;;
+    esac
+    return 0
+}
+
+sshd_wz::cycle_target() {
+    case "${SSHD_WZ_TARGET}" in
+        dropin) SSHD_WZ_TARGET="main" ;;
+        main)   SSHD_WZ_TARGET="print" ;;
+        *)      SSHD_WZ_TARGET="dropin" ;;
+    esac
+    return 0
+}
+
+sshd_wz::begin_match_edit() {
+    SSHD_WZ_MATCH_VALUE="${SSHD_WZ_MATCH_CRITERIA}"
+    SSHD_WZ_MATCH_CURSOR=${#SSHD_WZ_MATCH_VALUE}
+    tui::modal::open matchcrit sshd_wz::modal_match_draw
+    return 0
+}
+
+sshd_wz::modal_match_draw() {
+    local -i w=64 h=6
+    tui::center "${w}" "${h}"
+    local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
+    tui::box "${by}" "${bx}" "${w}" "${h}" "Match критерии / criteria" "$(tui::style bold cyan)"
+    tui::put $(( by + 1 )) $(( bx + 2 )) "напр. / e.g. User alice · Group sftponly · Address 10.0.0.0/8" "$(tui::style dim)"
+    tui::input $(( by + 2 )) $(( bx + 2 )) $(( w - 4 )) "${SSHD_WZ_MATCH_VALUE}" "${SSHD_WZ_MATCH_CURSOR}"
+    tui::put $(( by + h - 1 )) $(( bx + 2 )) "Enter — OK · Esc — назад / back" "$(tui::style dim)"
+}
+
+sshd_wz::handle_match_key() {
+    case "${TUI_KEY}" in
+        ENTER)
+            if is::not_empty "${SSHD_WZ_MATCH_VALUE}"; then
+                SSHD_WZ_MATCH_CRITERIA="${SSHD_WZ_MATCH_VALUE}"
+            fi
+            tui::modal::close
+            ;;
+        ESC) tui::modal::close ;;
+        BACKSPACE)
+            (( SSHD_WZ_MATCH_CURSOR > 0 )) || return 0
+            SSHD_WZ_MATCH_VALUE="${SSHD_WZ_MATCH_VALUE:0:SSHD_WZ_MATCH_CURSOR-1}${SSHD_WZ_MATCH_VALUE:SSHD_WZ_MATCH_CURSOR}"
+            SSHD_WZ_MATCH_CURSOR=$(( SSHD_WZ_MATCH_CURSOR - 1 ))
+            ;;
+        LEFT)  (( SSHD_WZ_MATCH_CURSOR > 0 )) && SSHD_WZ_MATCH_CURSOR=$(( SSHD_WZ_MATCH_CURSOR - 1 )) ;;
+        RIGHT) (( SSHD_WZ_MATCH_CURSOR < ${#SSHD_WZ_MATCH_VALUE} )) && SSHD_WZ_MATCH_CURSOR=$(( SSHD_WZ_MATCH_CURSOR + 1 )) ;;
+        *)
+            if [[ "${TUI_KEY}" =~ ^[[:print:]]+$ && ${#TUI_KEY} -eq 1 ]]; then
+                SSHD_WZ_MATCH_VALUE="${SSHD_WZ_MATCH_VALUE:0:SSHD_WZ_MATCH_CURSOR}${TUI_KEY}${SSHD_WZ_MATCH_VALUE:SSHD_WZ_MATCH_CURSOR}"
+                SSHD_WZ_MATCH_CURSOR=$(( SSHD_WZ_MATCH_CURSOR + 1 ))
+            fi
+            ;;
+    esac
+    return 0
+}
+
+sshd_wz::cycle_profile() {
+    case "${SSHD_WZ_PROFILE}" in
+        custom)   sshd_wz::apply_profile basic ;;
+        basic)    sshd_wz::apply_profile strict ;;
+        strict)   sshd_wz::apply_profile paranoid ;;
+        paranoid) sshd_wz::apply_profile custom ;;
+        *)        sshd_wz::apply_profile basic ;;
+    esac
+    return 0
+}
+
+sshd_wz::jump_match() {
+    local -i old="${SSHD_WZ_SECTION}" i
+    for i in "${!SSHD_WZ_SECTIONS[@]}"; do
+        if [[ "${SSHD_WZ_SECTIONS[$i]}" == "Match" && i -ne old ]]; then
+            SSHD_WZ_SECTION=$i; SSHD_WZ_SELECT=0; sshd_wz::load_names
+            sshd_wz::paint_section_row "$old"
+            sshd_wz::paint_section_row "$i"
+            sshd_wz::paint_params_rows
+            sshd_wz::update_desc
+            break
+        fi
+    done
+    return 0
+}
+
+# Keys / Клавиши
+
+# @private Repaint the selected rows of both panes (focus style change)
+# @private Перерисовать выбранные строки обеих панелей (смена фокуса)
+sshd_wz::repaint_selection() {
+    sshd_wz::paint_section_row "${SSHD_WZ_SECTION}"
+    sshd_wz::paint_param_row "${SSHD_WZ_SELECT}"
+}
+
+# @private Move the selection in the focused pane / Двигать выбор в панели под фокусом
+sshd_wz::move_selection() {
+    local -i d="$1"
+    if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
+        local -i old="${SSHD_WZ_SECTION}" n=${#SSHD_WZ_SECTIONS[@]} new=$(( SSHD_WZ_SECTION + d ))
+        (( new < 0 || new >= n )) && return 0
+        SSHD_WZ_SECTION=$new; SSHD_WZ_SELECT=0
+        sshd_wz::load_names
+        sshd_wz::paint_section_row "$old"
+        sshd_wz::paint_section_row "$new"
+        sshd_wz::paint_params_rows
+        sshd_wz::update_desc
+    else
+        local -i old="${SSHD_WZ_SELECT}" n=${#SSHD_WZ_NAMES[@]} new=$(( SSHD_WZ_SELECT + d ))
+        (( new < 0 || new >= n )) && return 0
+        SSHD_WZ_SELECT=$new
+        sshd_wz::paint_param_row "$old"
+        sshd_wz::paint_param_row "$new"
+        sshd_wz::update_desc
+    fi
+    return 0
+}
+
+# @private Switch focus between the menu and the params pane
+# @private Переключить фокус между меню и панелью параметров
+sshd_wz::set_focus() {
+    local -r f="$1"
+    [[ "${f}" == "${SSHD_WZ_FOCUS}" ]] && return 0
+    SSHD_WZ_FOCUS="${f}"
+    sshd_wz::repaint_selection
+    sshd_wz::draw_status
+    return 0
+}
+
+sshd_wz::handle_view_key() {
+    case "${TUI_KEY}" in
+        q|Q|й|Й) return 1 ;;
+        LEFT)  sshd_wz::set_focus menu ;;
+        RIGHT) sshd_wz::set_focus params ;;
+        UP|k|K|о|О)   sshd_wz::move_selection -1 ;;
+        DOWN|j|J|л|Л) sshd_wz::move_selection 1 ;;
+        ENTER)
+            if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
+                sshd_wz::set_focus params
+            else
+                sshd_wz::begin_edit
+            fi
+            ;;
+        V|v) sshd_wz::open_preview ;;
+        A|a) sshd_wz::apply ;;
+        P|p) sshd_wz::cycle_profile; sshd_wz::draw_title; sshd_wz::paint_params_rows; sshd_wz::update_desc ;;
+        T|t) sshd_wz::cycle_target; sshd_wz::draw_title ;;
+        M|m) sshd_wz::jump_match ;;
+        C|c) sshd_wz::begin_match_edit ;;
+        '?') tui::modal::open help sshd_wz::draw_help ;;
+        *) : ;;
+    esac
+    return 0
+}
+
+# Main loop / Главный цикл
+
+main() {
+    local arg
+    for arg in "$@"; do
+        case "${arg}" in
+            --help)
+                printf 'BS sshd wizard — собирает sshd_config (drop-in или main).\n'
+                printf 'Клавиши: ← меню · → параметры · ↑↓ выбор · Enter правка · T цель · P профиль · M match · C критерии · V preview · A apply · ? справка · q выход\n'
+                return 0
+                ;;
+            --dry-run) BS_SSHD_DRY_RUN=1 ;;
+        esac
+    done
+    utils::attempt sshd::init
+    sshd_wz::load_sections
+    sshd_wz::load_names
+    tui::init
+    sshd_wz::paint_all
+    local running=1 top top_before
+    while (( running )); do
+        if (( TUI_RESIZED == 1 )); then
+            tui::handle_resize
+            sshd_wz::paint_all
+        fi
+        tui::modal::draw_all
+        tui::render
+        tui::key_read
+
+        top_before="$(tui::modal::top)"
+        if [[ "${top_before}" == "edit" ]]; then
+            sshd_wz::handle_edit_key
+        elif [[ "${top_before}" == "confirm" ]]; then
+            sshd_wz::handle_confirm_key
+        elif [[ "${top_before}" == "matchcrit" ]]; then
+            sshd_wz::handle_match_key
+        elif is::not_empty "${top_before}"; then
+            case "${TUI_KEY}" in
+                ENTER|ESC|q|Q) tui::modal::close ;;
+                *) : ;;
+            esac
+        else
+            sshd_wz::handle_view_key || running=0
+        fi
+        top="$(tui::modal::top)"
+        # Полная перерисовка нужна только когда модалка ЗАКРЫЛАСЬ: её пиксели
+        # надо стереть. При открытии база цела — модалка рисуется поверх.
+        # A full repaint is needed only when a modal CLOSED: its pixels must be
+        # erased. On open the base is intact — the modal draws over it.
+        if [[ "${top_before}" != "${top}" && -n "${top_before}" ]]; then
+            sshd_wz::paint_all
+        fi
+    done
+    tui::quit
+}
+
+if bs::is_main; then
+    main "$@"
+fi

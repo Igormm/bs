@@ -1,0 +1,49 @@
+# Резервные копии и временные файлы редакторов
+# Backup copies and editor temporary files
+*.bak
+*.autosave
+*.kate-swp
+*.swp
+*~
+
+# IDE
+# IDE
+.kdev4/
+.qodo/
+.idea/
+*.iml
+
+# OS / Операционные системы
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Логи и временные файлы / Logs and temp files
+*.log
+*.tmp
+*.temp
+
+# Дампы ядра и бинарные артефакты / Core dumps and binary artifacts
+*.core
+core.*
+!lib/network/vpn/core.sh
+
+# Локальные черновики / Local drafts (never committed)
+# Local promo/article drafts that should never be committed
+*.result.json
+*.standalone.sh
+
+# Локальные черновики / Local drafts (never committed)
+# Local promo/article drafts that should never be committed
+*_DRAFT.md
+PROMO_DRAFT.md
+
+# Личные заметки и статьи / Personal notes and articles
+.art/
+
+# Локальные справочники / Local reference books
+*.pdf
+review/
+
+# Модули lib/*/core.sh — код, а не дампы ядра / lib/*/core.sh modules are code, not core dumps
+!lib/**/core.sh
