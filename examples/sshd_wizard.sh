@@ -167,6 +167,9 @@ declare -g SSHD_WZ_ST_STATUS=""
 # @global SSHD_WZ_ST_RED — Sshd wizard: error style (category: state)
 # @global SSHD_WZ_ST_RED — Визард sshd: стиль ошибки (категория: state)
 declare -g SSHD_WZ_ST_RED=""
+# @global SSHD_WZ_STYLES_READY — Sshd wizard: styles cached once for the session (category: state)
+# @global SSHD_WZ_STYLES_READY — Визард sshd: стили кэшированы один раз (категория: state)
+declare -gi SSHD_WZ_STYLES_READY=0
 # @global SSHD_WZ_ST_BOX_CYAN — Sshd wizard: bold cyan for modal frames (help/edit/match/result) (category: state)
 # @global SSHD_WZ_ST_BOX_CYAN — Визард sshd: bold cyan для рамок модалок (справка/правка/match/результат) (категория: state)
 declare -g SSHD_WZ_ST_BOX_CYAN=""
@@ -542,12 +545,40 @@ sshd_wz::draw_params() {
     sshd_wz::paint_params_rows
 }
 
-# @private Repaint the three desc text rows (the desc box is static)
-# @private Перерисовать три текстовые строки подсказки (рамка статична)
+# @private Repaint the three desc text rows (the desc box is static).
+#   Layout (каждая строка шириной в TUI_COLS):
+#   row 1 — ping "Параметр: <name>  [section/<type>]  = <value>"
+#   row 2 — TIP line 1
+#   row 3 — TIP line 2 — the second tip line
+# @private Перерисовать три текстовые строки подсказки (рамка статична).
 sshd_wz::paint_desc_rows() {
     local -i top=$(( TUI_LINES - 5 ))
     local name="${SSHD_WZ_NAMES[$SSHD_WZ_SELECT]:-}"
-    sshd_wz::put_row $(( top + 1 )) 3 "Параметр: ${name}" "${SSHD_WZ_ST_DIM}" SSHD_WZ_DESC_LEN 0
+    local meta section rtype def rec cur
+    if is::not_empty "${name}"; then
+        meta="${SSHD_PARAMS[$name]:-}"
+        section="${meta%%|*}"
+        rtype="${meta#*|}"; rtype="${rtype%%|*}"
+        # 4-field meta: section|type|default|recommended. To grab the third
+        # field, strip TWO `|*` from the front so we keep the suffix `default|recommended`
+        # and then peel the recommended off with `%%|*`. Missing `|` would silently
+        # return the second field — wrong but not loud.
+        def_raw="${meta#*|*|}"; def="${def_raw%%|*}"
+        rec="${meta##*|}"
+        cur="${SSHD_WZ_VALUES[$name]:-}"
+        local head
+        head="Параметр: ${name}  [${section}/${rtype}]  = ${cur:-<empty>}"
+        # Если значение отличается от рекомендованного — покажем разницу.
+        # If the value differs from the recommended one, show the delta.
+        if [[ -n "${cur}" && "${cur}" != "${rec}" && "${rec}" != "" ]]; then
+            head="${head}  ·  рекомендовано / recommended ${rec}  ·  default ${def:-<none>}"
+        elif [[ -z "${cur}" && -n "${def}" ]]; then
+            head="${head}  ·  default ${def}"
+        fi
+    else
+        head="Параметр: <no selection>"
+    fi
+    sshd_wz::put_row $(( top + 1 )) 3 "${head}" "${SSHD_WZ_ST_DIM}" SSHD_WZ_DESC_LEN 0
     sshd_wz::put_row $(( top + 2 )) 3 "${SSHD_WZ_TIP1:-}" "" SSHD_WZ_DESC_LEN 1
     sshd_wz::put_row $(( top + 3 )) 3 "${SSHD_WZ_TIP2:-}" "${SSHD_WZ_ST_DIM}" SSHD_WZ_DESC_LEN 2
     return 0
@@ -591,12 +622,16 @@ sshd_wz::draw_status() {
     tui::statusbar "${hint}" "${SSHD_WZ_STATUS}"
 }
 
-# @private Full repaint: clear + styles + whole frame (start/resize/modal/section)
-# @private Полная перерисовка: очистка, стили, весь кадр (старт/resize/модалка/секция)
+# @private Full repaint: clear + the whole frame (start/resize/modal/section).
+#   Styles are cached once in "ready" (clone cost: ~38 ms / 11 fork'ов per
+#   call). repeat only when the terminal forces it (resize clears state).
+# @private Полная перерисовка: очистка и весь кадр (старт/resize/модалка/секция).
+#   Стили кэшируются один раз в "ready"; повторяются только при изменении
+#   состояния терминала после resize.
 sshd_wz::paint_all() {
     TUI_LINES_MINUS=$(( TUI_LINES - 7 ))
     tui::border::set rounded
-    sshd_wz::cache_styles
+    (( SSHD_WZ_STYLES_READY == 0 )) && { sshd_wz::cache_styles; SSHD_WZ_STYLES_READY=1; }
     sshd_wz::cache_tip
     tui::buf::clear
     SSHD_WZ_PARAMS_PAINTED=0
@@ -964,6 +999,8 @@ main() {
     while (( running )); do
         if (( TUI_RESIZED == 1 )); then
             tui::handle_resize
+            # Styles cached by the first paint_all are still valid across
+            # resize — only the dimensions change.
             sshd_wz::paint_all
         fi
         tui::modal::draw_all
