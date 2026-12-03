@@ -1444,21 +1444,28 @@ bs_obj_batch_add() {
   __bs_obj_ids="objB${__bs_obj_d}Ids"
   __bs_obj_vals="objB${__bs_obj_d}Vals"
   __bs_obj_out="objB${__bs_obj_d}Out"
+  __bs_obj_seen="objB${__bs_obj_d}Seen"
   bs_arr_new "$__bs_obj_ids"
   bs_arr_new "$__bs_obj_vals"
   bs_arr_new "$__bs_obj_out"
+  bs_map_clear "$__bs_obj_seen"
   __bs_obj_failed=0
 
   # Повторы проверяются отдельным проходом до проверки записи и вычислений:
   # один ID дважды не эквивалентен двум последовательным object::set.
+  # Маркер-словарь вместо линейного просмотра массива: O(1) на ID и O(n) всего,
+  # без массивов bash. Порядок остаётся в массиве ID для вычислений и применения.
   # Duplicates are checked in a separate pass before record validation or computation:
   # one ID twice is not equivalent to two sequential object::set calls.
+  # A marker map replaces the linear array scan: O(1) per ID, O(n) total, no Bash
+  # arrays. Ordering stays in the ID array for computation and application.
   for __bs_obj_id in "$@"; do
-    if bs_arr_contains "$__bs_obj_ids" "$__bs_obj_id"; then
+    if bs_map_has "$__bs_obj_seen" "$__bs_obj_id"; then
       printf 'bs_obj: duplicate object ID: %s\n' "$__bs_obj_id" >&2
       __bs_obj_failed=2
       break
     fi
+    bs_map_set "$__bs_obj_seen" "$__bs_obj_id" 1
     bs_arr_push "$__bs_obj_ids" "$__bs_obj_id"
   done
 
@@ -1509,6 +1516,7 @@ bs_obj_batch_add() {
       eval "__bs_obj_baid_${__bs_obj_d}=\${__bs_obj_ids}"
       eval "__bs_obj_bav_${__bs_obj_d}=\${__bs_obj_vals}"
       eval "__bs_obj_bao_${__bs_obj_d}=\${__bs_obj_out}"
+      eval "__bs_obj_bas_${__bs_obj_d}=\${__bs_obj_seen}"
       eval "__bs_obj_ban_${__bs_obj_d}=\${__bs_obj_bn}"
       eval "__bs_obj_baf_${__bs_obj_d}=\${__bs_obj_field}"
       eval "__bs_obj_bad_${__bs_obj_d}=\${__bs_obj_delta}"
@@ -1522,6 +1530,7 @@ bs_obj_batch_add() {
       eval "__bs_obj_ids=\${__bs_obj_baid_${__bs_obj_d}}"
       eval "__bs_obj_vals=\${__bs_obj_bav_${__bs_obj_d}}"
       eval "__bs_obj_out=\${__bs_obj_bao_${__bs_obj_d}}"
+      eval "__bs_obj_seen=\${__bs_obj_bas_${__bs_obj_d}}"
       eval "__bs_obj_bn=\${__bs_obj_ban_${__bs_obj_d}}"
       eval "__bs_obj_field=\${__bs_obj_baf_${__bs_obj_d}}"
       eval "__bs_obj_delta=\${__bs_obj_bad_${__bs_obj_d}}"
@@ -1537,6 +1546,7 @@ bs_obj_batch_add() {
   bs_arr_clear "$__bs_obj_ids"
   bs_arr_clear "$__bs_obj_vals"
   bs_arr_clear "$__bs_obj_out"
+  bs_map_clear "$__bs_obj_seen"
   __bs_obj_d=$((__bs_obj_d - 1))
   return "$__bs_obj_failed"
 }
