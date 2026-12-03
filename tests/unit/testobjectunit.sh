@@ -20,6 +20,8 @@ test_loaded_via_load() {
     testframework::assert_command 'declare -f bs_obj_new >/dev/null' "load core/object defines bs_obj_new"
     testframework::assert_command 'declare -f object::new >/dev/null' "the object::new alias exists in bash"
     testframework::assert_command 'declare -f object::equal >/dev/null' "the object::equal alias exists in bash"
+    testframework::assert_command 'declare -f object::batch_add >/dev/null' "batch_add alias exists"
+    testframework::assert_command 'declare -f object::backend >/dev/null' "backend alias exists"
     testframework::assert_command 'bs_load_is_loaded core/object' "the loader marks core/object as loaded"
 }
 

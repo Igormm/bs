@@ -1,7 +1,7 @@
 #!/bin/sh
 # shellcheck shell=sh
 # @shell posix — валидный POSIX sh: классы и объекты на словарях core/data.sh, без массивов, declare, nameref, ${!x} и [[ ]] / valid POSIX sh: classes and objects on the maps of core/data.sh, no arrays, declare, namerefs, ${!x} or [[ ]]
-# @tier core — builtins only; works everywhere
+# @tier core — операции с объектами на встроенных командах; нативный путь опционально использует obj и POSIX head, ни то ни другое не обязательно в рантайме / object operations use builtins; the native path optionally probes obj and POSIX head, neither is a runtime requirement
 # @depends core/data
 #
 # core/object.sh — переносимая объектная модель: классы, экземпляры, методы
@@ -1074,6 +1074,483 @@ bs_obj_equal() {
   [ "$__bs_obj_eqok" = 1 ]
 }
 
+# Пакетное сложение / Batch addition
+#
+# Целые проверяются и складываются СТРОКАМИ десятичных цифр, а не через $(( )):
+# арифметика оболочек не переносима для 64 бит (mksh считает в 32 битах, ksh93 —
+# в плавающей точке, zsh обрезает числа длиннее 18 цифр, bash/dash заворачивают
+# переполнение). Только строковый разбор даёт одинаковые границы INT64 во всех
+# оболочках яруса posix. Арифметика оболочек ниже — лишь над отдельными цифрами
+# (0..19), что безопасно везде. / Integers are validated and added as decimal
+# digit STRINGS, not through $(( )): shell arithmetic is not portable for 64 bits
+# (mksh computes in 32 bits, ksh93 in floating point, zsh truncates numbers longer
+# than 18 digits, bash/dash wrap overflow). Only string parsing gives the same
+# INT64 boundaries in every posix-tier shell. The shell arithmetic below is on
+# single digits (0..19) only, which is safe everywhere.
+
+# @private
+# @description Целое в десятичной записи (знак и цифры, без ведущих нулей после нормализации) /
+#   A decimal integer (sign and digits; no leading zeros after normalization)
+# @param $1 string / строка
+# @returns 0 целое / integer / 1 не целое / not an integer
+bs_obj__is_int() {
+  __bs_obj_int=${1-}
+  case "$__bs_obj_int" in ''|*[!0-9+-]*) return 1 ;; esac
+  case "$__bs_obj_int" in
+    -*|+*) __bs_obj_digits=${__bs_obj_int#?} ;;
+    *) __bs_obj_digits=$__bs_obj_int ;;
+  esac
+  case "$__bs_obj_digits" in ''|*[!0-9]*) return 1 ;; esac
+  return 0
+}
+
+# @private
+# @description Каноническая десятичная строка: убрать «+», ведущие нули, «-0» → «0»;
+#   результат в __bs_obj_dec / Canonical decimal string: drop "+", leading zeros,
+#   "-0" → "0"; the result is in __bs_obj_dec
+# @param $1 string / строка
+bs_obj__decimal() {
+  __bs_obj_dec=${1-}
+  __bs_obj_sign=''
+  case "$__bs_obj_dec" in
+    -*) __bs_obj_sign=-; __bs_obj_dec=${__bs_obj_dec#-} ;;
+    +*) __bs_obj_dec=${__bs_obj_dec#+} ;;
+  esac
+  # Весь префикс нулей удаляется одним развёртыванием параметров: внутреннее
+  # %%[!0]* оставляет нули перед первой ненулевой цифрой, внешнее # их срезает.
+  # The whole zero prefix is removed by one parameter expansion: the inner
+  # %%[!0]* leaves the zeroes before the first nonzero digit and the outer # strips them.
+  __bs_obj_dec=${__bs_obj_dec#"${__bs_obj_dec%%[!0]*}"}
+  [ -n "$__bs_obj_dec" ] || __bs_obj_dec=0
+  # Ноль не имеет знака: «-0» и «+0» канонизируются в «0» / Zero has no sign:
+  # "-0" and "+0" canonicalize to "0"
+  if [ "$__bs_obj_dec" = 0 ]; then __bs_obj_sign=''; fi
+  __bs_obj_dec=${__bs_obj_sign}${__bs_obj_dec}
+}
+
+# @private
+# @description Сравнить две неотрицательные цифровые строки без ведущих нулей;
+#   итог в __bs_obj_mcmp: lt / eq / gt / Compare two non-negative digit strings
+#   without leading zeros; the verdict is in __bs_obj_mcmp: lt / eq / gt
+# @param $1 a / a
+# @param $2 b / b
+bs_obj__mag_cmp() {
+  __bs_obj_ma=$1
+  __bs_obj_mb=$2
+  if [ "${#__bs_obj_ma}" -lt "${#__bs_obj_mb}" ]; then __bs_obj_mcmp=lt; return 0; fi
+  if [ "${#__bs_obj_ma}" -gt "${#__bs_obj_mb}" ]; then __bs_obj_mcmp=gt; return 0; fi
+  while [ -n "$__bs_obj_ma" ]; do
+    __bs_obj_ca=${__bs_obj_ma%"${__bs_obj_ma#?}"}
+    __bs_obj_cb=${__bs_obj_mb%"${__bs_obj_mb#?}"}
+    if [ "$__bs_obj_ca" -lt "$__bs_obj_cb" ]; then __bs_obj_mcmp=lt; return 0; fi
+    if [ "$__bs_obj_ca" -gt "$__bs_obj_cb" ]; then __bs_obj_mcmp=gt; return 0; fi
+    __bs_obj_ma=${__bs_obj_ma#?}
+    __bs_obj_mb=${__bs_obj_mb#?}
+  done
+  __bs_obj_mcmp=eq
+}
+
+# @private
+# @description Перевернуть строку; результат в __bs_obj_rv / Reverse a string; the result is in __bs_obj_rv
+# @param $1 string / строка
+bs_obj__rev() {
+  __bs_obj_rv=''
+  __bs_obj_rt=${1-}
+  while [ -n "$__bs_obj_rt" ]; do
+    __bs_obj_rv="${__bs_obj_rt%"${__bs_obj_rt#?}"}${__bs_obj_rv}"
+    __bs_obj_rt=${__bs_obj_rt#?}
+  done
+}
+
+# @private
+# @description Сложить две неотрицательные цифровые строки; сумма в __bs_obj_msum /
+#   Add two non-negative digit strings; the sum is in __bs_obj_msum
+# @param $1 a / a
+# @param $2 b / b
+bs_obj__mag_add() {
+  bs_obj__rev "$1"; __bs_obj_ra=$__bs_obj_rv
+  bs_obj__rev "$2"; __bs_obj_rb=$__bs_obj_rv
+  __bs_obj_carry=0
+  __bs_obj_msum=''
+  while [ -n "$__bs_obj_ra" ] || [ -n "$__bs_obj_rb" ] || [ "$__bs_obj_carry" != 0 ]; do
+    __bs_obj_da=0
+    __bs_obj_db=0
+    if [ -n "$__bs_obj_ra" ]; then
+      __bs_obj_da=${__bs_obj_ra%"${__bs_obj_ra#?}"}
+      __bs_obj_ra=${__bs_obj_ra#?}
+    fi
+    if [ -n "$__bs_obj_rb" ]; then
+      __bs_obj_db=${__bs_obj_rb%"${__bs_obj_rb#?}"}
+      __bs_obj_rb=${__bs_obj_rb#?}
+    fi
+    __bs_obj_s=$((__bs_obj_da + __bs_obj_db + __bs_obj_carry))
+    __bs_obj_carry=$((__bs_obj_s / 10))
+    __bs_obj_msum="$((__bs_obj_s % 10))${__bs_obj_msum}"
+  done
+  [ -n "$__bs_obj_msum" ] || __bs_obj_msum=0
+}
+
+# @private
+# @description Вычесть b из a (a >= b), обе неотрицательные цифровые строки;
+#   разность в __bs_obj_mdiff / Subtract b from a (a >= b), both non-negative digit
+#   strings; the difference is in __bs_obj_mdiff
+# @param $1 a (>= b) / a (>= b)
+# @param $2 b / b
+bs_obj__mag_sub() {
+  bs_obj__rev "$1"; __bs_obj_ra=$__bs_obj_rv
+  bs_obj__rev "$2"; __bs_obj_rb=$__bs_obj_rv
+  __bs_obj_borrow=0
+  __bs_obj_mdiff=''
+  while [ -n "$__bs_obj_ra" ]; do
+    __bs_obj_da=${__bs_obj_ra%"${__bs_obj_ra#?}"}
+    __bs_obj_ra=${__bs_obj_ra#?}
+    __bs_obj_db=0
+    if [ -n "$__bs_obj_rb" ]; then
+      __bs_obj_db=${__bs_obj_rb%"${__bs_obj_rb#?}"}
+      __bs_obj_rb=${__bs_obj_rb#?}
+    fi
+    __bs_obj_md=$((__bs_obj_da - __bs_obj_db - __bs_obj_borrow))
+    if [ "$__bs_obj_md" -lt 0 ]; then
+      __bs_obj_md=$((__bs_obj_md + 10))
+      __bs_obj_borrow=1
+    else
+      __bs_obj_borrow=0
+    fi
+    __bs_obj_mdiff="${__bs_obj_md}${__bs_obj_mdiff}"
+  done
+  while [ -n "$__bs_obj_mdiff" ] && [ "${__bs_obj_mdiff#0}" != "$__bs_obj_mdiff" ]; do
+    __bs_obj_mdiff=${__bs_obj_mdiff#0}
+  done
+  [ -n "$__bs_obj_mdiff" ] || __bs_obj_mdiff=0
+}
+
+# @private
+# @description Каноническая строка в границах signed 64-bit (статус) / Whether a
+#   canonical string is within the signed 64-bit range (status)
+# @param $1 canonical decimal / каноническая десятичная строка
+# @returns 0 в диапазоне / in range / 1 вне диапазона / out of range
+bs_obj__in_range() {
+  __bs_obj_rs=${1-}
+  __bs_obj_rneg=0
+  case "$__bs_obj_rs" in
+    -*) __bs_obj_rneg=1; __bs_obj_rs=${__bs_obj_rs#-} ;;
+  esac
+  if [ "$__bs_obj_rneg" = 1 ]; then
+    bs_obj__mag_cmp "$__bs_obj_rs" 9223372036854775808
+  else
+    bs_obj__mag_cmp "$__bs_obj_rs" 9223372036854775807
+  fi
+  [ "$__bs_obj_mcmp" = gt ] && return 1
+  return 0
+}
+
+# @private
+# @description Проверенное сложение signed 64-bit на канонических строках: явные
+#   границы INT64_MAX=9223372036854775807 / INT64_MIN=-9223372036854775808 до любой
+#   арифметики; сумма в __bs_obj_sum / Checked signed 64-bit addition on canonical
+#   strings: explicit INT64_MAX=9223372036854775807 / INT64_MIN=-9223372036854775808
+#   boundaries before any arithmetic; the sum is in __bs_obj_sum
+# @param $1 a / a
+# @param $2 b / b
+# @returns 0 ok, сумма в __bs_obj_sum / ok, sum in __bs_obj_sum / 2 переполнение или вне диапазона / overflow or out of range
+bs_obj__add_i64() {
+  bs_obj__is_int "${1-}" || return 2
+  bs_obj__is_int "${2-}" || return 2
+  bs_obj__decimal "$1"; __bs_obj_a=$__bs_obj_dec
+  bs_obj__decimal "$2"; __bs_obj_b=$__bs_obj_dec
+  bs_obj__in_range "$__bs_obj_a" || return 2
+  bs_obj__in_range "$__bs_obj_b" || return 2
+  __bs_obj_aneg=0
+  __bs_obj_amag=$__bs_obj_a
+  case "$__bs_obj_amag" in
+    -*) __bs_obj_aneg=1; __bs_obj_amag=${__bs_obj_amag#-} ;;
+  esac
+  __bs_obj_bneg=0
+  __bs_obj_bmag=$__bs_obj_b
+  case "$__bs_obj_bmag" in
+    -*) __bs_obj_bneg=1; __bs_obj_bmag=${__bs_obj_bmag#-} ;;
+  esac
+  if [ "$__bs_obj_aneg" = "$__bs_obj_bneg" ]; then
+    bs_obj__mag_add "$__bs_obj_amag" "$__bs_obj_bmag"
+    __bs_obj_sum=$__bs_obj_msum
+    if [ "$__bs_obj_aneg" = 1 ]; then __bs_obj_sum="-${__bs_obj_sum}"; fi
+    bs_obj__decimal "$__bs_obj_sum"; __bs_obj_sum=$__bs_obj_dec
+    bs_obj__in_range "$__bs_obj_sum" || return 2
+  else
+    bs_obj__mag_cmp "$__bs_obj_amag" "$__bs_obj_bmag"
+    if [ "$__bs_obj_mcmp" = eq ]; then
+      __bs_obj_sum=0
+    elif [ "$__bs_obj_mcmp" = gt ]; then
+      bs_obj__mag_sub "$__bs_obj_amag" "$__bs_obj_bmag"
+      __bs_obj_sum=$__bs_obj_mdiff
+      if [ "$__bs_obj_aneg" = 1 ]; then __bs_obj_sum="-${__bs_obj_sum}"; fi
+    else
+      bs_obj__mag_sub "$__bs_obj_bmag" "$__bs_obj_amag"
+      __bs_obj_sum=$__bs_obj_mdiff
+      if [ "$__bs_obj_bneg" = 1 ]; then __bs_obj_sum="-${__bs_obj_sum}"; fi
+    fi
+    bs_obj__decimal "$__bs_obj_sum"; __bs_obj_sum=$__bs_obj_dec
+  fi
+  return 0
+}
+
+# @description Backend пакетного сложения: «obj», только если BS_OBJ_BACKEND —
+#   абсолютный путь к обычному исполняемому файлу; иначе «shell». Каталог или
+#   относительный путь backend'ом не считаются. / The batch-addition backend:
+#   "obj" only when BS_OBJ_BACKEND is an absolute path to a regular executable
+#   file; otherwise "shell". A directory or a relative path is not a backend.
+# @stdout obj | shell
+bs_obj_backend() {
+  case ${BS_OBJ_BACKEND:-} in
+    /*) if [ -f "$BS_OBJ_BACKEND" ] && [ -x "$BS_OBJ_BACKEND" ]; then printf 'obj\n'; return 0; fi ;;
+  esac
+  printf 'shell\n'
+}
+
+# @private
+# @description Вычислить batch через OBJ1 helper в массив результатов вызывающего;
+#   успех только после полной проверки кадрирования, количества и диапазона всех строк.
+#   Не менять __bs_obj_d: черновики уже принадлежат вызывающему batch_add.
+#   Compute the batch through the OBJ1 helper into the caller's result array;
+#   success requires valid framing, count and range for every line. Do not change
+#   __bs_obj_d: the scratch arrays already belong to the calling batch_add.
+# @returns 0 ok / 1 helper недоступен, отказал или дал плохой результат / unavailable, failed or malformed
+bs_obj__batch_compute_native() {
+  # Необязательный POSIX head ограничивает поток ДО захвата: произвольный вывод
+  # helper'а не буферизуется целиком. Нет head — сразу fallback.
+  # Optional POSIX head bounds the stream BEFORE capture: arbitrary helper output
+  # is never buffered whole. No head means immediate fallback.
+  command -v head >/dev/null 2>&1 || return 1
+  __bs_obj_native_limit=$((__bs_obj_bn * 21 + 64))
+  # Командная подстановка срезает конечные переводы строк. Sentinel без своего
+  # перевода строки сохраняет кадр helper'а; статус helper'а записан в sentinel,
+  # поэтому strict mode не прерывает управление до решения о fallback. Поток
+  # helper+sentinel проходит через head -c; обрезанный sentinel не пройдёт проверку.
+  # Command substitution cuts trailing newlines. A sentinel without its own final
+  # newline preserves the helper framing; the helper status is encoded in it so
+  # strict mode cannot bypass the fallback decision. The helper+sentinel stream
+  # passes through head -c; a truncated sentinel fails the check below.
+  if __bs_obj_native_capture=$(
+    {
+      if {
+        printf 'OBJ1\n%s\n' "$__bs_obj_bn"
+        __bs_obj_native_input_i=0
+        while [ "$__bs_obj_native_input_i" -lt "$__bs_obj_bn" ]; do
+          bs_data_get_at "$__bs_obj_vals" "$__bs_obj_native_input_i"
+          printf '%s %s\n' "$__bs_dat_cur" "$__bs_obj_delta"
+          __bs_obj_native_input_i=$((__bs_obj_native_input_i + 1))
+        done
+      } | "${BS_OBJ_BACKEND:-}" add 2>/dev/null; then
+        __bs_obj_native_status=0
+      else
+        __bs_obj_native_status=$?
+      fi
+      printf '\n__BS_OBJ_NATIVE_END__:%s' "$__bs_obj_native_status"
+    } | head -c "$__bs_obj_native_limit"
+  ); then
+    :
+  else
+    return 1
+  fi
+
+  __bs_obj_native_suffix=${__bs_obj_native_capture##*"
+"}
+  [ "$__bs_obj_native_suffix" = '__BS_OBJ_NATIVE_END__:0' ] || return 1
+  # Убрать ровно sentinel и один separator newline перед ним. Остаток — stdout
+  # helper'а без изменений, включая отсутствие или лишние конечные переводы строк.
+  # Remove exactly the sentinel and its one separator newline. The remainder is
+  # the helper's stdout unchanged, including missing or extra final newlines.
+  __bs_obj_native_payload=${__bs_obj_native_capture%"
+$__bs_obj_native_suffix"}
+  [ "${#__bs_obj_native_payload}" -le $((__bs_obj_bn * 21)) ] || return 1
+  case "$__bs_obj_native_payload" in
+    *"
+") ;;
+    *) return 1 ;;
+  esac
+  __bs_obj_native_text=${__bs_obj_native_payload%"
+"}
+  case "$__bs_obj_native_text" in
+    *"
+
+"*|"
+"*|*"
+") return 1 ;;
+  esac
+
+  bs_arr_from_lines "$__bs_obj_out" "$__bs_obj_native_text" || return 1
+  bs_data_len_of "$__bs_obj_out"
+  [ "$__bs_dat_n" -eq "$__bs_obj_bn" ] || return 1
+  __bs_obj_native_i=0
+  while [ "$__bs_obj_native_i" -lt "$__bs_obj_bn" ]; do
+    bs_data_get_at "$__bs_obj_out" "$__bs_obj_native_i"
+    __bs_obj_native_result=$__bs_dat_cur
+    bs_obj__is_int "$__bs_obj_native_result" || return 1
+    bs_obj__decimal "$__bs_obj_native_result"
+    bs_obj__add_i64 "$__bs_obj_dec" 0 || return 1
+    bs_data_put_at "$__bs_obj_out" "$__bs_obj_native_i" "$__bs_obj_sum" || return 1
+    __bs_obj_native_i=$((__bs_obj_native_i + 1))
+  done
+  return 0
+}
+
+# @private
+# @description Единственная фаза shell-арифметики: сложить собранные значения с
+#   дельтой в массив результатов вызывающего; при переполнении вернуть 2, ничего
+#   не применяя / The only shell-arithmetic phase: add the gathered values to the
+#   delta into the caller's result array; on overflow return 2 without applying
+#   anything
+# @returns 0 ok / 2 переполнение / overflow
+bs_obj__batch_compute_shell() {
+  bs_arr_clear "$__bs_obj_out"
+  __bs_obj_i=0
+  while [ "$__bs_obj_i" -lt "$__bs_obj_bn" ]; do
+    bs_data_get_at "$__bs_obj_vals" "$__bs_obj_i"
+    bs_obj__add_i64 "$__bs_dat_cur" "$__bs_obj_delta" || return 2
+    bs_arr_push "$__bs_obj_out" "$__bs_obj_sum"
+    __bs_obj_i=$((__bs_obj_i + 1))
+  done
+  return 0
+}
+
+# @description Пакетно прибавить целую дельту к простому целому полю нескольких объектов:
+#   сначала проверяются ВСЕ записи (уникальность ID, живость, поле, целое, диапазон),
+#   затем считаются все результаты, и только потом применяются через bs_obj_set.
+#   Ошибки проверки и вычисления атомарны. После начала применения работает обычная
+#   семантика bs_obj_set (наблюдатели и вложенные изменения); отката уже применённых
+#   записей нет. Приватные, readonly и свойства отвергаются (3).
+#   Add an integer delta to a plain integer field of several objects in one batch:
+#   FIRST every record is validated (unique ID, liveness, field, integer, range), THEN
+#   all results are computed, and only then applied through bs_obj_set. Validation and
+#   computation errors are atomic. Once application starts, normal bs_obj_set semantics
+#   apply (watchers and nested changes); already applied writes are not rolled back.
+#   Private, readonly and property fields are refused (3).
+# @param $1 field / поле
+# @param $2 delta (integer) / дельта (целое)
+# @param $@ object IDs / ID объектов
+# @returns 0 ok / 1 нет объекта или поля / no object or field / 2 плохой аргумент, повтор ID, не целое или переполнение / bad argument, duplicate ID, non-integer or overflow / 3 приватное, readonly или свойство / private, readonly or property
+bs_obj_batch_add() {
+  [ $# -ge 2 ] || return 2
+  __bs_obj_field=$1
+  __bs_obj_delta=$2
+  shift 2
+  bs_obj__name "$__bs_obj_field" || return 2
+  bs_obj__is_int "$__bs_obj_delta" || return 2
+  bs_obj__decimal "$__bs_obj_delta"; __bs_obj_delta=$__bs_obj_dec
+  bs_obj__add_i64 "$__bs_obj_delta" 0 || return 2
+  [ $# -gt 0 ] || return 0
+
+  __bs_obj_d=$((__bs_obj_d + 1))
+  __bs_obj_ids="objB${__bs_obj_d}Ids"
+  __bs_obj_vals="objB${__bs_obj_d}Vals"
+  __bs_obj_out="objB${__bs_obj_d}Out"
+  __bs_obj_seen="objB${__bs_obj_d}Seen"
+  bs_arr_new "$__bs_obj_ids"
+  bs_arr_new "$__bs_obj_vals"
+  bs_arr_new "$__bs_obj_out"
+  bs_map_clear "$__bs_obj_seen"
+  __bs_obj_failed=0
+
+  # Повторы проверяются отдельным проходом до проверки записи и вычислений:
+  # один ID дважды не эквивалентен двум последовательным object::set.
+  # Маркер-словарь вместо линейного просмотра массива: O(1) на ID и O(n) всего,
+  # без массивов bash. Порядок остаётся в массиве ID для вычислений и применения.
+  # Duplicates are checked in a separate pass before record validation or computation:
+  # one ID twice is not equivalent to two sequential object::set calls.
+  # A marker map replaces the linear array scan: O(1) per ID, O(n) total, no Bash
+  # arrays. Ordering stays in the ID array for computation and application.
+  for __bs_obj_id in "$@"; do
+    if bs_map_has "$__bs_obj_seen" "$__bs_obj_id"; then
+      printf 'bs_obj: duplicate object ID: %s\n' "$__bs_obj_id" >&2
+      __bs_obj_failed=2
+      break
+    fi
+    bs_map_set "$__bs_obj_seen" "$__bs_obj_id" 1
+    bs_arr_push "$__bs_obj_ids" "$__bs_obj_id"
+  done
+
+  if [ "$__bs_obj_failed" -eq 0 ]; then
+    for __bs_obj_id in "$@"; do
+      bs_obj_alive "$__bs_obj_id" || { __bs_obj_failed=1; break; }
+      bs_map_get_to "objI${__bs_obj_id#o}" class __bs_obj_bc || { __bs_obj_failed=1; break; }
+      if bs_obj__lookup "$__bs_obj_bc" pr "$__bs_obj_field" ||
+         bs_obj__lookup "$__bs_obj_bc" ro "$__bs_obj_field" ||
+         bs_obj__lookup "$__bs_obj_bc" p "$__bs_obj_field"; then
+        __bs_obj_failed=3; break
+      fi
+      bs_obj__lookup "$__bs_obj_bc" f "$__bs_obj_field" || { __bs_obj_failed=1; break; }
+      bs_map_get_to "objI${__bs_obj_id#o}" "$__bs_obj_field" __bs_obj_bv || { __bs_obj_failed=1; break; }
+      bs_obj__is_int "$__bs_obj_bv" || { __bs_obj_failed=2; break; }
+      bs_obj__decimal "$__bs_obj_bv"; __bs_obj_value=$__bs_obj_dec
+      bs_obj__add_i64 "$__bs_obj_value" 0 || { __bs_obj_failed=2; break; }
+      bs_arr_push "$__bs_obj_vals" "$__bs_obj_value"
+    done
+  fi
+
+  if [ "$__bs_obj_failed" -eq 0 ]; then
+    bs_data_len_of "$__bs_obj_ids"; __bs_obj_bn=$__bs_dat_n
+    # Нативный backend заменяет только вычисление. Любой отказ или плохой кадр
+    # приводит к полному shell-пересчёту до первой записи в объекты.
+    # The native backend replaces only computation. Any failure or malformed frame
+    # triggers a complete shell recomputation before the first object write.
+    if [ "$(bs_obj_backend)" = obj ] && bs_obj__batch_compute_native; then
+      :
+    else
+      bs_obj__batch_compute_shell || __bs_obj_failed=$?
+    fi
+  fi
+
+  if [ "$__bs_obj_failed" -eq 0 ]; then
+    __bs_obj_i=0
+    while [ "$__bs_obj_i" -lt "$__bs_obj_bn" ]; do
+      bs_data_get_at "$__bs_obj_ids" "$__bs_obj_i"; __bs_obj_apply_id=$__bs_dat_cur
+      bs_data_get_at "$__bs_obj_out" "$__bs_obj_i"; __bs_obj_apply_value=$__bs_dat_cur
+      # Наблюдатель — пользовательский код: он может вложить свой bs_obj_batch_add,
+      # который затрёт индекс, имена черновиков, счётчик, поле, дельту и статус. Весь
+      # контекст сохраняется по глубине и возвращается после вызова (как у других обратных вызовов).
+      # The watcher is user code: it may nest its own bs_obj_batch_add, which clobbers
+      # the index, the scratch names, the count, the field, the delta and the status.
+      # The whole context is saved by depth and taken back after the call (as for the
+      # model's other callbacks).
+      eval "__bs_obj_bai_${__bs_obj_d}=\${__bs_obj_i}"
+      eval "__bs_obj_baid_${__bs_obj_d}=\${__bs_obj_ids}"
+      eval "__bs_obj_bav_${__bs_obj_d}=\${__bs_obj_vals}"
+      eval "__bs_obj_bao_${__bs_obj_d}=\${__bs_obj_out}"
+      eval "__bs_obj_bas_${__bs_obj_d}=\${__bs_obj_seen}"
+      eval "__bs_obj_ban_${__bs_obj_d}=\${__bs_obj_bn}"
+      eval "__bs_obj_baf_${__bs_obj_d}=\${__bs_obj_field}"
+      eval "__bs_obj_bad_${__bs_obj_d}=\${__bs_obj_delta}"
+      eval "__bs_obj_bafail_${__bs_obj_d}=\${__bs_obj_failed}"
+      if bs_obj_set "$__bs_obj_apply_id" "$__bs_obj_field" "$__bs_obj_apply_value"; then
+        __bs_obj_barc=0
+      else
+        __bs_obj_barc=$?
+      fi
+      eval "__bs_obj_i=\${__bs_obj_bai_${__bs_obj_d}}"
+      eval "__bs_obj_ids=\${__bs_obj_baid_${__bs_obj_d}}"
+      eval "__bs_obj_vals=\${__bs_obj_bav_${__bs_obj_d}}"
+      eval "__bs_obj_out=\${__bs_obj_bao_${__bs_obj_d}}"
+      eval "__bs_obj_seen=\${__bs_obj_bas_${__bs_obj_d}}"
+      eval "__bs_obj_bn=\${__bs_obj_ban_${__bs_obj_d}}"
+      eval "__bs_obj_field=\${__bs_obj_baf_${__bs_obj_d}}"
+      eval "__bs_obj_delta=\${__bs_obj_bad_${__bs_obj_d}}"
+      eval "__bs_obj_failed=\${__bs_obj_bafail_${__bs_obj_d}}"
+      if [ "$__bs_obj_barc" -ne 0 ]; then
+        __bs_obj_failed=$__bs_obj_barc
+        break
+      fi
+      __bs_obj_i=$((__bs_obj_i + 1))
+    done
+  fi
+
+  bs_arr_clear "$__bs_obj_ids"
+  bs_arr_clear "$__bs_obj_vals"
+  bs_arr_clear "$__bs_obj_out"
+  bs_map_clear "$__bs_obj_seen"
+  __bs_obj_d=$((__bs_obj_d - 1))
+  return "$__bs_obj_failed"
+}
+
 # Псевдонимы object::* — только в bash и zsh / The object::* aliases — bash and zsh only
 bs_shell_alias bs_obj_class object::class
 bs_shell_alias bs_obj_field object::field
@@ -1108,3 +1585,5 @@ bs_shell_alias bs_obj_type_set object::type_set
 bs_shell_alias bs_obj_type_call object::type_call
 bs_shell_alias bs_obj_same object::same
 bs_shell_alias bs_obj_equal object::equal
+bs_shell_alias bs_obj_backend object::backend
+bs_shell_alias bs_obj_batch_add object::batch_add
