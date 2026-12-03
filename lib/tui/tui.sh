@@ -326,13 +326,33 @@ tui::put() {
   done
 }
 
+# @private Repeat a character into a variable WITHOUT a subshell: printf -v pads
+# with spaces, then each space becomes the character. $(str::repeat …) forks a
+# process per call, which dominated TUI frame time / Повторить символ в переменную
+# БЕЗ подоболочки: printf -v набивает пробелы, затем каждый пробел заменяется
+# символом. $(str::repeat …) порождает процесс на каждый вызов и съедал время кадра
+# @param $1 char, $2 count, $3 output variable name
+tui::__repeat() {
+  local -n __tui_rep_out="$3"
+  local -i __tui_rep_n="$2"
+  if (( __tui_rep_n <= 0 )); then
+    __tui_rep_out=""
+    return 0
+  fi
+  printf -v __tui_rep_out '%*s' "${__tui_rep_n}" ''
+  __tui_rep_out="${__tui_rep_out// /$1}"
+  return 0
+}
+
 # @description Fill a rectangle / Залить прямоугольник.
 # @param $1 row, $2 col, $3 width, $4 height, $5 [char], $6 [style]
 tui::fill() {
   local -r r="$1" c="$2" w="$3" h="$4" ch="${5:- }" style="${6-}"
   local -i i j
+  local __fill_line
+  tui::__repeat "${ch}" "${w}" __fill_line
   for (( j = 0; j < h; j++ )); do
-    tui::put "$(( r + j ))" "${c}" "$(str::repeat "${ch}" "${w}")" "${style}"
+    tui::put "$(( r + j ))" "${c}" "${__fill_line}" "${style}"
   done
 }
 
@@ -636,13 +656,16 @@ tui::box() {
   local -i fill=$(( w - 3 ))
   is::not_empty "${shown_title}" && fill=$(( w - ${#shown_title} - 5 ))
   (( fill < 0 )) && fill=0
-  top+="$(str::repeat "${TUI_BORDER_H}" "${fill}")${TUI_BORDER_TR}"
+  local __box_rep
+  tui::__repeat "${TUI_BORDER_H}" "${fill}" __box_rep
+  top+="${__box_rep}${TUI_BORDER_TR}"
   tui::put "${r}" "${c}" "${top}" "${style}"
   for (( i = 1; i < h - 1; i++ )); do
     tui::put "$(( r + i ))" "${c}" "${TUI_BORDER_V}" "${style}"
     tui::put "$(( r + i ))" "$(( c + w - 1 ))" "${TUI_BORDER_V}" "${style}"
   done
-  tui::put "$(( r + h - 1 ))" "${c}" "${TUI_BORDER_BL}$(str::repeat "${TUI_BORDER_H}" $(( w - 2 )))${TUI_BORDER_BR}" "${style}"
+  tui::__repeat "${TUI_BORDER_H}" "$(( w - 2 ))" __box_rep
+  tui::put "$(( r + h - 1 ))" "${c}" "${TUI_BORDER_BL}${__box_rep}${TUI_BORDER_BR}" "${style}"
 }
 
 # @description Text with clipping / Текст с обрезкой.
@@ -759,7 +782,10 @@ tui::progress() {
   local -i filled=$(( pct * (w - 8) / 100 ))
   local bar_style
   bar_style="$(tui::style green)"
-  tui::put "${r}" "${c}" "[$(str::repeat "█" ${filled})$(str::repeat "░" $(( w - 8 - filled )))]" "${bar_style}"
+  local __bar_a __bar_b
+  tui::__repeat "█" "${filled}" __bar_a
+  tui::__repeat "░" "$(( w - 8 - filled ))" __bar_b
+  tui::put "${r}" "${c}" "[${__bar_a}${__bar_b}]" "${bar_style}"
   tui::put "${r}" "$(( c + w - 7 ))" "$(printf '%3d%%' "${pct}")" ""
 }
 

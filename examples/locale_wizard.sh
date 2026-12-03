@@ -1,5 +1,16 @@
 #!/usr/bin/env bs
 # shellcheck shell=bash
+# @tier shell=bash4 host=zsh backend=x11,wayland compositor=hyprland
+# tier: shell/bash4 · host/zsh · backend/x11 · backend/wayland · compositor/hyprland
+#
+# Tier layout / Раскладка ярусов (namespaced, not one flat list):
+#   shell       bash4 — body uses `local -n`, `${v,,}`, `declare -A`; zsh is
+#               supported as a HOST through `bs` (the trampoline runs lib code
+#               in bash), not as a direct interpreter of this file.
+#   backend     x11, wayland — keyboard apply paths: setxkbmap vs compositor config.
+#   compositor  hyprland — hyprctl + hyprland.conf path, verified by --diagnose.
+# Раскладка ярусов (именованная, не плоский список): shell — язык/host — откуда
+# запущен; backend — X11 или Wayland; compositor — конкретный конфиг (Hyprland).
 # examples/locale_wizard.sh — localization, encoding and keyboard TUI wizard
 # examples/locale_wizard.sh — TUI-визард локализации, кодировки и раскладки клавиатуры
 #
@@ -68,6 +79,7 @@ declare -a REVIEW_ACTIONS=(
   "Save profile file"
   "Load profile file"
   "Verify current settings"
+  "Diagnose keyboard"
 )
 
 # State / Состояние
@@ -129,6 +141,7 @@ wiz::tr() {
         act_save)     [[ "${ru}" == "ru" ]] && printf 'Сохранить профиль' || printf 'Save profile file' ;;
         act_load)     [[ "${ru}" == "ru" ]] && printf 'Загрузить профиль' || printf 'Load profile file' ;;
         act_verify)   [[ "${ru}" == "ru" ]] && printf 'Проверить текущие настройки' || printf 'Verify current settings' ;;
+        act_diag)     [[ "${ru}" == "ru" ]] && printf 'Диагностика клавиатуры' || printf 'Diagnose keyboard' ;;
         pk_layouts)   [[ "${ru}" == "ru" ]] && printf 'Раскладки — Enter добавить/убрать' || printf 'Layouts — Enter add/remove' ;;
         pk_model)     [[ "${ru}" == "ru" ]] && printf 'Модель' || printf 'Model' ;;
         pk_variant)   [[ "${ru}" == "ru" ]] && printf 'Вариант' || printf 'Variant' ;;
@@ -202,6 +215,7 @@ wiz::review_label() {
         3) wiz::tr act_save ;;
         4) wiz::tr act_load ;;
         5) wiz::tr act_verify ;;
+        6) wiz::tr act_diag ;;
         *) printf '%s' "${REVIEW_ACTIONS[$1]:-}" ;;
     esac
     return 0
@@ -238,6 +252,8 @@ declare -a PICKER_IDS=()
 
 # CLI / Флаги командной строки
 KEYBOARD_ONLY=0
+DIAGNOSE=0
+WIZ_HYPR=0
 PRINT_ONLY=0
 DRY_RUN=0
 APPLY_MODE=""               # now | persist | both
@@ -411,6 +427,7 @@ wiz::toggle_by_name() {
 # Current settings / Текущие настройки
 
 wiz::detect_current() {
+    wiz::detect_session
     local cur layout model variant options loc
     cur="$(system::keyboard::current)"
     IFS='|' read -r layout model variant options <<< "${cur}" 2>/dev/null || true
@@ -492,15 +509,90 @@ wiz::profile_load() {
 }
 
 # Draw / Отрисовка
+#
+# Per-frame fork cache. The draw path runs on every keypress; calling
+# `$(tui::style …)`, `$(wiz::tr …)` or `$(wiz::kb_display …)` inside it forks
+# ~20 processes per frame (≈550 ms on this box). Values below are rebuilt only
+# when the state actually changes / Кэш кадра. Путь отрисовки работает на каждое
+# нажатие; вызовы `$(...)` внутри него порождают ~20 процессов за кадр
+# (~550 мс). Значения пересчитываются только при изменении состояния.
+declare -A WIZ_LABELS=()
+declare -A WIZ_STYLES=()
+declare -a WIZ_SECTION_LABELS=()
+declare -a WIZ_FIELD_LABELS=()
+declare -a WIZ_REVIEW_LABELS=()
+declare -a WIZ_KB_VALUES=()
+WIZ_HINT=""
+WIZ_TOGGLE_CACHE=""
+WIZ_CACHE_KEY=""
+
+# Build cached strings once per state change / Пересобрать строки только при смене состояния
+wiz::draw_refresh() {
+    local key
+    local -r ck="${WIZ_LANG}|${BASE}|${ENCODING}|${LAYOUT}|${MODEL}|${VARIANT}|${OPTIONS}|${KEYBOARD_ONLY}|${#SECTIONS[@]}"
+    [[ "${ck}" == "${WIZ_CACHE_KEY}" ]] && return 0
+    WIZ_CACHE_KEY="${ck}"
+    for key in steps sec_locale sec_encoding sec_keyboard sec_review title_review \
+               f_layouts f_model f_variant f_toggle f_options f_preset kb_hints \
+               rv_locale rv_layouts rv_model rv_variant rv_switch rv_options \
+               act_all act_all_kb act_now act_persist act_save act_load act_verify act_diag \
+               pk_layouts pk_model pk_variant pk_toggle pk_options pk_preset \
+               none other filter nothing empty in_base in_encoding in_layout \
+               in_layouts in_model in_variant in_options st_notroot st_locale_root \
+               st_locale_saved st_relogin st_saving_root st_kb_applied st_keep_one \
+               st_preset st_loaded st_saved st_nowrite st_nomkdir st_noprofile \
+               st_badprofile st_reloaded st_live st_locale_fail st_kb_fail \
+               st_enc_bad st_not_utf8 hint_main hint_kb hint_review small1 small2 \
+               small3 quit; do
+        WIZ_LABELS["${key}"]="$(wiz::tr "${key}")"
+    done
+    local i
+    for (( i = 0; i < ${#SECTIONS[@]}; i++ )); do
+        WIZ_SECTION_LABELS[i]="$(wiz::tr "sec_${SECTIONS[${i}],,}")"
+    done
+    for (( i = 0; i < ${#KBFIELDS[@]}; i++ )); do
+        WIZ_FIELD_LABELS[i]="$(wiz::field_label "${KBFIELDS[${i}]}")"
+    done
+    for (( i = 0; i < ${#REVIEW_ACTIONS[@]}; i++ )); do
+        WIZ_REVIEW_LABELS[i]="$(wiz::review_label "${i}")"
+    done
+    # Styles (static, computed once) / Стили (статичные, вычисляются один раз)
+    WIZ_STYLES[title]="$(tui::style bold bg_blue white)"
+    WIZ_STYLES[sidebar]="$(tui::style bold magenta)"
+    WIZ_STYLES[sbox]="$(tui::style bold cyan)"
+    WIZ_STYLES[gbox]="$(tui::style bold green)"
+    WIZ_STYLES[sel_cyan]="$(tui::style bold reverse cyan)"
+    WIZ_STYLES[sel_green]="$(tui::style bold reverse green)"
+    WIZ_STYLES[sel_white]="$(tui::style bold reverse white)"
+    WIZ_STYLES[bold]="$(tui::style bold)"
+    WIZ_STYLES[dim]="$(tui::style dim)"
+    WIZ_STYLES[red]="$(tui::style bold red)"
+    WIZ_STYLES[status]="$(tui::style bg_black white)"
+    WIZ_TOGGLE_CACHE="$(wiz::toggle_label "$(wiz::toggle_id)")"
+    wiz::draw_refresh_values
+    return 0
+}
+
+# Build the six keyboard field values without subshells / Собрать шесть значений
+# клавиатурных полей без подоболочек
+wiz::draw_refresh_values() {
+    WIZ_KB_VALUES[0]="${LAYOUT}"
+    WIZ_KB_VALUES[1]="${MODEL:-default}"
+    WIZ_KB_VALUES[2]="${VARIANT:-${WIZ_LABELS[none]}}"
+    WIZ_KB_VALUES[3]="${WIZ_TOGGLE_CACHE}"
+    WIZ_KB_VALUES[4]="${OPTIONS:-${WIZ_LABELS[none]}}"
+    WIZ_KB_VALUES[5]="press Enter"
+    return 0
+}
 
 wiz::draw_sidebar() {
     local -i i
-    tui::box 2 1 20 7 "$(wiz::tr steps)" "$(tui::style bold magenta)"
+    tui::box 2 1 20 7 "${WIZ_LABELS[steps]}" "${WIZ_STYLES[sidebar]}"
     for (( i = 0; i < ${#SECTIONS[@]}; i++ )); do
         if (( i == SECTION )); then
-            tui::put $(( 3 + i )) 3 "▸ $(wiz::tr "sec_${SECTIONS[${i}],,}")" "$(tui::style bold reverse white)"
+            tui::put $(( 3 + i )) 3 "▸ ${WIZ_SECTION_LABELS[${i}]}" "${WIZ_STYLES[sel_white]}"
         else
-            tui::put $(( 3 + i )) 3 "  $(wiz::tr "sec_${SECTIONS[${i}],,}")" ""
+            tui::put $(( 3 + i )) 3 "  ${WIZ_SECTION_LABELS[${i}]}" ""
         fi
     done
 }
@@ -510,9 +602,9 @@ wiz::draw_list_box() {
     local -n vals="$2"
     local -n sel="$3"
     local -i i total=${#vals[@]} h=${WIZ_BOX_H}
-    tui::box 2 23 "${WIZ_RIGHT}" "${h}" "${title}" "$(tui::style bold cyan)"
+    tui::box 2 23 "${WIZ_RIGHT}" "${h}" "${title}" "${WIZ_STYLES[sbox]}"
     if (( total == 0 )); then
-        tui::put 4 25 "$(wiz::tr empty)" "$(tui::style dim)"
+        tui::put 4 25 "${WIZ_LABELS[empty]}" "${WIZ_STYLES[dim]}"
         return 0
     fi
     local -i vis=$(( h - 2 )) offset=0 idx tw=${WIZ_TEXT}
@@ -522,9 +614,9 @@ wiz::draw_list_box() {
         idx=$(( offset + i ))
         (( idx >= total )) && break
         local line="${vals[${idx}]}"
-        if [[ "${line}" == "Other…" ]]; then line="$(wiz::tr other)"; fi
+        if [[ "${line}" == "Other…" ]]; then line="${WIZ_LABELS[other]}"; fi
         if (( idx == sel )); then
-            tui::put $(( 3 + i )) 25 "▸ ${line:0:tw}" "$(tui::style bold reverse cyan)"
+            tui::put $(( 3 + i )) 25 "▸ ${line:0:tw}" "${WIZ_STYLES[sel_cyan]}"
         else
             tui::put $(( 3 + i )) 25 "  ${line:0:tw}" ""
         fi
@@ -533,11 +625,11 @@ wiz::draw_list_box() {
 }
 
 wiz::draw_locale() {
-    wiz::draw_list_box "$(wiz::tr sec_locale) (${BASE}.${ENCODING})" "BASE_LOCALES" "SEL"
+    wiz::draw_list_box "${WIZ_LABELS[sec_locale]} (${BASE}.${ENCODING})" "BASE_LOCALES" "SEL"
 }
 
 wiz::draw_encoding() {
-    wiz::draw_list_box "$(wiz::tr sec_encoding)" "ENCODINGS" "SEL"
+    wiz::draw_list_box "${WIZ_LABELS[sec_encoding]}" "ENCODINGS" "SEL"
 }
 
 wiz::kb_display() {
@@ -554,32 +646,30 @@ wiz::kb_display() {
 wiz::draw_keyboard() {
     local -i i
     local -i h=${WIZ_BOX_H}
-    tui::box 2 23 "${WIZ_RIGHT}" "${h}" "$(wiz::tr sec_keyboard)" "$(tui::style bold cyan)"
+    tui::box 2 23 "${WIZ_RIGHT}" "${h}" "${WIZ_LABELS[sec_keyboard]}" "${WIZ_STYLES[sbox]}"
     local -i total=${#KBFIELDS[@]} tw=${WIZ_TEXT}
+    local label
     for (( i = 0; i < total; i++ )); do
-        local key label
-        key="${KBFIELDS[${i}]}"
-        key="${key,,}"
-        label="$(wiz::field_label "${KBFIELDS[${i}]}"): $(wiz::kb_display "${key}")"
+        label="${WIZ_FIELD_LABELS[${i}]}: ${WIZ_KB_VALUES[${i}]}"
         if (( i == SEL )); then
-            tui::put $(( 3 + i )) 25 "▸ ${label:0:tw}" "$(tui::style bold reverse cyan)"
+            tui::put $(( 3 + i )) 25 "▸ ${label:0:tw}" "${WIZ_STYLES[sel_cyan]}"
         else
             tui::put $(( 3 + i )) 25 "  ${label:0:tw}" ""
         fi
     done
-    tui::put $(( 3 + total + 1 )) 25 "$(wiz::tr kb_hints)" "$(tui::style dim)"
+    tui::put $(( 3 + total + 1 )) 25 "${WIZ_LABELS[kb_hints]}" "${WIZ_STYLES[dim]}"
 }
 
 wiz::draw_review() {
     local -i i row=3 h=${WIZ_BOX_H} tw=${WIZ_TEXT}
     local s
-    tui::box 2 23 "${WIZ_RIGHT}" "${h}" "$(wiz::tr title_review)" "$(tui::style bold green)"
-    s="$(wiz::tr rv_locale) ${BASE}.${ENCODING}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
-    s="$(wiz::tr rv_layouts) ${LAYOUT}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
-    s="$(wiz::tr rv_model) ${MODEL}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
-    s="$(wiz::tr rv_variant) ${VARIANT:-$(wiz::tr none)}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
-    s="$(wiz::tr rv_switch) $(wiz::toggle_label "$(wiz::toggle_id)")"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
-    s="$(wiz::tr rv_options) ${OPTIONS:-$(wiz::tr none)}"; tui::put "${row}" 25 "${s:0:tw}" "$(tui::style bold)"; row=$(( row + 1 ))
+    tui::box 2 23 "${WIZ_RIGHT}" "${h}" "${WIZ_LABELS[title_review]}" "${WIZ_STYLES[gbox]}"
+    s="${WIZ_LABELS[rv_locale]} ${BASE}.${ENCODING}"; tui::put "${row}" 25 "${s:0:tw}" "${WIZ_STYLES[bold]}"; row=$(( row + 1 ))
+    s="${WIZ_LABELS[rv_layouts]} ${LAYOUT}"; tui::put "${row}" 25 "${s:0:tw}" "${WIZ_STYLES[bold]}"; row=$(( row + 1 ))
+    s="${WIZ_LABELS[rv_model]} ${MODEL}"; tui::put "${row}" 25 "${s:0:tw}" "${WIZ_STYLES[bold]}"; row=$(( row + 1 ))
+    s="${WIZ_LABELS[rv_variant]} ${VARIANT:-${WIZ_LABELS[none]}}"; tui::put "${row}" 25 "${s:0:tw}" "${WIZ_STYLES[bold]}"; row=$(( row + 1 ))
+    s="${WIZ_LABELS[rv_switch]} ${WIZ_TOGGLE_CACHE}"; tui::put "${row}" 25 "${s:0:tw}" "${WIZ_STYLES[bold]}"; row=$(( row + 1 ))
+    s="${WIZ_LABELS[rv_options]} ${OPTIONS:-${WIZ_LABELS[none]}}"; tui::put "${row}" 25 "${s:0:tw}" "${WIZ_STYLES[bold]}"; row=$(( row + 1 ))
     row=$(( row + 1 ))
 
     local -i vis=$(( h - row + 1 ))
@@ -589,10 +679,9 @@ wiz::draw_review() {
     for (( i = 0; i < vis; i++ )); do
         idx=$(( offset + i ))
         (( idx >= ${#REVIEW_ACTIONS[@]} )) && break
-        local al
-        al="$(wiz::review_label "${idx}")"
+        local al="${WIZ_REVIEW_LABELS[${idx}]}"
         if (( idx == SEL )); then
-            tui::put $(( row + i )) 25 "▸ ${al:0:tw}" "$(tui::style bold reverse green)"
+            tui::put $(( row + i )) 25 "▸ ${al:0:tw}" "${WIZ_STYLES[sel_green]}"
         else
             tui::put $(( row + i )) 25 "  ${al:0:tw}" ""
         fi
@@ -601,33 +690,33 @@ wiz::draw_review() {
 }
 
 wiz::draw_frame() {
+    wiz::draw_refresh
     if (( TUI_COLS < 64 || TUI_LINES < 16 )); then
-        tui::titlebar "  BS Locale Wizard" "$(tui::style bold bg_blue white)"
-        tui::put 3 2 "$(wiz::tr small1)" "$(tui::style bold red)"
-        tui::put 4 2 "$(wiz::tr small2) ${TUI_COLS}x${TUI_LINES}" "$(tui::style dim)"
-        tui::put 5 2 "$(wiz::tr small3)" "$(tui::style dim)"
-        tui::statusbar "  $(wiz::tr quit)" "$(tui::style bg_black white)"
+        tui::titlebar "  BS Locale Wizard" "${WIZ_STYLES[title]}"
+        tui::put 3 2 "${WIZ_LABELS[small1]}" "${WIZ_STYLES[red]}"
+        tui::put 4 2 "${WIZ_LABELS[small2]} ${TUI_COLS}x${TUI_LINES}" "${WIZ_STYLES[dim]}"
+        tui::put 5 2 "${WIZ_LABELS[small3]}" "${WIZ_STYLES[dim]}"
+        tui::statusbar "  ${WIZ_LABELS[quit]}" "${WIZ_STYLES[status]}"
         return 0
     fi
-    tui::titlebar "  BS Locale Wizard • ${TUI_COLS}x${TUI_LINES}" "$(tui::style bold bg_blue white)"
+    tui::titlebar "  BS Locale Wizard • ${TUI_COLS}x${TUI_LINES}" "${WIZ_STYLES[title]}"
     wiz::metrics
     wiz::draw_sidebar
-    case "$(wiz::section_name)" in
+    case "${SECTIONS[${SECTION}]}" in
         Locale)   wiz::draw_locale ;;
         Encoding) wiz::draw_encoding ;;
         Keyboard) wiz::draw_keyboard ;;
         Review)   wiz::draw_review ;;
     esac
     if [[ -n "${STATUS_MSG}" ]]; then
-        tui::statusbar "  ${STATUS_MSG}" "$(tui::style bg_black white)"
+        tui::statusbar "  ${STATUS_MSG}" "${WIZ_STYLES[status]}"
     else
-        local hints
-        hints="$(wiz::tr hint_main)"
-        case "$(wiz::section_name)" in
-            Keyboard) hints="$(wiz::tr hint_kb)" ;;
-            Review)   hints="$(wiz::tr hint_review)" ;;
+        case "${SECTIONS[${SECTION}]}" in
+            Keyboard) WIZ_HINT="${WIZ_LABELS[hint_kb]}" ;;
+            Review)   WIZ_HINT="${WIZ_LABELS[hint_review]}" ;;
+            *)        WIZ_HINT="${WIZ_LABELS[hint_main]}" ;;
         esac
-        tui::statusbar "  ${hints}" "$(tui::style bg_black white)"
+        tui::statusbar "  ${WIZ_HINT}" "${WIZ_STYLES[status]}"
     fi
 }
 
@@ -637,7 +726,7 @@ wiz::draw_input() {
     (( w < 20 )) && w=20
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
-    tui::box "${by}" "${bx}" "${w}" "${h}" "${INPUT_LABEL}" "$(tui::style bold cyan)"
+    tui::box "${by}" "${bx}" "${w}" "${h}" "${INPUT_LABEL}" "${WIZ_STYLES[sbox]}"
     tui::input $(( by + 2 )) $(( bx + 3 )) $(( w - 5 )) "${INPUT_VALUE}" "${INPUT_CURSOR}"
 }
 
@@ -669,13 +758,13 @@ wiz::draw_picker() {
     (( h < 5 )) && h=5
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}" i
-    tui::box "${by}" "${bx}" "${w}" "${h}" "${PICKER_TITLE}" "$(tui::style bold cyan)"
-    tui::put $(( by + 1 )) $(( bx + 2 )) "$(wiz::tr filter) ${PICKER_FILTER}▏" "$(tui::style dim)"
+    tui::box "${by}" "${bx}" "${w}" "${h}" "${PICKER_TITLE}" "${WIZ_STYLES[sbox]}"
+    tui::put $(( by + 1 )) $(( bx + 2 )) "${WIZ_LABELS[filter]} ${PICKER_FILTER}▏" "${WIZ_STYLES[dim]}"
     local -i vis=$(( h - 3 )) offset=0 idx
     (( vis < 1 )) && vis=1
     (( PICKER_SEL >= offset + vis )) && offset=$(( PICKER_SEL - vis + 1 ))
     if (( ${#PICKER_VALS[@]} == 0 )); then
-        tui::put $(( by + 2 )) $(( bx + 2 )) "  $(wiz::tr nothing)" "$(tui::style dim)"
+        tui::put $(( by + 2 )) $(( bx + 2 )) "  ${WIZ_LABELS[nothing]}" "${WIZ_STYLES[dim]}"
         return 0
     fi
     for (( i = 0; i < vis; i++ )); do
@@ -683,8 +772,8 @@ wiz::draw_picker() {
         (( idx >= ${#PICKER_VALS[@]} )) && break
         local mark="  " line="${PICKER_VALS[${idx}]}"
         case "${line}" in
-            "Other…") line="$(wiz::tr other)" ;;
-            "(none)") line="$(wiz::tr none)" ;;
+            "Other…") line="${WIZ_LABELS[other]}" ;;
+            "(none)") line="${WIZ_LABELS[none]}" ;;
         esac
         if (( PICKER_MULTI )); then
             if wiz::layout_has "${PICKER_IDS[${idx}]}"; then
@@ -695,11 +784,166 @@ wiz::draw_picker() {
         fi
         line="${mark} ${line}"
         if (( idx == PICKER_SEL )); then
-            tui::put $(( by + 2 + i )) $(( bx + 2 )) "▸ ${line:0:$(( w - 6 ))}" "$(tui::style bold reverse cyan)"
+            tui::put $(( by + 2 + i )) $(( bx + 2 )) "▸ ${line:0:$(( w - 6 ))}" "${WIZ_STYLES[sel_cyan]}"
         else
             tui::put $(( by + 2 + i )) $(( bx + 2 )) "  ${line:0:$(( w - 6 ))}" ""
         fi
     done
+    return 0
+}
+
+# Diagnostics / Диагностика
+
+wiz::detect_session() {
+    WIZ_HYPR=0
+    case "${XDG_CURRENT_DESKTOP:-}" in
+        *[Hh]yprland*) WIZ_HYPR=1 ;;
+    esac
+    [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && WIZ_HYPR=1
+    return 0
+}
+
+wiz::diag_session() {
+    printf '  XDG_SESSION_TYPE:            %s\n' "${XDG_SESSION_TYPE:-(unset)}"
+    printf '  XDG_CURRENT_DESKTOP:         %s\n' "${XDG_CURRENT_DESKTOP:-(unset)}"
+    printf '  WAYLAND_DISPLAY:             %s\n' "${WAYLAND_DISPLAY:-(unset)}"
+    printf '  DISPLAY:                     %s\n' "${DISPLAY:-(unset)}"
+    printf '  HYPRLAND_INSTANCE_SIGNATURE: %s\n' "${HYPRLAND_INSTANCE_SIGNATURE:-(unset)}"
+    printf '  compositor:                  %s\n' "$([[ "${WIZ_HYPR}" -eq 1 ]] && printf 'Hyprland (Wayland)' || printf 'not Hyprland')"
+}
+
+wiz::diag_current() {
+    if utils::has localectl; then
+        printf '  localectl status:\n'
+        utils::attempt localectl status | sed 's/^/    /'
+    else
+        printf '  localectl: not installed / не установлен\n'
+    fi
+    if utils::has setxkbmap; then
+        printf '  setxkbmap -query (X11 only / только X11):\n'
+        utils::attempt setxkbmap -query | sed 's/^/    /'
+    else
+        printf '  setxkbmap: not installed / не установлен\n'
+    fi
+}
+
+wiz::diag_hyprland() {
+    if ! utils::has hyprctl; then
+        printf '  hyprctl: not installed — cannot read the live Hyprland config\n'
+        return 0
+    fi
+    if (( WIZ_HYPR == 0 )); then
+        printf '  not in a Hyprland session — live hyprctl options are unavailable\n'
+        printf '  не в сессии Hyprland — живые опции hyprctl недоступны\n'
+        return 0
+    fi
+    local opt v
+    for opt in kb_layout kb_variant kb_model kb_options; do
+        v="$(utils::attempt hyprctl getoption "input:${opt}" | head -1)"
+        printf '  input:%-12s = %s\n' "${opt}" "${v:-(unset)}"
+    done
+    printf '  keyboards known to Hyprland / клавиатуры, видимые Hyprland:\n'
+    local found=0
+    while IFS= read -r line; do
+        case "${line,,}" in
+            *keyboard*|*keychron*) printf '    %s\n' "${line}"; found=1 ;;
+        esac
+    done < <(utils::attempt hyprctl devices)
+    (( found )) || printf '    (none / нет)\n'
+}
+
+wiz::diag_devices() {
+    local -r file="/proc/bus/input/devices"
+    if [[ ! -r "${file}" ]]; then
+        printf '  %s is not readable / недоступен\n' "${file}"
+        return 0
+    fi
+    local line name="" vendor="" product="" handlers="" found=0
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        case "${line}" in
+            N:*) name="${line#N: Name=\"}"; name="${name%\"}" ;;
+            I:*) vendor="${line#*Vendor=}"; vendor="${vendor%% *}"
+                 product="${line#*Product=}"; product="${product%% *}" ;;
+            H:*) handlers="${line#H: Handlers=}" ;;
+            '')
+                if [[ -n "${name}" ]]; then
+                    case "${name,,}" in
+                        *keyboard*|*keychron*|*keybd*)
+                            printf '    %-42s VID=%s PID=%s [%s]\n' "${name}" "${vendor}" "${product}" "${handlers}"
+                            found=1 ;;
+                    esac
+                fi
+                name=""; vendor=""; product=""; handlers=""
+                ;;
+        esac
+    done < "${file}"
+    if [[ -n "${name}" ]]; then
+        case "${name,,}" in
+            *keyboard*|*keychron*|*keybd*)
+                printf '    %-42s VID=%s PID=%s [%s]\n' "${name}" "${vendor}" "${product}" "${handlers}"
+                found=1 ;;
+        esac
+    fi
+    (( found )) || printf '    (no keyboard-like device found / клавиатура не найдена)\n'
+    printf '  note: Keychron Mac mode reports VID=05ac (Apple) and swaps Ctrl/Super;\n'
+    printf '        Windows mode usually reports VID=1ea7 or 258a.\n'
+}
+
+wiz::diag_tools() {
+    local tool
+    for tool in localectl setxkbmap loadkeys hyprctl xkbcli evtest xinput \
+                locale locale-gen localedef; do
+        printf '  %-12s %s\n' "${tool}" "$(utils::has "${tool}" && printf 'yes' || printf 'no')"
+    done
+    printf '  ru_RU.UTF-8  %s\n' "$(system::locale::available 'ru_RU.UTF-8' && printf 'generated' || printf 'NOT generated')"
+}
+
+wiz::diag_recommend() {
+    printf '  Hyprland ignores localectl and setxkbmap: it reads ~/.config/hypr/hyprland.conf\n'
+    printf '  Hyprland не использует localectl/setxkbmap: он читает hyprland.conf\n\n'
+    printf '  input {\n'
+    printf '      kb_layout = %s\n' "${LAYOUT}"
+    printf '      kb_variant = %s\n' "${VARIANT}"
+    printf '      kb_model = %s\n' "${MODEL}"
+    printf '      kb_options = %s\n' "${OPTIONS}"
+    printf '  }\n\n'
+    printf '  Live now / прямо сейчас:\n'
+    printf '    hyprctl keyword input:kb_layout "%s"\n' "${LAYOUT}"
+    printf '    hyprctl keyword input:kb_variant "%s"\n' "${VARIANT}"
+    printf '    hyprctl keyword input:kb_model "%s"\n' "${MODEL}"
+    printf '    hyprctl keyword input:kb_options "%s"\n' "${OPTIONS}"
+    printf '\n  For one Keychron device (use the exact name from above):\n'
+    printf '  Для одного Keychron (возьмите точное имя из списка выше):\n'
+    printf '    device {\n'
+    printf '      name = "Keychron Keychron K2"\n'
+    printf '      kb_layout = %s\n' "${LAYOUT}"
+    printf '      kb_options = %s\n' "${OPTIONS}"
+    printf '    }\n'
+    printf '\n  If Ctrl/Super are swapped: add ctrl:swapcaps to kb_options\n'
+    printf '  Если поменялись Ctrl/Super: добавьте ctrl:swapcaps в kb_options\n'
+}
+
+wiz::diag_tier() {
+    printf '  shell:       bash4 (local -n, ${v,,}, declare -A)\n'
+    printf '  host:        zsh via bs; lib code runs in bash after the trampoline\n'
+    printf '  backend:     x11 (setxkbmap), wayland (compositor config)\n'
+    printf '  compositor:  hyprland (hyprctl + hyprland.conf)\n'
+    printf '  lookup:      shell/bash4 · host/zsh · backend/x11 · backend/wayland · compositor/hyprland\n'
+}
+
+wiz::diagnose() {
+    wiz::detect_session
+    printf '\n╭──────────────────────────────────────────────────────────────╮\n'
+    printf '│ Keyboard diagnostics / Диагностика клавиатуры              │\n'
+    printf '╰──────────────────────────────────────────────────────────────╯\n\n'
+    printf 'Tier / Ярус\n'; wiz::diag_tier; printf '\n'
+    printf 'Session / Сессия\n'; wiz::diag_session; printf '\n'
+    printf 'Current keymap / Текущая раскладка\n'; wiz::diag_current; printf '\n'
+    printf 'Hyprland settings / Настройки Hyprland\n'; wiz::diag_hyprland; printf '\n'
+    printf 'Physical keyboards / Физические клавиатуры\n'; wiz::diag_devices; printf '\n'
+    printf 'Tools / Утилиты\n'; wiz::diag_tools; printf '\n'
+    printf 'Recommended config / Рекомендуемый конфиг\n'; wiz::diag_recommend
+    printf '\n'
     return 0
 }
 
@@ -901,6 +1145,7 @@ wiz::do_apply() {
     local out
     if out="$(system::keyboard::apply "${LAYOUT}" "${MODEL}" "${VARIANT}" "${OPTIONS}" "${mode}" 2>&1)"; then
         STATUS_MSG="$(wiz::tr st_kb_applied) (${mode}): ${LAYOUT} · ${MODEL}"
+        if (( WIZ_HYPR )); then STATUS_MSG="${STATUS_MSG} — see --diagnose"; fi
         return 0
     fi
     STATUS_MSG="${out:-$(wiz::tr st_kb_fail)}"
@@ -926,6 +1171,7 @@ wiz::run_review_action() {
         3) wiz::profile_save || true ;;
         4) wiz::profile_load "${PROFILE_FILE}" || true ;;
         5) wiz::verify || true ;;
+        6) tui::quit; wiz::diagnose; exit 0 ;;
     esac
     return 0
 }
@@ -939,6 +1185,7 @@ Usage / Использование: locale_wizard.sh [options]
   TUI (no flags / без флагов) — full wizard.
 
   --keyboard               keyboard step only / только клавиатура
+  --diagnose, -d           full keyboard/Hyprland diagnostics / диагностика
   --layout LIST            layouts, comma-separated / раскладки через запятую: us,ru
   --model MODEL            pc105, pc104, … / модель
   --variant VARIANT        dvorak, colemak, … / вариант
@@ -966,6 +1213,7 @@ wiz::parse_args() {
     while (( $# > 0 )); do
         case "$1" in
             --keyboard) KEYBOARD_ONLY=1 ;;
+            --diagnose|-d) DIAGNOSE=1 ;;
             --layout)
                 (( $# >= 2 )) || wiz::die "--layout needs a value"
                 CLI_LAYOUT="$2"; CLI_LAYOUT_SET=1; shift ;;
@@ -1058,6 +1306,10 @@ wiz::run_cli() {
             return 1
         fi
         system::keyboard::apply "${LAYOUT}" "${MODEL}" "${VARIANT}" "${OPTIONS}" "${APPLY_MODE}" || rc=1
+        if (( WIZ_HYPR )); then
+            printf "note: Hyprland reads hyprland.conf, not localectl/setxkbmap — run --diagnose\n" >&2
+            printf "примечание: Hyprland читает hyprland.conf — запустите --diagnose\n" >&2
+        fi
     fi
     if (( SAVE_PROFILE )); then
         if wiz::profile_save; then
@@ -1079,6 +1331,7 @@ wiz::handle_main_key() {
     STATUS_MSG=""
     case "${TUI_KEY}" in
         q|Q|й|Й) return 1 ;;
+        d|D|в|В) tui::quit; wiz::diagnose; exit 0 ;;
         LEFT)
             if (( SECTION > 0 )); then SECTION=$(( SECTION - 1 )); SEL=0; fi ;;
         RIGHT|TAB)
@@ -1233,6 +1486,10 @@ main() {
     fi
     wiz::apply_cli_overrides
 
+    if (( DIAGNOSE )); then
+        wiz::diagnose
+        return 0
+    fi
     if (( PRINT_ONLY || DRY_RUN )); then
         wiz::print_config
         return 0

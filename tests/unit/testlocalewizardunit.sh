@@ -199,6 +199,17 @@ main() {
     testframework::assert_command "grep -qx 'ru_latin1=bad' <<< \"\${enc}\"" "ISO-8859-1 cannot show Cyrillic"
     testframework::assert_command "grep -qx 'en_latin1=ok' <<< \"\${enc}\"" "Latin locales keep any encoding"
 
+    testframework::section "диагностика / diagnostics mode"
+    run_wiz --diagnose
+    testframework::assert_equal "0" "${RC}" "--diagnose exits 0"
+    testframework::assert_command "grep -q 'Keyboard diagnostics' <<< \"\${OUT}\"" "diagnostic header"
+    testframework::assert_command "grep -q '^Tier / Ярус' <<< \"\${OUT}\"" "tier section present"
+    testframework::assert_command "grep -q 'compositor/hyprland' <<< \"\${OUT}\"" "tier lookup line present"
+    testframework::assert_command "grep -q 'Physical keyboards' <<< \"\${OUT}\"" "device list present"
+    testframework::assert_command "grep -q 'Hyprland ignores localectl' <<< \"\${OUT}\"" "Hyprland explanation present"
+    testframework::assert_command "grep -q 'kb_layout = us,ru' <<< \"\${OUT}\"" "config snippet uses selected layouts"
+    testframework::assert_command "grep -q 'hyprctl keyword input:kb_options' <<< \"\${OUT}\"" "live commands present"
+
     if ! testframework::is_root; then
         testframework::section "не root: --apply отказывает / non-root refuses"
         run_wiz --layout us,ru --toggle alt_shift --apply

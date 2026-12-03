@@ -156,11 +156,12 @@ main() {                                                 # главная фун
 |---|---|
 | ✅ **Список задач** `examples/todo.sh`<br>Окна, модалки, файл задач. | <img src="documentation/assets/todo.gif" alt="TUI todo: добавление, отметка и удаление задач" width="420"> |
 | 🔐 **Мастер настройки sshd** `examples/sshd_wizard.sh --dry-run`<br>Профили, подсказка к каждому параметру, безопасное применение. | <img src="documentation/assets/tui-sshd.gif" alt="Мастер sshd: секции, параметры и подсказки" width="420"> |
-| 🌍 **Мастер локали** `examples/locale_wizard.sh`<br>Язык, кодировка, раскладки; переключение языка, сохранение и профиль. Интерфейс на языке локали (ru → русский). | <img src="documentation/assets/tui-locale.gif" alt="Мастер локали по шагам" width="420"> |
+| 🌍 **Мастер локали** `examples/locale_wizard.sh`<br>Язык, кодировка, раскладки; переключение языка, сохранение и профиль. `--diagnose` — диагностика клавиатуры и Hyprland. Интерфейс на языке локали (ru → русский). | <img src="documentation/assets/tui-locale.gif" alt="Мастер локали по шагам" width="420"> |
 | 🌐 **Сеть** `examples/netconn.sh`<br>Интерфейсы, адреса, трафик в реальном времени. | <img src="documentation/assets/tui-netconn.png" alt="Сетевой TUI" width="420"> |
 | 🧩 **Демо TUI** `examples/tui_demo.sh`<br>Секции, список задач, модалка ввода, прогресс. | <img src="documentation/assets/tui-demo.png" alt="Демо TUI" width="420"> |
 
 Ещё примеры:
+- 🧭 `locale_wizard.sh --diagnose`: справка о ярусах (shell/bash4 · host/zsh · backend/x11 · backend/wayland · compositor/hyprland) и диагностика клавиатуры/Hyprland.
 
 - 🛡️ `fail2ban_wizard.sh`, `ntp_wizard.sh`, `locale_wizard.sh`: мастера настройки системы
 - 🔑 `openbao_wizard.sh`: установка OpenBao, [подробнее](documentation/ru/03-modules/system-openbao.md)
