@@ -135,6 +135,15 @@ declare -gi SSHD_WZ_SAVE_CURSOR=0
 # @global SSHD_WZ_BACKUP_HINT — Sshd wizard: target backup path shown before applying (category: state)
 # @global SSHD_WZ_BACKUP_HINT — Визард sshd: путь будущего backup перед apply (категория: state)
 declare -g SSHD_WZ_BACKUP_HINT=""
+# @global SSHD_WZ_BACKUP_TARGET — Sshd wizard: target file the backup menu operates on (category: state)
+# @global SSHD_WZ_BACKUP_TARGET — Визард sshd: целевой файл для меню backup'ов (категория: state)
+declare -g SSHD_WZ_BACKUP_TARGET=""
+# @global SSHD_WZ_BACKUP_LIST — Sshd wizard: newline-separated backup paths for the current target (category: state)
+# @global SSHD_WZ_BACKUP_LIST — Визард sshd: список backup'ов текущей цели, по \n (категория: state)
+declare -g SSHD_WZ_BACKUP_LIST=""
+# @global SSHD_WZ_BACKUP_SEL — Sshd wizard: selected backup index (category: state)
+# @global SSHD_WZ_BACKUP_SEL — Визард sshd: выбранный backup в списке (категория: state)
+declare -gi SSHD_WZ_BACKUP_SEL=0
 # Cached SGR styles (set once per frame; $(tui::style) forks a subshell).
 # Кеш SGR-стилей (заполняется раз за кадр; $(tui::style) форкает подшелл).
 # @global SSHD_WZ_ST_TITLE — Sshd wizard: title style (category: state)
@@ -338,6 +347,90 @@ sshd_wz::handle_save_key() {
             ;;
     esac
     return 0
+}
+
+# @private Open the backup menu: list existing backups for the chosen
+#   target (dropin or main) and let the user restore one.
+# @private Открыть меню backup'ов: список существующих для выбранной цели
+#   (dropin или main), пользователь может восстановить.
+sshd_wz::begin_backups() {
+    if [[ "${SSHD_WZ_TARGET}" == "dropin" ]]; then
+        SSHD_WZ_BACKUP_TARGET="${BS_SSHD_DIR}/${BS_SSHD_DROPIN}"
+    else
+        SSHD_WZ_BACKUP_TARGET="${BS_SSHD_MAIN}"
+    fi
+    SSHD_WZ_BACKUP_LIST="$(sshd::list_backups "${SSHD_WZ_BACKUP_TARGET}")"
+    SSHD_WZ_BACKUP_SEL=0
+    tui::modal::open backups sshd_wz::modal_backups_draw
+    return 0
+}
+
+sshd_wz::modal_backups_draw() {
+    local -i w=84 h=18
+    local lines
+    lines=$(printf '%s\n' "${SSHD_WZ_BACKUP_LIST}" | grep -c . || true)
+    (( lines == 0 )) || lines=lines
+    # h grows with the list but stays within the screen.
+    local -i want=$(( lines + 6 ))
+    (( want > TUI_LINES - 4 )) && want=$(( TUI_LINES - 4 ))
+    (( want > h )) && h=want
+    tui::center "${w}" "${h}"
+    local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
+    tui::box "${by}" "${bx}" "${w}" "${h}" "Резервные копии / Backups for ${SSHD_WZ_BACKUP_TARGET}" "${SSHD_WZ_ST_BOX_CYAN}"
+    if (( lines == 0 )); then
+        tui::put $(( by + 2 )) $(( bx + 2 )) "Нет backup'ов / no backups yet" "${SSHD_WZ_ST_DIM}"
+    else
+        local -i row=$(( by + 2 ))
+        local i=0 line
+        while IFS= read -r line && (( i < h - 5 )); do
+            local st=""
+            if (( i == SSHD_WZ_BACKUP_SEL )); then
+                st="${SSHD_WZ_ST_SEL}"
+            fi
+            tui::put "${row}" $(( bx + 2 )) "▸ ${line:0:$(( w - 5 ))}" "${st}"
+            row=$(( row + 1 ))
+            i=$(( i + 1 ))
+        done <<<"${SSHD_WZ_BACKUP_LIST}"
+    fi
+    tui::put $(( by + h - 3 )) $(( bx + 2 )) "Enter — восстановить / restore selected" "${SSHD_WZ_ST_DIM}"
+    tui::put $(( by + h - 2 )) $(( bx + 2 )) "Esc — отмена / cancel" "${SSHD_WZ_ST_DIM}"
+    tui::put $(( by + h - 1 )) $(( bx + 2 )) "↑↓ выбор / select" "${SSHD_WZ_ST_DIM}"
+}
+
+sshd_wz::handle_backups_key() {
+    case "${TUI_KEY}" in
+        ESC) tui::modal::close ;;
+        UP|k|K|о|О)
+            (( SSHD_WZ_BACKUP_SEL > 0 )) && SSHD_WZ_BACKUP_SEL=$(( SSHD_WZ_BACKUP_SEL - 1 ))
+            ;;
+        DOWN|j|J|л|Л)
+            local lines
+            lines=$(printf '%s\n' "${SSHD_WZ_BACKUP_LIST}" | grep -c . || echo 0)
+            (( lines == 0 )) || (( SSHD_WZ_BACKUP_SEL < lines - 1 )) && SSHD_WZ_BACKUP_SEL=$(( SSHD_WZ_BACKUP_SEL + 1 ))
+            ;;
+        ENTER)
+            sshd_wz::do_restore_selected
+            ;;
+        *) : ;;
+    esac
+    return 0
+}
+
+sshd_wz::do_restore_selected() {
+    local lines
+    lines=$(printf '%s\n' "${SSHD_WZ_BACKUP_LIST}" | grep -c . || echo 0)
+    (( lines == 0 )) && return 0
+    (( SSHD_WZ_BACKUP_SEL >= lines )) && { SSHD_WZ_BACKUP_SEL=$(( lines - 1 )); return 0; }
+    local selected
+    selected=$(printf '%s\n' "${SSHD_WZ_BACKUP_LIST}" | sed -n "$(( SSHD_WZ_BACKUP_SEL + 1 ))p")
+    is::empty "${selected}" && return 0
+    tui::modal::close
+    if sshd::restore_backup "${SSHD_WZ_BACKUP_TARGET}" "${selected}" >/dev/null 2>&1; then
+        SSHD_WZ_STATUS="Restored: ${selected##*/}"
+    else
+        SSHD_WZ_STATUS="Restore failed: ${selected##*/}"
+    fi
+    tui::modal::open result sshd_wz::modal_result_draw
 }
 
 # @private Perform the save: render to a temp file, call sshd::save_to_file,
@@ -615,9 +708,9 @@ sshd_wz::update_desc() { sshd_wz::cache_tip; sshd_wz::paint_desc_rows; }
 sshd_wz::draw_status() {
     local hint
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        hint="  ↑↓ секция · → параметры · P профиль · V preview · A apply · S save · ? справка · q выход"
+        hint="  ↑↓ секция · → параметры · P профиль · V preview · A apply · S save · B backups · ? справка · q выход"
     else
-        hint="  ↑↓ параметр · ← меню · Enter правка · T цель · V preview · A apply · S save · R сброс · U откат · ? справка · q выход"
+        hint="  ↑↓ параметр · ← меню · Enter правка · T цель · V preview · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
     fi
     tui::statusbar "${hint}" "${SSHD_WZ_STATUS}"
 }
@@ -649,7 +742,7 @@ sshd_wz::paint_all() {
 sshd_wz::draw() { sshd_wz::paint_all; }
 
 sshd_wz::draw_help() {
-    local -i w=70 h=15
+    local -i w=70 h=16
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
     tui::box "${by}" "${bx}" "${w}" "${h}" "Справка / Help" "${SSHD_WZ_ST_BOX_CYAN}"
@@ -663,8 +756,9 @@ sshd_wz::draw_help() {
     tui::put $(( by + 9 )) $(( bx + 2 )) "R — сброс параметра к дефолту / reset param to default" ""
     tui::put $(( by + 10 )) $(( bx + 2 )) "U — откатить правку / undo last edit" ""
     tui::put $(( by + 11 )) $(( bx + 2 )) "S — сохранить в файл / save to file" ""
-    tui::put $(( by + 12 )) $(( bx + 2 )) "q — выход / quit" ""
-    tui::put $(( by + 13 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
+    tui::put $(( by + 12 )) $(( bx + 2 )) "B — резервные копии / backups" ""
+    tui::put $(( by + 13 )) $(( bx + 2 )) "q — выход / quit" ""
+    tui::put $(( by + 14 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
 }
 
 # Preview / Apply / Просмотр и применение
@@ -725,7 +819,10 @@ sshd_wz::draw_preview() {
     # Force one regeneration up-front so the very first paint contains the
     # full config, not an empty box that fills only after another frame.
     is::empty "${SSHD_WZ_RENDERED}" && sshd_wz::cache_render
-    local -i w=$(( TUI_COLS - 4 )) h=$(( TUI_LINES - 2 ))
+    # Box height leaves room for desc-pane (5 rows) + status (1). Before
+    # the box overlapped the desc pane's content by 4 lines, hiding the
+    # bottom of the rendered config.
+    local -i w=$(( TUI_COLS - 4 )) h=$(( TUI_LINES - 7 ))
     tui::box 1 1 "${w}" "${h}" "Предпросмотр / Preview" "${SSHD_WZ_ST_PREVIEW}"
     local -i i
     for (( i = 0; i < h - 2 && i < ${#SSHD_WZ_RENDER_LINES[@]}; i++ )); do
@@ -960,6 +1057,10 @@ sshd_wz::handle_view_key() {
         T|t) sshd_wz::cycle_target; sshd_wz::draw_title ;;
         M|m) sshd_wz::jump_match ;;
         C|c) sshd_wz::begin_match_edit ;;
+        # B lists existing backups for the chosen target and lets the
+        # user restore one. The list is fed by sshd::list_backups —
+        # (B — меню backup'ов текущей цели, можно восстановить).
+        B|b) sshd_wz::begin_backups ;;
         # S saves the current values into a user-chosen file path
         # (S — сохранить текущие значения в указанный путь; no reload,
         # no target preset — caller names where the file lands).
@@ -1016,6 +1117,8 @@ main() {
             sshd_wz::handle_match_key
         elif [[ "${top_before}" == "save" ]]; then
             sshd_wz::handle_save_key
+        elif [[ "${top_before}" == "backups" ]]; then
+            sshd_wz::handle_backups_key
         elif is::not_empty "${top_before}"; then
             case "${TUI_KEY}" in
                 ENTER|ESC|q|Q) tui::modal::close ;;

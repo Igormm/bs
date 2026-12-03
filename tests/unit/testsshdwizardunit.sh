@@ -349,6 +349,34 @@ main() {
     tui::modal::close
     rm -rf "${bkdir}"
 
+    testframework::section "backup menu / меню backup'ов"
+    # B opens a modal listing existing backups for the active target;
+    # Enter on a selected entry calls sshd::restore_backup.
+    local bm; bm="$(mktemp -d)"
+    export BS_SSHD_DIR="${bm}" BS_SSHD_DROPIN="drop.conf" BS_SSHD_BIN="/bin/true" BS_SSHD_DRY_RUN=0
+    SSHD_WZ_TARGET="dropin"
+    # Create two backup files manually.
+    printf 'older\n' > "${bm}/drop.conf.bak.20251201090000"
+    printf 'newer\n' > "${bm}/drop.conf.bak.20251201120000"
+    # backup command is mocked to skip; we just need the list step to work.
+    sshd_wz::begin_backups
+    testframework::assert_equal "backups" "$(tui::modal::top)" "B opens backup modal"
+    testframework::assert_command "printf '%s' '${SSHD_WZ_BACKUP_LIST}' | grep -q 'drop.conf.bak.20251201120000'" "newest backup in the list"
+    testframework::assert_command "printf '%s' '${SSHD_WZ_BACKUP_LIST}' | grep -q 'drop.conf.bak.20251201090000'" "older backup in the list"
+    # Test navigation keys.
+    TUI_KEY="DOWN"; sshd_wz::handle_backups_key
+    testframework::assert_equal "1" "${SSHD_WZ_BACKUP_SEL}" "↓ moves selection"
+    TUI_KEY="UP"; sshd_wz::handle_backups_key
+    testframework::assert_equal "0" "${SSHD_WZ_BACKUP_SEL}" "↑ moves selection back"
+    # Test restore: select newer backup, ENTER triggers sshd::restore_backup.
+    SSHD_WZ_BACKUP_SEL=0  # newest listed first → first entry = 20251201120000
+    sshd_wz::do_restore_selected
+    testframework::assert_equal "result" "$(tui::modal::top)" "restore opens result modal"
+    testframework::assert_command "grep -q 'newer' '${bm}/drop.conf'" "restored file has newer content"
+    testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q 'Restored'" "status reports restored"
+    tui::modal::close
+    rm -rf "${bm}"
+
     testframework::section "rounded border / скруглённая рамка"
     sshd_wz::draw
     testframework::assert_equal "╭" "${TUI_BORDER_TL}" "rounded border set"
