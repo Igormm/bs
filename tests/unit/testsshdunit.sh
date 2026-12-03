@@ -379,6 +379,65 @@ EOF
     testframework::assert_file_exists "${b2}" "second backup exists"
     rm -rf "${rv}"
 
+    testframework::section "list_backups / список backup'ов"
+    local bt; bt="$(mktemp -d)"
+    export BS_SSHD_DIR="${bt}"
+    local target="${BS_SSHD_DIR}/conf"
+    printf 'old\n' > "${target}"
+    printf 'newest-20261203120000\n' > "${target}.bak.20261203120000"
+    printf 'mid-20261203110000\n'   > "${target}.bak.20261203110000"
+    printf 'oldest-20261203100000\n' > "${target}.bak.20261203100000"
+    local list; list="$(sshd::list_backups "${target}")"
+    # Capture strips trailing \n; count internal lines via grep.
+    testframework::assert_equal "3" "$(printf '%s\n' "${list}" | grep -c .)" "list_backups yields 3 entries"
+    testframework::assert_command "printf '%s' '${list}' | grep -q '20261203120000'" "list contains most recent backup"
+    testframework::assert_command "printf '%s' '${list}' | grep -q '20261203100000'" "list contains oldest backup"
+    # Sort newest first: most-recent line number must be smaller than oldest.
+    local newest_line oldest_line
+    newest_line="$(printf '%s\n' "${list}" | grep -n '20261203120000' | cut -d: -f1)"
+    oldest_line="$(printf '%s\n' "${list}" | grep -n '20261203100000' | cut -d: -f1)"
+    testframework::assert_true "newest_line -lt oldest_line" "list sorted newest first"
+    rm -rf "${bt}"
+
+    # list empty for no backups
+    local bf; bf="$(mktemp -d)"
+    testframework::assert_equal "" "$(sshd::list_backups "${bf}/nope.conf")" "list yields empty for no backups"
+    rm -rf "${bf}"
+
+    testframework::section "restore_backup / восстановление"
+    local br; br="$(mktemp -d)"
+    local rtarget="${br}/sshd_config"
+    local rbackup="${br}/sshd_config.bak.20261203120000"
+    printf 'old\n' > "${rtarget}"
+    printf 'recovered\n' > "${rbackup}"
+    export BS_SSHD_BIN="/bin/true" BS_SSHD_DRY_RUN=0
+    irc=0; sshd::restore_backup "${rtarget}" "${rbackup}" 2>/dev/null || irc=$?
+    testframework::assert_equal "0" "${irc}" "restore_backup accepts /bin/true validator"
+    testframework::assert_command "grep -q 'recovered' '${rtarget}'" "target overwritten by backup"
+    # Pre-restore temp file should be cleaned up (no .sshd-restore-pre.* left behind).
+    testframework::assert_equal "" "$(compgen -G "${br}/.sshd-restore-pre.*" || true)" "pre-restore temp cleaned up"
+    rm -rf "${br}"
+
+    # Roll-back on validation failure
+    local br2; br2="$(mktemp -d)"
+    local rtarget2="${br2}/sshd_config"
+    local rbackup2="${br2}/sshd_config.bak.20261203120000"
+    printf 'old content\n' > "${rtarget2}"
+    printf 'NEW BAD FAIL fail\n' > "${rbackup2}"
+    # Fake sshd: positional args are -t -f <file>; the test file is the LAST one.
+    cat > "${br2}/sshd-fake" <<'EOF'
+#!/usr/bin/env bash
+last="${@: -1}"
+if grep -q "FAIL" "${last}"; then exit 1; fi
+exit 0
+EOF
+    chmod +x "${br2}/sshd-fake"
+    export BS_SSHD_BIN="${br2}/sshd-fake" BS_SSHD_DRY_RUN=0
+    irc=0; sshd::restore_backup "${rtarget2}" "${rbackup2}" 2>/dev/null || irc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${irc}" "restore_backup rejects failing validation"
+    testframework::assert_command "grep -q 'old content' '${rtarget2}'" "target rolled back to pre-restore after validation failure"
+    rm -rf "${br2}"
+
     testframework::section "install_main failure / провалы install_main"
     local mf; mf="$(mktemp -d)"
     export BS_SSHD_MAIN="${mf}/sshd_config"

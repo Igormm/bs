@@ -522,6 +522,76 @@ sshd::next_backup() {
     printf '%s\n' "${target}.bak.$(date +%Y%m%d%H%M%S)"
 }
 
+# @description List backups of <target> — every file in the same directory
+#   whose name starts with <target>.bak. May be empty if there are none.
+#   Output is one path per line, newest first (lexicographic; the timestamp
+#   in the suffix sorts correctly because it's YYYYMMDDHHMMSS).
+# @description Перечислить backup'ы <target> — файлы <target>.bak.* в том
+#   же каталоге. Вывод — путь в строку, новейшие первыми.
+# @param $1 Target file / Целевой файл
+# @stdout Backup paths / Пути
+sshd::list_backups() {
+    local -r target="${1:?target file required}"
+    local -r dir="$(dirname -- "${target}")"
+    is::dir "${dir}" || return 0
+    local -a files=()
+    local f
+    # Use globbing; the .bak.* suffix is predictable and avoids parsing
+    # awk for ls output.
+    for f in "${dir}/$(basename -- "${target}")".bak.* "${dir}/$(basename -- "${target}")".bak.*.*; do
+        [[ -f "${f}" ]] && files+=("${f}")
+    done
+    if (( ${#files[@]} == 0 )); then return 0; fi
+    # Sort reverse: newest first (timestamp at end of name).
+    printf '%s\n' "$(
+        for f in "${files[@]}"; do
+            printf '%s\n' "${f}"
+        done | sort -r
+    )"
+    return 0
+}
+
+# @description Restore a specific backup over <target>. Validates the
+#   backup file exists, that <target>'s directory is writable, and that
+#   sshd -t accepts the restored content. On sshd -t failure, rolls back:
+#   either the pre-restore state if the file existed, or removes the new
+#   file if it didn't.
+# @description Восстановить указанный backup в <target>. Проверяет, что
+#   backup существует, каталог <target> доступен на запись, и что sshd -t
+#   принимает содержимое после восстановления. При ошибке валидации — откат.
+# @param $1 Target file / Целевой файл
+# @param $2 Backup file / Файл backup
+# @return E_SUCCESS / LIB_ERROR_*
+sshd::restore_backup() {
+    local -r target="${1:?target file required}"
+    local -r backup="${2:?backup file required}"
+    is::file "${backup}" || return "${LIB_ERROR_FILE_NOT_FOUND}"
+    local -r dir="$(dirname -- "${target}")"
+    if ! is::dir "${dir}"; then mkdir -p -- "${dir}" 2>/dev/null || return "${LIB_ERROR_PERMISSION_DENIED}"; fi
+    is::writable "${dir}" || return "${LIB_ERROR_PERMISSION_DENIED}"
+    # Снимок pre-restore target so we can roll back if sshd -t rejects.
+    local pre_restore=""
+    if is::file "${target}"; then
+        pre_restore="$(mktemp "${dir}/.sshd-restore-pre.XXXXXX")" || return "${LIB_ERROR_FILE_OPERATION}"
+        cp -a -- "${target}" "${pre_restore}" || return "${LIB_ERROR_FILE_OPERATION}"
+    fi
+    cp -a -- "${backup}" "${target}" || {
+        [[ -n "${pre_restore}" ]] && cp -a -- "${pre_restore}" "${target}" && rm -f -- "${pre_restore}"
+        return "${LIB_ERROR_FILE_OPERATION}"
+    }
+    if is::command "${BS_SSHD_BIN}" && ! "${BS_SSHD_BIN}" -t -f "${target}" >/dev/null 2>&1; then
+        if [[ -n "${pre_restore}" ]]; then
+            cp -a -- "${pre_restore}" "${target}" && rm -f -- "${pre_restore}"
+        else
+            rm -f -- "${target}"
+        fi
+        printf 'sshd -t отклонил / rejected restored: %s\n' "${target}" >&2
+        return "${LIB_ERROR_INVALID_INPUT}"
+    fi
+    [[ -n "${pre_restore}" ]] && rm -f -- "${pre_restore}"
+    return "${E_SUCCESS}"
+}
+
 # @description Install a rendered config as a drop-in: ensure dir, back up an
 # existing target, validate, atomically replace, validate again, reload; on
 # any validation failure restore the backup (or remove the new file).
