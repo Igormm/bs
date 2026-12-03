@@ -11,93 +11,168 @@ bs::guard "SYSTEM_KEYBOARD" || return 0
 # Зависимости / Dependencies
 bs::source_relative "../../core/const.sh" "../../core/logger.sh" "../../core/utils.sh"
 
-# @description Change one X11 keymap field, keeping the others (localectl
-# set-x11-keymap takes layout, model, variant, options together) / Изменить одно поле
-# X11-раскладки, сохранив остальные (localectl set-x11-keymap принимает layout, model,
-# variant, options вместе)
-# @param $1 Field: layout|model|variant|options / Поле
-# @param $2 New value / Новое значение
-system::keyboard::__x11_set() {
-    local -r field="${1}" value="${2}"
+# @description Read the current keymap fields in one pass: one localectl call, then
+# setxkbmap -query as a fallback / Прочитать текущие поля раскладки за один проход:
+# один вызов localectl, затем setxkbmap -query как запасной вариант
+# @stdout One line: layout|model|variant|options. Pipe-separated, not tab-separated:
+# `read` merges empty tab fields and shifts columns / Одна строка:
+# layout|model|variant|options. Разделитель `|`, а не таб: `read` склеивает пустые
+# поля-табы и сдвигает колонки
+system::keyboard::current() {
     local layout="" model="" variant="" options="" line key val
 
-    if ! utils::has localectl; then
-        log::warn "localectl not available: cannot set keyboard ${field}"
-        return "${E_ERROR}"
+    if utils::has localectl; then
+        while IFS= read -r line; do
+            key="${line%%:*}"
+            key="${key//[[:space:]]/}"
+            val="${line#*:}"
+            val="${val#"${val%%[![:space:]]*}"}"
+            [[ "${val}" == "n/a" ]] && val=""
+            case "${key}" in
+                X11Layout)  layout="${val}" ;;
+                X11Model)   model="${val}" ;;
+                X11Variant) variant="${val}" ;;
+                X11Options) options="${val}" ;;
+            esac
+        done < <(utils::attempt localectl status)
     fi
 
-    while IFS= read -r line; do
-        key="${line%%:*}"
-        val="${line#*:}"
-        key="${key//[[:space:]]/}"
-        val="${val#"${val%%[![:space:]]*}"}"
-        [[ "${val}" == "n/a" ]] && val=""
-        case "${key}" in
-            X11Layout)  layout="${val}" ;;
-            X11Model)   model="${val}" ;;
-            X11Variant) variant="${val}" ;;
-            X11Options) options="${val}" ;;
-        esac
-    done < <(utils::attempt localectl status)
+    if is::empty "${layout}" && utils::has setxkbmap; then
+        while IFS= read -r line; do
+            key="${line%%:*}"
+            val="${line#*:}"
+            val="${val#"${val%%[![:space:]]*}"}"
+            case "${key}" in
+                layout)  layout="${val}" ;;
+                model)   model="${val}" ;;
+                variant) variant="${val}" ;;
+                options) options="${val}" ;;
+            esac
+        done < <(utils::attempt setxkbmap -query)
+    fi
 
+    printf '%s|%s|%s|%s\n' "${layout}" "${model}" "${variant}" "${options}"
+}
+
+# @description Apply a complete keymap in one shot. The console keymap accepts a
+# single layout, so it gets the first one; X11 gets the whole comma-separated list
+# (this is what makes language switching work) / Применить раскладку целиком за один
+# проход. Консольная раскладка принимает одну, поэтому получает первую; X11 — весь
+# список через запятую (именно это включает переключение языков)
+# @param $1 Layouts, comma-separated (e.g. "us,ru")
+# @param $2 Model (e.g. "pc105"); empty = system default
+# @param $3 Variant; empty = none
+# @param $4 Options, comma-separated (e.g. "grp:alt_shift_toggle")
+# @param $5 Mode: persist (default, survives reboot) | now (this session) | both
+# @return 0 on success, E_ERROR if no tool applied the configuration
+# @example
+#   system::keyboard::apply "us,ru" "pc105" "" "grp:alt_shift_toggle" both
+system::keyboard::apply() {
+    local -r layout="${1:-us}" model="${2:-}" variant="${3:-}" options="${4:-}"
+    local -r mode="${5:-persist}"
+    local -r console="${layout%%,*}"
+    local -i did_persist=0 did_now=0
+    local -a xkb=(setxkbmap -layout "${layout}")
+
+    if [[ ! "${layout}" =~ ^[A-Za-z0-9_,.@-]+$ ]]; then
+        log::warn "Invalid keyboard layout: ${layout}"
+        return "${E_ERROR}"
+    fi
+    case "${mode}" in
+        persist|now|both) ;;
+        *)
+            log::warn "Invalid keyboard apply mode: ${mode} (persist|now|both)"
+            return "${E_ERROR}"
+            ;;
+    esac
+
+    if [[ "${mode}" == "persist" || "${mode}" == "both" ]]; then
+        if utils::has localectl; then
+            local -i console_ok=0 x11_ok=0
+            # The console keymap accepts one layout only, so it gets the first one
+            # Консольная раскладка принимает только одну, поэтому получает первую
+            if utils::quiet localectl set-keymap "${console}"; then
+                console_ok=1
+            else
+                log::warn "localectl set-keymap ${console} failed"
+            fi
+            # Try X11 even if the console part failed: they are independent
+            # Пробуем X11 даже при сбое консоли: это независимые части
+            if utils::quiet localectl set-x11-keymap "${layout}" "${model}" "${variant}" "${options}"; then
+                x11_ok=1
+            else
+                log::warn "localectl set-x11-keymap failed"
+            fi
+            (( console_ok == 1 || x11_ok == 1 )) && did_persist=1
+        fi
+        # No localectl (or every localectl call failed): leave did_persist=0 and
+        # let the live block below change console and X11 together.
+        # Нет localectl (или все его вызовы упали): did_persist=0 — живой блок
+        # ниже меняет и консоль, и X11 вместе.
+    fi
+
+    local -i do_live=0
+    [[ "${mode}" == "now" || "${mode}" == "both" ]] && do_live=1
+    # No persistent backend: still apply live so the layout changes in this session
+    # Нет постоянного бэкенда: всё равно применяем на сессию, чтобы раскладка сменилась
+    [[ "${mode}" == "persist" && "${did_persist}" -eq 0 ]] && do_live=1
+    if (( do_live == 1 )); then
+        if [[ -n "${model}" ]]; then xkb+=(-model "${model}"); fi
+        if [[ -n "${variant}" ]]; then xkb+=(-variant "${variant}"); fi
+        if [[ -n "${options}" ]]; then xkb+=(-option "${options}"); fi
+        if utils::has setxkbmap && utils::quiet "${xkb[@]}"; then
+            did_now=1
+        fi
+        if utils::has loadkeys && utils::quiet loadkeys "${console}"; then
+            did_now=1
+        fi
+        if (( did_persist == 0 && did_now == 1 )); then
+            log::warn "No persistent keyboard backend: applied for this session only"
+        fi
+    fi
+
+    if (( did_persist == 0 && did_now == 0 )); then
+        log::error "No tool applied the keyboard configuration (${layout})"
+        return "${E_ERROR}"
+    fi
+    log::info "Keyboard applied (${mode}): ${layout} ${model} ${variant} ${options}"
+    return 0
+}
+
+# @description Change one keymap field, keeping the others / Изменить одно поле
+# раскладки, сохранив остальные
+# @param $1 Field: layout|model|variant|options
+# @param $2 New value
+system::keyboard::__apply_field() {
+    local -r field="${1}" value="${2}"
+    local cur layout model variant options
+    cur="$(system::keyboard::current)"
+    IFS='|' read -r layout model variant options <<< "${cur}"
     case "${field}" in
         layout)  layout="${value}" ;;
         model)   model="${value}" ;;
         variant) variant="${value}" ;;
         options) options="${value}" ;;
+        *) return "${E_INVALID}" ;;
     esac
-
-    if is::empty "${layout}"; then
-        log::error "Current X11 layout unknown: cannot set ${field}"
-        return "${E_ERROR}"
-    fi
-    if ! utils::quiet localectl set-x11-keymap "${layout}" "${model}" "${variant}" "${options}"; then
-        log::error "localectl set-x11-keymap failed"
-        return "${E_ERROR}"
-    fi
-    return 0
+    system::keyboard::apply "${layout:-us}" "${model}" "${variant}" "${options}" persist
 }
 
 # @description Set keyboard layout for console and X11 / Установить раскладку клавиатуры
 # для консоли и X11
-# @param $1 Keyboard layout code (e.g., "us", "ru") / Код раскладки клавиатуры (например,
-# "us", "ru")
+# @param $1 Keyboard layout code or comma-separated list (e.g., "us", "us,ru") / Код
+# раскладки или список через запятую (например, "us", "us,ru")
 # @example
-#   system::keyboard::layout "us"
+#   system::keyboard::layout "us,ru"
 system::keyboard::layout() {
-    local layout="${1:-us}"
-    
+    local -r layout="${1:-us}"
+
     if [[ ! "${layout}" =~ ^[A-Za-z0-9_,.@-]+$ ]]; then
         log::warn "Invalid keyboard layout: ${layout}"
         return "${E_ERROR}"
     fi
-    
-    local done_any=0
-    if utils::has localectl; then
-        # Both calls must work: console keymap and X11 keymap / Оба вызова должны
-        # сработать: консольная и X11-раскладка
-        if ! utils::quiet localectl set-keymap "${layout}"; then
-            log::error "localectl set-keymap ${layout} failed"
-            return "${E_ERROR}"
-        fi
-        if ! utils::quiet localectl set-x11-keymap "${layout}"; then
-            log::error "localectl set-x11-keymap ${layout} failed"
-            return "${E_ERROR}"
-        fi
-        done_any=1
-    else
-        if utils::has loadkeys && utils::quiet loadkeys "${layout}"; then
-            done_any=1
-        fi
-        if utils::has setxkbmap && utils::quiet setxkbmap "${layout}"; then
-            done_any=1
-        fi
-    fi
-    
-    if (( done_any == 0 )); then
-        log::error "No tool changed the keyboard layout to ${layout}"
-        return "${E_ERROR}"
-    fi
+
+    system::keyboard::__apply_field layout "${layout}" || return "${E_ERROR}"
     log::info "Keyboard layout set to ${layout}"
 }
 
@@ -107,8 +182,8 @@ system::keyboard::layout() {
 # @example
 #   system::keyboard::model "pc105"
 system::keyboard::model() {
-    local model="${1:-pc105}"
-    system::keyboard::__x11_set model "${model}" || return "${E_ERROR}"
+    local -r model="${1:-pc105}"
+    system::keyboard::__apply_field model "${model}" || return "${E_ERROR}"
     log::info "Keyboard model set to ${model}"
 }
 
@@ -118,8 +193,8 @@ system::keyboard::model() {
 # @example
 #   system::keyboard::variant "dvorak"
 system::keyboard::variant() {
-    local variant="${1:-}"
-    system::keyboard::__x11_set variant "${variant}" || return "${E_ERROR}"
+    local -r variant="${1:-}"
+    system::keyboard::__apply_field variant "${variant}" || return "${E_ERROR}"
     log::info "Keyboard variant set to ${variant}"
 }
 
@@ -129,9 +204,23 @@ system::keyboard::variant() {
 # @example
 #   system::keyboard::options "ctrl:swapcaps"
 system::keyboard::options() {
-    local options="${1:-}"
-    system::keyboard::__x11_set options "${options}" || return "${E_ERROR}"
+    local -r options="${1:-}"
+    system::keyboard::__apply_field options "${options}" || return "${E_ERROR}"
     log::info "Keyboard options set to ${options}"
+}
+
+# @description Ready-made layout presets with a language-switch key / Готовые наборы
+# раскладок с клавишей переключения языка
+# @stdout TSV: id<TAB>label<TAB>layout<TAB>variant<TAB>options. Parse via
+# `tr '\t' '\037'`: tab merges empty fields / TSV: id<TAB>label<TAB>layout<TAB>variant<TAB>options.
+# Разбирать через `tr '\t' '\037'`: таб склеивает пустые поля
+system::keyboard::presets() {
+    printf '%s\t%s\t%s\t%s\t%s\n' "us_ru_alt"  "en+ru · Alt+Shift" "us,ru" "" "grp:alt_shift_toggle"
+    printf '%s\t%s\t%s\t%s\t%s\n' "us_ru_win"  "en+ru · Win+Space" "us,ru" "" "grp:win_space_toggle"
+    printf '%s\t%s\t%s\t%s\t%s\n' "us_ru_caps" "en+ru · Caps Lock" "us,ru" "" "grp:caps_toggle"
+    printf '%s\t%s\t%s\t%s\t%s\n' "us_de_alt"  "en+de · Alt+Shift" "us,de" "" "grp:alt_shift_toggle"
+    printf '%s\t%s\t%s\t%s\t%s\n' "dvorak"     "Dvorak (US)"       "us"    "dvorak" ""
+    printf '%s\t%s\t%s\t%s\t%s\n' "colemak"    "Colemak (US)"      "us"    "colemak" ""
 }
 
 # ============================================================================

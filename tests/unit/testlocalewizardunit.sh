@@ -1,0 +1,166 @@
+#!/usr/bin/env bs
+# shellcheck shell=bash
+# tests/unit/testlocalewizardunit.sh — CLI contract of examples/locale_wizard.sh
+# tests/unit/testlocalewizardunit.sh — CLI-контракт examples/locale_wizard.sh
+#
+# Проверяет неинтерактивные режимы мастера: --print, --dry-run, --save/--load,
+# нормализацию раскладок, слияние --toggle с --options, коды возврата на ошибках
+# и отсутствие падения без HOME. TUI здесь не запускается.
+# Covers the non-interactive wizard modes: --print, --dry-run, --save/--load,
+# layout normalisation, --toggle merged into --options, exit codes for bad
+# input, and not crashing without HOME. No TUI is started.
+
+set -euo pipefail
+
+TEST_SCRIPT_DIR="$(bs::script_dir)"
+readonly TEST_SCRIPT_DIR
+BS_PROJECT_ROOT="$(cd "${TEST_SCRIPT_DIR}/../.." && pwd)"
+readonly BS_PROJECT_ROOT
+
+source "${TEST_SCRIPT_DIR}/../testframework.sh"
+export BS_SILENT=1
+source "${BS_PROJECT_ROOT}/bootstrap/init.sh"
+export BS_HOME="${BS_PROJECT_ROOT}"
+
+ORIG_PATH="${PATH}"
+SANDBOX=""
+WIZ_CMD=("${BS_PROJECT_ROOT}/bs" "${BS_PROJECT_ROOT}/examples/locale_wizard.sh")
+
+sandbox_new() {
+    SANDBOX="$(mktemp -d)"
+    mkdir -p "${SANDBOX}/bin" "${SANDBOX}/xdg" "${SANDBOX}/home"
+    cat > "${SANDBOX}/bin/localectl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "status" ]]; then
+    printf '   System Locale: LANG=en_US.UTF-8\n'
+    printf '      X11 Layout: us,ru\n'
+    printf '       X11 Model: pc105\n'
+    printf '     X11 Variant: n/a\n'
+    printf '     X11 Options: grp:alt_shift_toggle\n'
+fi
+printf 'localectl %s\n' "$*" >> "${WIZ_TEST_CALLS}"
+exit 0
+EOF
+    chmod +x "${SANDBOX}/bin/localectl"
+    export WIZ_TEST_CALLS="${SANDBOX}/calls"
+    : > "${WIZ_TEST_CALLS}"
+    export PATH="${SANDBOX}/bin:${ORIG_PATH}"
+    export XDG_CONFIG_HOME="${SANDBOX}/xdg"
+    export HOME="${SANDBOX}/home"
+}
+
+sandbox_drop() {
+    export PATH="${ORIG_PATH}"
+    rm -rf "${SANDBOX:?}"
+}
+
+# run_wiz <args...> → sets OUT, ERR, RC (read by assert_command via eval)
+run_wiz() {
+    RC=0
+    # shellcheck disable=SC2034 # OUT/ERR are read by testframework::assert_command
+    OUT="$(cd "${BS_PROJECT_ROOT}" && "${WIZ_CMD[@]}" "$@" 2>"${SANDBOX}/err")" || RC=$?
+    # shellcheck disable=SC2034
+    ERR="$(cat "${SANDBOX}/err")"
+}
+
+main() {
+    print_header "locale_wizard CLI Unit Tests / Юнит-тесты CLI locale_wizard"
+    testframework::init
+
+    testframework::section "print: текущая раскладка / detected layout"
+    sandbox_new
+    run_wiz --print
+    testframework::assert_equal "0" "${RC}" "--print exits 0"
+    testframework::assert_command "grep -qx 'layout=us,ru' <<< \"\${OUT}\"" "--print shows detected layout"
+
+    testframework::section "layout: ' us  ru ' нормализуется в us,ru"
+    run_wiz --layout " us  ru " --print
+    testframework::assert_command "grep -qx 'layout=us,ru' <<< \"\${OUT}\"" "spaces collapse to a comma list"
+
+    testframework::section "toggle: слияние с --options / merge"
+    run_wiz --options ctrl:swapcaps --toggle win_space --print
+    testframework::assert_command \
+        "grep -qx 'options=ctrl:swapcaps,grp:win_space_toggle' <<< \"\${OUT}\"" \
+        "toggle is appended to existing options"
+    run_wiz --options ctrl:swapcaps --toggle none --print
+    testframework::assert_command "grep -qx 'options=ctrl:swapcaps' <<< \"\${OUT}\"" \
+        "none removes only the group option"
+
+    testframework::section "save/load: профиль / profile round-trip"
+    local profile="${SANDBOX}/kb.conf"
+    run_wiz --layout us,ru --toggle alt_shift --save "${profile}"
+    testframework::assert_equal "0" "${RC}" "--save exits 0"
+    testframework::assert_file_exists "${profile}"
+    run_wiz --load "${profile}" --print
+    testframework::assert_command "grep -qx 'layout=us,ru' <<< \"\${OUT}\"" "load restores the saved layout"
+    testframework::assert_command "grep -qx 'options=grp:alt_shift_toggle' <<< \"\${OUT}\"" "load restores options"
+
+    testframework::section "ошибки / error exit codes"
+    run_wiz --load "${SANDBOX}/missing.conf" --print
+    testframework::assert_equal "1" "${RC}" "missing profile exits 1"
+    testframework::assert_command "grep -q 'No profile' <<< \"\${ERR}\"" "missing profile is reported on stderr"
+    run_wiz --toggle bogus --print
+    testframework::assert_equal "2" "${RC}" "unknown toggle exits 2"
+    run_wiz --layout "" --print
+    testframework::assert_equal "2" "${RC}" "empty layout exits 2"
+
+    printf 'layout=\nmodel=pc105\n' > "${SANDBOX}/bad.conf"
+    run_wiz --load "${SANDBOX}/bad.conf" --print
+    testframework::assert_equal "1" "${RC}" "profile without layouts exits 1"
+
+    RC=0
+    ( cd "${BS_PROJECT_ROOT}" && "${WIZ_CMD[@]}" </dev/null ) >"${SANDBOX}/tty.out" 2>"${SANDBOX}/tty.err" || RC=$?
+    testframework::assert_equal "2" "${RC}" "TUI without a TTY exits 2 instead of hanging"
+    testframework::assert_command "grep -q 'no TTY' '${SANDBOX}/tty.err'" "no-TTY hint is printed"
+
+    testframework::section "dry-run: ничего не меняет / changes nothing"
+    : > "${WIZ_TEST_CALLS}"
+    run_wiz --layout us,ru --toggle alt_shift --dry-run
+    testframework::assert_equal "0" "${RC}" "--dry-run exits 0"
+    testframework::assert_command "grep -q 'set-x11-keymap us,ru' <<< \"\${OUT}\"" "dry-run prints the commands"
+    testframework::assert_equal "0" "$(grep -c 'set-x11-keymap' "${WIZ_TEST_CALLS}" || true)" \
+        "dry-run does not run localectl"
+
+    testframework::section "без HOME / no HOME"
+    ( unset HOME XDG_CONFIG_HOME; cd "${BS_PROJECT_ROOT}" && "${WIZ_CMD[@]}" --print ) \
+        >"${SANDBOX}/nohome.out" 2>"${SANDBOX}/nohome.err" || RC=$?
+    testframework::assert_equal "0" "${RC}" "no HOME does not crash"
+    testframework::assert_command "grep -qx 'layout=us,ru' '${SANDBOX}/nohome.out'" "no HOME still prints a config"
+
+    testframework::section "список раскладок и клавиша / layout list and switch"
+    # shellcheck disable=SC2034 # read by assert_command via eval
+    lists="$(
+        # shellcheck disable=SC1090
+        source "${BS_PROJECT_ROOT}/examples/locale_wizard.sh"
+        LAYOUT="us"; OPTIONS=""
+        wiz::layout_add ru;  printf 'add=%s\n' "${LAYOUT}"
+        wiz::layout_add us;  printf 'dup=%s\n' "${LAYOUT}"
+        wiz::layout_toggle us; printf 'del=%s\n' "${LAYOUT}"
+        wiz::layout_toggle ru || printf 'guard=kept\n'
+        OPTIONS="ctrl:swapcaps"
+        wiz::toggle_by_name alt_shift; printf 'on=%s\n' "${OPTIONS}"
+        wiz::toggle_by_name alt_shift; printf 'idem=%s\n' "${OPTIONS}"
+        printf 'id=%s\n' "$(wiz::toggle_id)"
+        wiz::toggle_by_name none; printf 'off=%s\n' "${OPTIONS}"
+    )"
+    testframework::assert_command "grep -qx 'add=us,ru' <<< \"\${lists}\"" "layout_add appends"
+    testframework::assert_command "grep -qx 'dup=us,ru' <<< \"\${lists}\"" "duplicate layout is ignored"
+    testframework::assert_command "grep -qx 'del=ru' <<< \"\${lists}\"" "layout_toggle removes"
+    testframework::assert_command "grep -qx 'guard=kept' <<< \"\${lists}\"" "the last layout cannot be removed"
+    testframework::assert_command "grep -qx 'on=ctrl:swapcaps,grp:alt_shift_toggle' <<< \"\${lists}\"" "switch key is merged with other options"
+    testframework::assert_command "grep -qx 'idem=ctrl:swapcaps,grp:alt_shift_toggle' <<< \"\${lists}\"" "switch key is idempotent"
+    testframework::assert_command "grep -qx 'id=alt_shift' <<< \"\${lists}\"" "switch key is detected back"
+    testframework::assert_command "grep -qx 'off=ctrl:swapcaps' <<< \"\${lists}\"" "none removes only the group option"
+
+    if ! testframework::is_root; then
+        testframework::section "не root: --apply отказывает / non-root refuses"
+        run_wiz --layout us,ru --toggle alt_shift --apply
+        testframework::assert_equal "1" "${RC}" "persist apply without root exits 1"
+        testframework::assert_command "grep -q 'needs root' <<< \"\${ERR}\"" "root requirement is explained"
+    fi
+
+    sandbox_drop
+    testframework::summary
+}
+
+main "$@"
