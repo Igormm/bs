@@ -86,6 +86,81 @@ main() {
     testframework::assert_command "printf '%s' '${cfg}' | grep -q '^Match '" "match header rendered"
     testframework::assert_command "printf '%s' '${cfg}' | grep -q '^    ChrootDirectory %h$'" "chroot inside match"
 
+    testframework::section "preview cache / кеш просмотра"
+    SSHD_WZ_VALUES[Port]="2222"
+    sshd_wz::drop_render
+    TUI_COLS=100; TUI_LINES=30
+
+    # Join a row across all columns (TUI_BUF stores one char per cell).
+    local row4="" row5=""
+    local -i c
+    for (( c = 0; c < TUI_COLS; c++ )); do
+        row4+="${TUI_BUF[4,$c]:-}"
+        row5+="${TUI_BUF[5,$c]:-}"
+    done
+
+    tui::buf::clear
+    sshd_wz::open_preview
+    sshd_wz::draw_preview
+    row4=""; row5=""
+    for (( c = 0; c < TUI_COLS; c++ )); do
+        row4+="${TUI_BUF[4,$c]:-}"
+        row5+="${TUI_BUF[5,$c]:-}"
+    done
+    local has_port=0
+    [[ "${row4}" == *"Port 2222"* || "${row5}" == *"Port 2222"* ]] && has_port=1
+    testframework::assert_equal "1" "${has_port}" "first frame of preview already shows rendered content"
+    tui::modal::close
+
+    sshd_wz::cache_render
+    tui::buf::clear
+    sshd_wz::draw_preview
+    row4=""; row5=""
+    for (( c = 0; c < TUI_COLS; c++ )); do
+        row4+="${TUI_BUF[4,$c]:-}"
+        row5+="${TUI_BUF[5,$c]:-}"
+    done
+    local stable=1
+    [[ "${row4}" == *"Port 2222"* || "${row5}" == *"Port 2222"* ]] && stable=0
+    testframework::assert_equal "0" "${stable}" "draw_preview reads from cache and skips render_config"
+
+    # Stub render_config: if the cache weren't used the buffer would change.
+    # Capture the original first so later sections can use it again.
+    local orig_render_config
+    orig_render_config="$(declare -f sshd_wz::render_config)"
+    sshd_wz::render_config() { printf 'STUB_RENDER_CONFIG'; }
+    tui::buf::clear
+    sshd_wz::draw_preview
+    row4=""; row5=""
+    for (( c = 0; c < TUI_COLS; c++ )); do
+        row4+="${TUI_BUF[4,$c]:-}"
+        row5+="${TUI_BUF[5,$c]:-}"
+    done
+    local stubbed=0
+    [[ "${row4}" == *"STUB"* || "${row5}" == *"STUB"* ]] && stubbed=1
+    testframework::assert_equal "0" "${stubbed}" "stub render_config is ignored on hot reads"
+    eval "${orig_render_config}"
+    tui::modal::close
+
+    # commit_edit invalidates the cache; open_preview rebuilds it.
+    sshd_wz::drop_render
+    SSHD_WZ_VALUES[Port]="9999"
+    tui::buf::clear
+    sshd_wz::open_preview
+    sshd_wz::draw_preview
+    row4=""; row5=""
+    for (( c = 0; c < TUI_COLS; c++ )); do
+        row4+="${TUI_BUF[4,$c]:-}"
+        row5+="${TUI_BUF[5,$c]:-}"
+    done
+    local has_99=0
+    [[ "${row4}" == *"Port 9999"* || "${row5}" == *"Port 9999"* ]] && has_99=1
+    testframework::assert_equal "1" "${has_99}" "cache rebuild after value change shows new value"
+    tui::modal::close
+    # Restore Port so subsequent sections (target/confirm) see the original
+    # "2222" value.
+    SSHD_WZ_VALUES[Port]="2222"
+
     testframework::section "target/confirm / цель и подтверждение"
     SSHD_WZ_TARGET="dropin"
     sshd_wz::cycle_target

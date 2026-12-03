@@ -114,6 +114,15 @@ declare -g SSHD_WZ_TIP1=""
 # @global SSHD_WZ_TIP2 — Sshd wizard: second tip line, pre-split per selection (category: state)
 # @global SSHD_WZ_TIP2 — Визард sshd: вторая строка подсказки, разделено на выборе (категория: state)
 declare -g SSHD_WZ_TIP2=""
+# @global SSHD_WZ_ST_PREVIEW — Sshd wizard: preview frame title style (category: state)
+# @global SSHD_WZ_ST_PREVIEW — Визард sshd: стиль заголовка рамки просмотра (категория: state)
+declare -g SSHD_WZ_ST_PREVIEW=""
+# @global SSHD_WZ_RENDERED — Sshd wizard: cached rendered sshd config text (category: state)
+# @global SSHD_WZ_RENDERED — Визард sshd: кеш отрендеренного sshd-конфига (категория: state)
+declare -g SSHD_WZ_RENDERED=""
+# @global SSHD_WZ_RENDER_LINES — Sshd wizard: rendered config pre-split into lines (category: state)
+# @global SSHD_WZ_RENDER_LINES — Визард sshd: отрендеренный конфиг предразбит на строки (категория: state)
+declare -ga SSHD_WZ_RENDER_LINES=()
 # Cached SGR styles (set once per frame; $(tui::style) forks a subshell).
 # Кеш SGR-стилей (заполняется раз за кадр; $(tui::style) форкает подшелл).
 # @global SSHD_WZ_ST_TITLE — Sshd wizard: title style (category: state)
@@ -186,6 +195,7 @@ sshd_wz::apply_profile() {
         key="${line%%=*}"; val="${line#*=}"
         SSHD_WZ_VALUES["${key}"]="${val}"
     done < <(sshd::profile "${profile}")
+    sshd_wz::drop_render
     return 0
 }
 
@@ -227,6 +237,7 @@ sshd_wz::commit_edit() {
     (( ${#SSHD_WZ_EDIT_OPTIONS[@]} > 0 )) && value="${SSHD_WZ_EDIT_OPTIONS[$SSHD_WZ_EDIT_SEL]}"
     if sshd::validate "${name}" "${value}"; then
         SSHD_WZ_VALUES["${name}"]="${value}"
+        sshd_wz::drop_render
         SSHD_WZ_EDIT_ERR=""
         tui::modal::close
     else
@@ -308,6 +319,7 @@ sshd_wz::cache_styles() {
     SSHD_WZ_ST_STATUS="$(tui::style bg_black white)"
     SSHD_WZ_ST_RED="$(tui::style bold red)"
     SSHD_WZ_ST_BOX_CYAN="$(tui::style bold cyan)"
+    SSHD_WZ_ST_PREVIEW="$(tui::style bold green)"
     return 0
 }
 
@@ -510,18 +522,50 @@ sshd_wz::render_config() {
     } | sshd::render
 }
 
+# @private Cache the rendered sshd config AND pre-split it into lines so
+#   draw_preview is fork-free and the preview modal opens with content
+#   already in the cache (first-frame correctness).
+# @private Закэшировать отрендеренный sshd-конфиг И предразбить на строки
+#   чтобы draw_preview был без форка и первый кадр preview был корректен.
+sshd_wz::cache_render() {
+    SSHD_WZ_RENDERED="$(sshd_wz::render_config)"
+    # Split the cached config into lines using bash parameter expansion.
+    # "read -ra lines" with IFS=$'\n' against a here-string DOES NOT split
+    # multi-line input in bash 4 — the whole text becomes a single element
+    # and only one row gets painted. Parameter expansion has no fork.
+    SSHD_WZ_RENDER_LINES=()
+    local _cur="${SSHD_WZ_RENDERED}"
+    while :; do
+        SSHD_WZ_RENDER_LINES+=("${_cur%%$'\n'*}")
+        [[ "${_cur}" == *$'\n'* ]] || break
+        _cur="${_cur#*$'\n'}"
+    done
+}
+
+# @private Invalidate the rendered cache (called when any value changes).
+# @private Сбросить кеш рендера (вызов при любом изменении значения).
+sshd_wz::drop_render() {
+    SSHD_WZ_RENDERED=""
+    SSHD_WZ_RENDER_LINES=()
+}
+
 sshd_wz::draw_preview() {
-    local text; text="$(sshd_wz::render_config)"
+    # Force one regeneration up-front so the very first paint contains the
+    # full config, not an empty box that fills only after another frame.
+    is::empty "${SSHD_WZ_RENDERED}" && sshd_wz::cache_render
     local -i w=$(( TUI_COLS - 4 )) h=$(( TUI_LINES - 2 ))
-    tui::box 1 1 "${w}" "${h}" "Предпросмотр / Preview" "$(tui::style bold green)"
-    local -a lines=(); mapfile -t lines <<< "${text}"
+    tui::box 1 1 "${w}" "${h}" "Предпросмотр / Preview" "${SSHD_WZ_ST_PREVIEW}"
     local -i i
-    for (( i = 0; i < h - 2 && i < ${#lines[@]}; i++ )); do
-        tui::put $(( 2 + i )) 3 "${lines[$i]:0:$(( w - 4 ))}" ""
+    for (( i = 0; i < h - 2 && i < ${#SSHD_WZ_RENDER_LINES[@]}; i++ )); do
+        tui::put $(( 2 + i )) 3 "${SSHD_WZ_RENDER_LINES[$i]:0:$(( w - 4 ))}" ""
     done
 }
 
 sshd_wz::open_preview() {
+    # Recompute the rendered config *before* opening the modal so the first
+    # draw_preview call already has content in the cache and the first frame
+    # of the preview modal matches subsequent frames.
+    sshd_wz::cache_render
     tui::modal::open preview sshd_wz::draw_preview
 }
 
@@ -620,6 +664,7 @@ sshd_wz::handle_match_key() {
         ENTER)
             if is::not_empty "${SSHD_WZ_MATCH_VALUE}"; then
                 SSHD_WZ_MATCH_CRITERIA="${SSHD_WZ_MATCH_VALUE}"
+                sshd_wz::drop_render
             fi
             tui::modal::close
             ;;
