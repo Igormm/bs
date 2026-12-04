@@ -176,6 +176,15 @@ declare -g SSHD_WZ_RENDERED=""
 # @global SSHD_WZ_RENDER_LINES — Sshd wizard: rendered config pre-split into lines (category: state)
 # @global SSHD_WZ_RENDER_LINES — Визард sshd: отрендеренный конфиг предразбит на строки (категория: state)
 declare -ga SSHD_WZ_RENDER_LINES=()
+# @global SSHD_WZ_PREVIEW_DIRTY — Sshd wizard: 1 = rebuild the preview frame (category: state)
+# @global SSHD_WZ_PREVIEW_DIRTY — Визард sshd: 1 = перестроить кадр превью (категория: state)
+declare -gi SSHD_WZ_PREVIEW_DIRTY=1
+# @global SSHD_WZ_PREVIEW_SIZE — Sshd wizard: size of the cached preview frame (category: state)
+# @global SSHD_WZ_PREVIEW_SIZE — Визард sshd: размер закешированного кадра превью (категория: state)
+declare -g SSHD_WZ_PREVIEW_SIZE=""
+# @global SSHD_WZ_PREVIEW_TEXT — Sshd wizard: config text the cached frame shows (category: state)
+# @global SSHD_WZ_PREVIEW_TEXT — Визард sshd: текст конфига в закешированном кадре (категория: state)
+declare -g SSHD_WZ_PREVIEW_TEXT=""
 # @global SSHD_WZ_EDITOR_FILE — Sshd wizard: temp file passed to $EDITOR (set by open_editor) (category: state)
 # @global SSHD_WZ_EDITOR_FILE — Визард sshd: временный файл, переданный в $EDITOR (выставляется open_editor) (категория: state)
 declare -g SSHD_WZ_EDITOR_FILE=""
@@ -1064,6 +1073,25 @@ sshd_wz::draw_preview() {
     # Force one regeneration up-front so the very first paint contains the
     # full config, not an empty box that fills only after another frame.
     is::empty "${SSHD_WZ_RENDERED}" && sshd_wz::cache_render
+    # The preview is read-only: nothing in it can change while the modal is
+    # open. modal::draw_all calls this on every loop iteration, and redrawing a
+    # 174x40 frame is ~7000 tui::put calls (~0.4 s at that size) — keys feel
+    # stuck. Reuse the frame until the size or the config text changes.
+    # Превью read-only: пока модалка открыта, в ней ничего не меняется.
+    # modal::draw_all зовёт эту функцию на каждой итерации, а перерисовка
+    # кадра 174x40 — ~7000 вызовов tui::put (~0,4 с) — клавиши «залипают».
+    # Переиспользуем кадр, пока не изменился размер или текст конфига.
+    # TUI_FULL=1 means the buffer was cleared (open/resize/explicit clear), so
+    # the cached pixels are gone even when the text is unchanged — redraw.
+    # TUI_FULL=1 значит буфер очищен (открытие/resize/явная очистка), и
+    # закешированные пиксели потеряны даже при том же тексте — рисуем заново.
+    local _size="${TUI_COLS}x${TUI_LINES}"
+    if (( TUI_FULL == 0 && SSHD_WZ_PREVIEW_DIRTY == 0 )) \
+        && [[ "${SSHD_WZ_PREVIEW_SIZE}" == "${_size}" ]] \
+        && [[ "${SSHD_WZ_PREVIEW_TEXT}" == "${SSHD_WZ_RENDERED}" ]]; then
+        _sshd_wz_log "draw_preview: cached frame (skip redraw)"
+        return 0
+    fi
     # Full-screen read-only modal: blank the entire buffer first, otherwise the
     # base wizard (section/param lists, hint band, layout corners) shows through
     # the preview margins — the "V shows garbage" report. A preview replaces the
@@ -1082,6 +1110,9 @@ sshd_wz::draw_preview() {
         drawn=$(( drawn + 1 ))
     done
     tui::put "$(( h - 1 ))" 3 "Enter / Esc / q — закрыть / close" "${SSHD_WZ_ST_DIM:-}"
+    SSHD_WZ_PREVIEW_DIRTY=0
+    SSHD_WZ_PREVIEW_SIZE="${_size}"
+    SSHD_WZ_PREVIEW_TEXT="${SSHD_WZ_RENDERED}"
     _sshd_wz_log "draw_preview: drew=${drawn} lines; first_line='${SSHD_WZ_RENDER_LINES[0]:0:60}'"
 }
 
@@ -1090,6 +1121,9 @@ sshd_wz::open_preview() {
     # draw_preview call already has content in the cache and the first frame
     # of the preview modal matches subsequent frames.
     sshd_wz::cache_render
+    # Fresh modal: rebuild the cached frame even if the text is unchanged
+    # (the buffer may have been cleared while the modal was closed).
+    SSHD_WZ_PREVIEW_DIRTY=1
     tui::modal::open preview sshd_wz::draw_preview
 }
 
@@ -1377,7 +1411,7 @@ main() {
     tui::init
     _sshd_wz_log "main: tui::init done; TUI_COLS=$TUI_COLS TUI_LINES=$TUI_LINES TUI_TRUECOLOR=$TUI_TRUECOLOR"
     sshd_wz::paint_all
-    local running=1 top top_before iteration=0
+    local running=1 top top_before iteration=0 drain_next=0
     while (( running )); do
         # `(( iteration++ ))` returns 1 when the pre-increment value is 0,
         # which kills the wizard on its very first iteration under `set -e`
@@ -1393,6 +1427,17 @@ main() {
         fi
         tui::modal::draw_all
         tui::render
+        # A key that closed a modal can auto-repeat while the base screen is
+        # being repainted; the repeat would land in the base view and, for q,
+        # quit the wizard. Drop input queued during that repaint.
+        # Клавиша, закрывшая модалку, может автоповториться, пока рисуется
+        # базовый экран; повтор попадёт в базовый вид и для q завершит визард.
+        # Отбрасываем ввод, накопившийся за эту перерисовку.
+        if (( drain_next )); then
+            _sshd_wz_log "iter=#${iteration}: draining queued input after modal close"
+            tui::drain_input
+            drain_next=0
+        fi
         tui::key_read
         _sshd_wz_log "iter=#${iteration}: post-key; TUI_KEY=$TUI_KEY TUI_KEY_CHAR=$TUI_KEY_CHAR"
 
@@ -1433,6 +1478,7 @@ main() {
         # erased. On open the base is intact — the modal draws over it.
         if [[ "${top_before}" != "${top}" && -n "${top_before}" ]]; then
             _sshd_wz_log "iter=#${iteration}: modal closed; repainting"
+            drain_next=1
             sshd_wz::paint_all
         fi
     done

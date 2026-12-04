@@ -551,8 +551,20 @@ tui::render() {
 # @description Записать разобранную клавишу при TUI_TRACE=1.
 # @param $1 raw byte
 tui::__trace_key() {
-  local byte="${1:-<eof>}"
-  tui::__trace "tui::key_read byte='${byte}' -> TUI_KEY=${TUI_KEY:-} TUI_KEY_CHAR=${TUI_KEY_CHAR:-}"
+  local byte="${1:-<eof>}" quoted
+  printf -v quoted '%q' "${byte}"
+  tui::__trace "tui::key_read byte=${quoted} -> TUI_KEY=${TUI_KEY:-} TUI_KEY_CHAR=${TUI_KEY_CHAR:-}"
+}
+
+# @description Discard keys already queued in the tty (e.g. key auto-repeat
+#   that arrived while a modal was closing).
+# @description Отбросить клавиши, уже накопленные в tty (например, автоповтор
+#   клавиши, пришедший, пока закрывалась модалка).
+# @param $1 [per-byte timeout, default 0.01]
+tui::drain_input() {
+  local _b
+  while IFS= read -r -s -n1 -t "${1:-0.01}" _b; do :; done
+  return 0
 }
 
 # @description Read one key (raw mode), fill TUI_KEY/TUI_KEY_CHAR.
