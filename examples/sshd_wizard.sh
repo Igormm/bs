@@ -19,11 +19,18 @@
 #   ← — фокус в левое меню секций · → — назад к параметрам · ↑↓ — выбор в
 #   панели под фокусом · Enter — правка (в меню — вход в параметры) ·
 #   T цель · P профиль · M match · C критерии · V preview · A apply ·
-#   ? справка · q выход
+#   S save · B backups · R сброс · U откат · ? справка · q выход
 #   ← — focus the left sections menu · → — back to parameters · ↑↓ — move in
 #   the focused pane · Enter — edit (in the menu — enter parameters) ·
 #   T target · P profile · M match · C criteria · V preview · A apply ·
 #   ? help · q quit
+#
+# External programs (the alt-screen is dropped while they run; the wizard
+#   catches up on return):
+#   E — открыть preview во внешнем $EDITOR и вернуться в wizard
+#   Pg — открыть preview во внешнем $PAGER (less/more)
+#   E — open preview in $EDITOR and resume the wizard
+#   Pg — open preview in $PAGER (less/more)
 
 load "lib/system/sshd"
 load "lib/tui/tui"
@@ -761,7 +768,16 @@ sshd_wz::hint_band_text_ru() {
 #   Стили кэшируются один раз в "ready"; повторяются только при изменении
 #   состояния терминала после resize.
 sshd_wz::paint_all() {
-    TUI_LINES_MINUS=$(( TUI_LINES - 7 ))
+    # Клампинг маленького терминала: пока TUI_LINES_MINUS становился
+    # отрицательным при TUI_LINES<7, боксы draw_sections/draw_desc/draw_status
+    # получали отрицательные размеры и сжимались в 0-строчные боксы,
+    # после чего resize не «чувствовался» — старый layout залипал на буфере.
+    # Теперь: минимальная внутренняя высота 0, ассеты боксов раскрадут сами
+    # себя по месту. Если оператор работает в окне 5 строк, layout коллапсирует
+    # чисто, а не с артефактами.
+    local -i sz=$(( TUI_LINES - 7 ))
+    (( sz < 0 )) && sz=0
+    TUI_LINES_MINUS="${sz}"
     tui::border::set rounded
     (( SSHD_WZ_STYLES_READY == 0 )) && { sshd_wz::cache_styles; SSHD_WZ_STYLES_READY=1; }
     sshd_wz::cache_tip
@@ -781,7 +797,14 @@ sshd_wz::paint_all() {
 sshd_wz::draw() { sshd_wz::paint_all; }
 
 sshd_wz::draw_help() {
-    local -i w=70 h=16
+    # Размеры модалки:
+    #   width 72 — самая широкая строка это
+    #     "R — сброс параметра к дефолту / reset param to default" → подобрано.
+    #   height 17 — заголовок (1) + верхний паддинг (1) + 14 строк команд
+    #   (включая E/Pg) = 16 + нижняя подсказка "Enter/Esc — закрыть" внутри
+    #   рамки. Должны вмещаться 14 команд + 1 хинт = 15 строк внутри рамки
+    #   (h-2=15 при h=17).
+    local -i w=72 h=17
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
     tui::box "${by}" "${bx}" "${w}" "${h}" "Справка / Help" "${SSHD_WZ_ST_BOX_CYAN}"
@@ -796,8 +819,9 @@ sshd_wz::draw_help() {
     tui::put $(( by + 10 )) $(( bx + 2 )) "U — откатить правку / undo last edit" ""
     tui::put $(( by + 11 )) $(( bx + 2 )) "S — сохранить в файл / save to file" ""
     tui::put $(( by + 12 )) $(( bx + 2 )) "B — резервные копии / backups" ""
-    tui::put $(( by + 13 )) $(( bx + 2 )) "q — выход / quit" ""
-    tui::put $(( by + 14 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
+    tui::put $(( by + 13 )) $(( bx + 2 )) "E — внешний редактор (\$EDITOR)" ""
+    tui::put $(( by + 14 )) $(( bx + 2 )) "Pg — пейджер (\$PAGER)" ""
+    tui::put $(( by + 15 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
 }
 
 # Preview / Apply / Просмотр и применение
@@ -1225,7 +1249,12 @@ main() {
         case "${arg}" in
             --help)
                 printf 'BS sshd wizard — собирает sshd_config (drop-in или main).\n'
-                printf 'Клавиши: ← меню · → параметры · ↑↓ выбор · Enter правка · T цель · P профиль · M match · C критерии · V preview · A apply · ? справка · q выход\n'
+                printf 'Клавиши: ← меню · → параметры · ↑↓ выбор · Enter правка · T цель\n'
+                printf '         P профиль · M match · C критерии · V preview · A apply\n'
+                printf '         S save · B backups · R reset · U undo · ? справка · q выход\n'
+                printf 'Внешние программы (alt-screen выключается на время вызова):\n'
+                printf '         E — \$EDITOR — открыть preview в редакторе и вернуться\n'
+                printf '         Pg — \$PAGER — открыть preview в пейджере (read-only)\n'
                 return 0
                 ;;
             --dry-run) BS_SSHD_DRY_RUN=1 ;;
