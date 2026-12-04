@@ -841,6 +841,15 @@ tui::menu() {
 tui::modal::open() {
   TUI_MODAL_DRAW["${1}"]="${2}"
   TUI_MODAL_STACK+=("${1}")
+  # Гарантируем полный кадр на первом показе модалки: diff-render иначе
+  # может пропустить клетки, совпадающие с base-frame (после resize,
+  # первого открытия preview в sshd_wizard, и т.п.) — содержимое рисуется
+  # в буфер, но в терминал не выводится -> выглядит пустым.
+  # Force a full frame on first modal paint: diff-render would otherwise
+  # skip cells that already match the base frame (after resize, first
+  # preview open in sshd_wizard, etc.) — content is in the buffer but
+  # never reaches the terminal -> looks empty.
+  TUI_FULL=1
 }
 
 # @description Close the top modal / Закрыть верхнее модальное окно.
@@ -861,6 +870,11 @@ tui::modal::close() {
     TUI_MODAL_STACK=("${TUI_MODAL_STACK[@]:0:${#TUI_MODAL_STACK[@]}-1}")
     map::remove TUI_MODAL_DRAW "${name}"
   fi
+  # Сбрасываем full-repaint, чтобы следующий кадр base+modals был дешёвым
+  # diff-render, а не переэмитил всю решётку.
+  # Drop the full-repaint flag so the next frame is a cheap diff render,
+  # not a full-grid sweep.
+  TUI_FULL=0
 }
 
 # @description Name of the top modal (empty = none).

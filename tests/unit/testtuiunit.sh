@@ -10,6 +10,7 @@ readonly BS_PROJECT_ROOT="$(cd "${TEST_SCRIPT_DIR}/../.." && pwd)"
 
 source "${TEST_SCRIPT_DIR}/../testframework.sh"
 export BS_SILENT=1
+export BS_ROOT="${BS_PROJECT_ROOT}"
 source "${BS_PROJECT_ROOT}/bootstrap/init.sh"
 export BS_HOME="${BS_PROJECT_ROOT}"
 
@@ -143,6 +144,21 @@ test_modal_stack() {
     testframework::assert_equal "0" "$?" "empty top returns 0"
 }
 
+# @description Нажатие модалки должно форсить полный кадр — иначе клетки,
+#   совпадающие с base-frame (например, после resize или при первом показе
+#   preview в sshd_wizard) не переэмитятся и содержимое кажется пустым.
+# @description Opening a modal must force a full repaint — otherwise cells
+#   that already match the base frame (e.g. after a resize or a wizard's
+#   first preview) are skipped by diff-render and look empty.
+test_modal_open_forces_full_repaint() {
+    _modal_open_draw() { :; }
+    TUI_FULL=0
+    tui::modal::open force_full _modal_open_draw
+    testframework::assert_equal "1" "${TUI_FULL}" "modal::open forces TUI_FULL=1 so first frame is complete"
+    tui::modal::close >/dev/null
+    testframework::assert_equal "0" "${TUI_FULL}" "modal::close resets TUI_FULL so next frame is diff-only"
+}
+
 test_borders() {
     # По умолчанию — скруглённая одинарная рамка (стиль BS)
     # Default is the rounded single-line frame (BS look)
@@ -212,6 +228,7 @@ main() {
 
     testframework::section "Modals / Модальные окна"
     test_modal_stack
+    test_modal_open_forces_full_repaint
 
     testframework::section "Borders / Рамки"
     test_borders
