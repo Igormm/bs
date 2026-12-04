@@ -947,6 +947,18 @@ sshd_wz::open_pager() {
 #   редактора (SSHD_WZ_FILE_OVERRIDE) намеренно оставлено отдельным
 #   шагом — здесь только «зайти и выйти».
 sshd_wz::maybe_invoke_editor_pager() {
+    # Хелпер: нормализовать TTY после внешней программы. Vim/nano/joe
+    # могут оставить stty в неожиданных режимах (raw-без-echo,
+    # inverted-icannon + disabled-extproc), и tui::init тогда не сможет
+    # перевести его обратно в raw. Это и был «виснет после выхода
+    # из редактора». Два немощных вызова stty под 2>/dev/null: если
+    # termios sane доступен — применим, иначе вернёмся к cooked-mode.
+    _sshd_wz_normalize_tty() {
+        stty sane 2>/dev/null && return 0
+        stty cooked echo icanon 2>/dev/null || true
+        return 0
+    }
+
     if [[ -n "${SSHD_WZ_EDITOR_FILE}" && -n "${EDITOR_RESOLVED:-}" ]]; then
         local file="${SSHD_WZ_EDITOR_FILE}" ed="${EDITOR_RESOLVED}"
         # Сбрасываем флаг ДО exec, чтобы повторный цикл (после возврата)
@@ -956,6 +968,10 @@ sshd_wz::maybe_invoke_editor_pager() {
         SSHD_WZ_EDITOR_FILE=""
         tui::quit
         "${ed}" "${file}"
+        # Нормализуем TTY перед повторным raw-режимом — иначе редакторы типа
+        # vim/jed/joe оставляют termios в «сыром но без echo», и tui::init
+        # не может это поправить одним stty -icanon -echo.
+        _sshd_wz_normalize_tty
         tui::init
         sshd_wz::paint_all
         SSHD_WZ_STATUS="Отредактировано во внешнем редакторе / edited in \$EDITOR (см. ${file})"
@@ -965,6 +981,7 @@ sshd_wz::maybe_invoke_editor_pager() {
         SSHD_WZ_PAGER_FILE=""
         tui::quit
         "${pg}" "${file}" </dev/null || true
+        _sshd_wz_normalize_tty
         tui::init
         sshd_wz::paint_all
     fi

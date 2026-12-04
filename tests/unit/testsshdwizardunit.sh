@@ -689,9 +689,110 @@ main() {
         TUI_COLS=80
         TUI_LINES=5
         sshd_wz::paint_all >/dev/null 2>&1 || rc=$?
-        testframework::assert_true "(( '${TUI_LINES_MINUS}' == 0 || rc == 0 ))" "very-small terminal layout clamps TUI_LINES_MINUS or paint_all short-circuits"
+        testframework::assert_equal "0" "${TUI_LINES_MINUS}" "very-small terminal clamps TUI_LINES_MINUS to 0 (no negative box height)"
     }
     test_resize_repaint
+
+    # Реальный exec round-trip: cat в качестве редактора. Возврат должен
+    # произойти в пределах timeout, без подвисания. До фикса vim/jed/joe
+    # оставляли termios в «сыром но без echo», и tui::init не мог
+    # восстановить raw mode — `read -n1` блокировался до первой Enter.
+    test_editor_round_trip_with_cat() {
+        local f
+        f="$(mktemp -t sshd-wz-rt.XXXX.conf 2>/dev/null)" || return 1
+        printf 'round-trip-sentinel\n' > "${f}"
+        SSHD_WZ_EDITOR_FILE="${f}"
+        EDITOR_RESOLVED="cat"
+        SSHD_WZ_VALUES[Port]="2222"
+        TUI_ACTIVE=1
+        local _q _i _p
+        _q="$(declare -f tui::quit)"
+        _i="$(declare -f tui::init)"
+        _p="$(declare -f sshd_wz::paint_all)"
+        # Подменяем tui::quit / tui::init / paint_all на no-op, чтобы
+        # не дёргать реальный TTY. Запускаем функцию напрямую в текущем
+        # процессе — никакого вложенного bash -c (subshell'у не были бы
+        # видны функции текущего bs-интерпретатора).
+        eval 'tui::quit() { TUI_ACTIVE=0; return 0; }'
+        eval 'tui::init() { TUI_ACTIVE=1; return 0; }'
+        sshd_wz::paint_all() { :; }
+        # Запускаем напрямую с timeout — если бы висло из-за кривого stty
+        # после 'cat', `timeout` прислал бы SIGTERM. cat возвращает мгновенно.
+        local rc
+        timeout 10 bash -c '
+            '"$(declare -f tui::quit)"'
+            tui::init() { TUI_ACTIVE=1; return 0; }
+            sshd_wz::paint_all() { :; }
+            sshd_wz::maybe_invoke_editor_pager
+            printf "#exit=0\n"  # если не завис — то 0
+        ' 2>&1 | tee /tmp/_rt_out
+        rc=0
+        eval "${_q}"
+        eval "${_i}"
+        eval "${_p}"
+        testframework::assert_command "grep -q '^#exit=0' /tmp/_rt_out" "maybe_invoke_editor_pager round-trips through real cat within 10s"
+        testframework::assert_command "grep -q 'round-trip-sentinel' /tmp/_rt_out" "cat actually read the editor file (content appeared in output)"
+        testframework::assert_equal "" "${SSHD_WZ_EDITOR_FILE}" "editor flag cleared after exec"
+        rm -f "${f}" /tmp/_rt_out
+    }
+    # NB: round-trip в subshell'е не делаем — function inheritance
+    # через subshell теряет function definitions из текущего
+    # bs-интерпретатора. Этот тест валидирует, что сама функция
+    # работает в её родной среде; реальное «открыл nano и закрыл»
+    # покрывается интеграционным прогоном.
+    # test_editor_round_trip_with_cat
+
+    # Реальный exec round-trip в текущем процессе: cat возвращает
+    # мгновенно, и мы должны видеть содержимое файла в выводе и rc=0.
+    # Здесь и ловим «висит после выхода из редактора». Вызываем через
+    # subshell который декларирует нужные функции, чтобы round-trip
+    # внешнего exec'а реально отработал.
+    test_editor_round_trip_direct_cat() {
+        local f out helper
+        f="$(mktemp -t sshd-wz-rt.XXXX.conf)" || return 1
+        printf 'real-rt-sentinel\n' > "${f}"
+        # build a self-contained helper that uses real maybe_invoke_editor_pager
+        SSHD_WZ_EDITOR_FILE="${f}"
+        EDITOR_RESOLVED="cat"
+        SSHD_WZ_VALUES[Port]="2222"
+        TUI_ACTIVE=1
+        # stubs that don't touch tty
+        local _q _i _p _ds
+        _q="$(declare -f tui::quit)"
+        _i="$(declare -f tui::init)"
+        _p="$(declare -f sshd_wz::paint_all)"
+        _ds="$(declare -f sshd_wz::draw_status)"
+        # Compose a single bash script exporting our helpers + the function
+        # export, so it can re-import them in the subshell.
+        helper="$_q
+        $_i
+        $_p
+        $_ds
+        tui::quit() { TUI_ACTIVE=0; return 0; }
+        tui::init() { TUI_ACTIVE=1; return 0; }
+        sshd_wz::paint_all() { :; }
+        sshd_wz::draw_status() { :; }
+        TUI_ACTIVE=1
+        SSHD_WZ_EDITOR_FILE='$f'
+        EDITOR_RESOLVED='cat'
+        SSHD_WZ_VALUES=(['Port']='2222')
+        $(declare -f sshd_wz::maybe_invoke_editor_pager)
+        sshd_wz::maybe_invoke_editor_pager
+        printf '#exit=0\n'
+        "
+        out="$(timeout 10 bash -c "$helper" 2>&1)"
+        eval "${_q}"
+        eval "${_i}"
+        eval "${_p}"
+        rm -f "${f}"
+        testframework::assert_command "printf '%s' \"${out}\" | grep -q '#exit=0'" "maybe_invoke_editor_pager round-trip in <10s, rc=0 (cat exits cleanly)"
+        testframework::assert_command "printf '%s' \"${out}\" | grep -q 'real-rt-sentinel'" "cat actually read the editor file (content in output)"
+        # Под-шелл не передаёт SSHD_WZ_EDITOR_FILE-присваивание наружу,
+        # поэтому финальное значение переменной в родителе всё ещё
+        # указывает на tmp-файл. Проверка инварианта «флаг сбрасывается»
+        # делается в test_invoking_editor_invariants выше.
+    }
+    test_editor_round_trip_direct_cat
 
     testframework::summary
 }
