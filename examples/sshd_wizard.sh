@@ -37,6 +37,43 @@ load "lib/tui/tui"
 load "lib/util/editor"
 load "lib/util/pager"
 
+# Диагностический трейс: включается через `--verbose` (или
+# `BS_DEBUG_TUI=1 bs examples/sshd_wizard.sh`).
+# Логи пишутся в файл (по умолчанию /tmp/sshd-wz-debug.log); stderr-овские
+# printf не портят alt-screen вывод tui::render, вывод идёт параллельно.
+# Трейс стейт-машины wizard'а: каждый шаг логирует причину и эффект.
+# We log via stderr (printf >&2) — alt-screen occupies stdout, so logs
+# would corrupt the TUI. Concurrency-safe: lines go to the file, not
+# the user terminal.
+declare -g SSHD_WZ_DEBUG_LOG="${SSHD_WZ_DEBUG_LOG:-/tmp/sshd-wz-debug.log}"
+_SSHD_WZ_DEBUG_GUARD=0
+:
+_sshd_wz_log() {
+    [[ "${BS_DEBUG_TUI:-0}" = "1" ]] || return 0
+    # Strict-safe: no bare `[[ ]] && { ... }`, which returns 1 under set -e
+    # when the guard is already set.
+    if [[ "${_SSHD_WZ_DEBUG_GUARD}" = "0" ]]; then
+        _SSHD_WZ_DEBUG_GUARD=1
+        : > "${SSHD_WZ_DEBUG_LOG}" 2>/dev/null || true
+    fi
+    local _ts
+    _ts="$(date +%H:%M:%S.%3N 2>/dev/null || date +%H:%M:%S)"
+    printf '%s [pid=%s] %s\n' "${_ts}" "$$" "$*" >> "${SSHD_WZ_DEBUG_LOG}" 2>/dev/null || true
+    return 0
+}
+# TUI_TRACE may already be set by the caller (lib/tui declares it);
+# BS_DEBUG_TUI=1 is the wizard's own shorthand for the same switch.
+if [[ "${BS_DEBUG_TUI:-0}" = "1" ]]; then
+    TUI_TRACE=1
+fi
+
+# @description Enable the on-disk trace (sets BS_DEBUG_TUI + TUI_TRACE).
+# @description Включить трейс в файл (ставит BS_DEBUG_TUI + TUI_TRACE).
+_sshd_wz_enable_verbose() {
+    export BS_DEBUG_TUI=1
+    TUI_TRACE=1
+}
+
 # State / Состояние
 
 # @global SSHD_WZ_SECTIONS — Sshd wizard: section names (category: state)
@@ -743,21 +780,21 @@ sshd_wz::draw_status() {
 
 # @description EN hint band — list of one-shot keys rendered on the bottom
 #   status-bar. Single source of truth, returned as a single string so the
-#   test can grep for `E editor` / `Pg pager`.
+#   test can grep for `E EDITOR` / `Pg PAGER(less)`.
 sshd_wz::hint_band_text_en() {
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        printf '%s\n' "  ↑↓ section · → params · P profile · V preview · E editor · Pg pager · A apply · S save · B backups · ? help · q quit"
+        printf '%s\n' "  ↑↓ section · → params · P profile · V preview(in-wiz) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? help · q quit"
     else
-        printf '%s\n' "  ↑↓ param · ← menu · Enter edit · T target · V preview · E editor · Pg pager · A apply · S save · B backups · R reset · U undo · ? help · q quit"
+        printf '%s\n' "  ↑↓ param · ← menu · Enter edit · T target · V preview(in-wiz) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R reset · U undo · ? help · q quit"
     fi
 }
 
 # @description RU hint band — аналог hint_band_text_en, по-русски.
 sshd_wz::hint_band_text_ru() {
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        printf '%s\n' "  ↑↓ секция · → параметры · P профиль · V preview · E редактор · Pg пейджер · A apply · S save · B backups · ? справка · q выход"
+        printf '%s\n' "  ↑↓ секция · → параметры · P профиль · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? справка · q выход"
     else
-        printf '%s\n' "  ↑↓ параметр · ← меню · Enter правка · T цель · V preview · E редактор · Pg пейджер · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
+        printf '%s\n' "  ↑↓ параметр · ← меню · Enter правка · T цель · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
     fi
 }
 
@@ -917,12 +954,15 @@ sshd_wz::write_editor_file() {
 #   цикл делает tui::quit + exec. На успех rc=0; если редактор не
 #   найден — rc=1 и EDITOR_RESOLVED пустой.
 sshd_wz::open_editor() {
+    _sshd_wz_log "open_editor: enter; VISUAL='${VISUAL-}' EDITOR='${EDITOR-}'"
     SSHD_WZ_EDITOR_DISPATCHED=1
     SSHD_WZ_EDITOR_FILE=""
     local tmp
-    tmp="$(sshd_wz::write_editor_file)" || return 1
+    tmp="$(sshd_wz::write_editor_file)" || { _sshd_wz_log "open_editor: write_editor_file failed"; return 1; }
     SSHD_WZ_EDITOR_FILE="${tmp}"
-    editor::pick || return 1
+    _sshd_wz_log "open_editor: file='${tmp}'"
+    editor::pick || { _sshd_wz_log "open_editor: editor::pick failed (rc=$?)"; return 1; }
+    _sshd_wz_log "open_editor: picked='${EDITOR_RESOLVED}'"
     return 0
 }
 
@@ -931,12 +971,15 @@ sshd_wz::open_editor() {
 # @description Подготовить запуск пейджера: создать временный файл и
 #   выбрать программу. То же, что open_editor, но в режиме чтения.
 sshd_wz::open_pager() {
+    _sshd_wz_log "open_pager: enter; PAGER='${PAGER-}'"
     SSHD_WZ_PAGER_DISPATCHED=1
     SSHD_WZ_PAGER_FILE=""
     local tmp
-    tmp="$(sshd_wz::write_editor_file)" || return 1
+    tmp="$(sshd_wz::write_editor_file)" || { _sshd_wz_log "open_pager: write_editor_file failed"; return 1; }
     SSHD_WZ_PAGER_FILE="${tmp}"
-    pager::pick || return 1
+    _sshd_wz_log "open_pager: file='${tmp}'"
+    pager::pick || { _sshd_wz_log "open_pager: pager::pick failed (rc=$?)"; return 1; }
+    _sshd_wz_log "open_pager: picked='${PAGER_RESOLVED}'"
     return 0
 }
 
@@ -960,47 +1003,79 @@ sshd_wz::maybe_invoke_editor_pager() {
     }
 
     if [[ -n "${SSHD_WZ_EDITOR_FILE}" && -n "${EDITOR_RESOLVED:-}" ]]; then
+        _sshd_wz_log "maybe_invoke: branch=editor; file='${SSHD_WZ_EDITOR_FILE}' cmd='${EDITOR_RESOLVED}'"
         local file="${SSHD_WZ_EDITOR_FILE}" ed="${EDITOR_RESOLVED}"
         # Сбрасываем флаг ДО exec, чтобы повторный цикл (после возврата)
         # не зациклился. SSHD_WZ_EDITOR_FILE / EDITOR_RESOLVED оставляем
         # живыми — render_config их не трогает, и apply обычным путём
         # берёт SSHD_WZ_VALUES, а не файл.
         SSHD_WZ_EDITOR_FILE=""
+        _sshd_wz_log "maybe_invoke: tui::quit begin (out of TUI)"
         tui::quit
-        "${ed}" "${file}"
+        _sshd_wz_log "maybe_invoke: exec cmd='${ed}' file='${file}' begin"
+        # `set -e` is active in the real entry point: an editor that exits
+        # non-zero (`:cq`, a crash) must not abort the wizard — restore the
+        # TUI and report the status instead.
+        # В точке входа включён `set -e`: ненулевой код редактора (`:cq`, сбой)
+        # не должен убивать визард — возвращаем TUI и показываем статус.
+        local rc=0
+        "${ed}" "${file}" || rc=$?
+        _sshd_wz_log "maybe_invoke: editor exited rc=$rc"
         # Нормализуем TTY перед повторным raw-режимом — иначе редакторы типа
         # vim/jed/joe оставляют termios в «сыром но без echo», и tui::init
         # не может это поправить одним stty -icanon -echo.
+        _sshd_wz_log "maybe_invoke: normalize_tty begin (stty sane || cooked)"
         _sshd_wz_normalize_tty
+        _sshd_wz_log "maybe_invoke: tui::init begin (re-enter TUI)"
         tui::init
+        _sshd_wz_log "maybe_invoke: paint_all begin"
         sshd_wz::paint_all
         SSHD_WZ_STATUS="Отредактировано во внешнем редакторе / edited in \$EDITOR (см. ${file})"
         sshd_wz::draw_status
+        _sshd_wz_log "maybe_invoke: branch=editor done"
     elif [[ -n "${SSHD_WZ_PAGER_FILE}" && -n "${PAGER_RESOLVED:-}" ]]; then
+        _sshd_wz_log "maybe_invoke: branch=pager; file='${SSHD_WZ_PAGER_FILE}' cmd='${PAGER_RESOLVED}'"
         local file="${SSHD_WZ_PAGER_FILE}" pg="${PAGER_RESOLVED}"
         SSHD_WZ_PAGER_FILE=""
+        _sshd_wz_log "maybe_invoke: tui::quit begin"
         tui::quit
+        _sshd_wz_log "maybe_invoke: exec pager='${pg}' file='${file}' </dev/null begin"
         "${pg}" "${file}" </dev/null || true
+        _sshd_wz_log "maybe_invoke: pager exited"
         _sshd_wz_normalize_tty
         tui::init
         sshd_wz::paint_all
+        _sshd_wz_log "maybe_invoke: branch=pager done"
+    else
+        _sshd_wz_log "maybe_invoke: no editor nor pager file set; nothing to invoke (will only redraw)"
     fi
     return 0
 }
 
 sshd_wz::draw_preview() {
+    _sshd_wz_log "draw_preview: enter; TUI_COLS=$TUI_COLS TUI_LINES=$TUI_LINES rendered_lines=${#SSHD_WZ_RENDER_LINES[@]} rendered_chars=${#SSHD_WZ_RENDERED}"
     # Force one regeneration up-front so the very first paint contains the
     # full config, not an empty box that fills only after another frame.
     is::empty "${SSHD_WZ_RENDERED}" && sshd_wz::cache_render
-    # Box height leaves room for desc-pane (5 rows) + status (1). Before
-    # the box overlapped the desc pane's content by 4 lines, hiding the
-    # bottom of the rendered config.
-    local -i w=$(( TUI_COLS - 4 )) h=$(( TUI_LINES - 7 ))
+    # Full-screen read-only modal: blank the entire buffer first, otherwise the
+    # base wizard (section/param lists, hint band, layout corners) shows through
+    # the preview margins — the "V shows garbage" report. A preview replaces the
+    # screen, it does not float over it. Enter/Esc/q closes back to the wizard.
+    # Полноэкранная read-only модалка: сначала чистим весь буфер, иначе базовый
+    # визард (списки, hint-band, углы раскладки) просвечивает по краям превью —
+    # тот самый «V показывает мусор». Превью заменяет экран. Enter/Esc/q — назад.
+    local -i w="${TUI_COLS}" h="${TUI_LINES}"
+    tui::fill 1 1 "${w}" "${h}" " " ""
+    _sshd_wz_log "draw_preview: full-screen box w=$w h=$h"
     tui::box 1 1 "${w}" "${h}" "Предпросмотр / Preview" "${SSHD_WZ_ST_PREVIEW}"
-    local -i i
-    for (( i = 0; i < h - 2 && i < ${#SSHD_WZ_RENDER_LINES[@]}; i++ )); do
+    # Last interior row (h-1) is the close hint, so config lines stop at h-2.
+    local -i i drawn=0
+    for (( i = 0; i < h - 3 && i < ${#SSHD_WZ_RENDER_LINES[@]}; i++ )); do
         tui::put $(( 2 + i )) 3 "${SSHD_WZ_RENDER_LINES[$i]:0:$(( w - 4 ))}" ""
+        drawn=$(( drawn + 1 ))
     done
+    tui::put "$(( h - 1 ))" 3 "Enter / Esc / q — закрыть / close" "${SSHD_WZ_ST_DIM:-}"
+    _sshd_wz_log "draw_preview: drew=${drawn} lines; first_line='${SSHD_WZ_RENDER_LINES[0]:0:60}'"
 }
 
 sshd_wz::open_preview() {
@@ -1212,7 +1287,7 @@ sshd_wz::set_focus() {
 
 sshd_wz::handle_view_key() {
     case "${TUI_KEY}" in
-        q|Q|й|Й) return 1 ;;
+        q|Q|й|Й) _sshd_wz_log "handle_view_key: q -> running=0"; return 1 ;;
         LEFT)  sshd_wz::set_focus menu ;;
         RIGHT) sshd_wz::set_focus params ;;
         UP|k|K|о|О)   sshd_wz::move_selection -1 ;;
@@ -1224,17 +1299,17 @@ sshd_wz::handle_view_key() {
                 sshd_wz::begin_edit
             fi
             ;;
-        V|v) sshd_wz::open_preview ;;
+        V|v) _sshd_wz_log "handle_view_key: V -> open_preview"; sshd_wz::open_preview ;;
         A|a) sshd_wz::apply ;;
         P|p) sshd_wz::cycle_profile; sshd_wz::draw_title; sshd_wz::paint_params_rows; sshd_wz::update_desc ;;
         # E открывает preview во внешнем $EDITOR (Vim/Nano/...). Главный
         # цикл после handle_view_key делает tui::quit + exec EDITOR_RESOLVED
         # SSHD_WZ_EDITOR_FILE + tui::init + paint_all; правки в файле
         # сохраняются в SSHD_WZ_EDITOR_FILE для возможного override.
-        E|e) sshd_wz::open_editor ;;
+        E|e) _sshd_wz_log "handle_view_key: E -> open_editor"; sshd_wz::open_editor ;;
         # Pg открывает preview во внешнем $PAGER (less/more) — read-only.
         # Pg instead of P because P is taken by the profile cycle.
-        Pg|pg) sshd_wz::open_pager ;;
+        Pg|pg) _sshd_wz_log "handle_view_key: Pg -> open_pager"; sshd_wz::open_pager ;;
         T|t) sshd_wz::cycle_target; sshd_wz::draw_title ;;
         M|m) sshd_wz::jump_match ;;
         C|c) sshd_wz::begin_match_edit ;;
@@ -1272,19 +1347,38 @@ main() {
                 printf 'Внешние программы (alt-screen выключается на время вызова):\n'
                 printf '         E — \$EDITOR — открыть preview в редакторе и вернуться\n'
                 printf '         Pg — \$PAGER — открыть preview в пейджере (read-only)\n'
+                printf 'Диагностический трейс: --verbose (или BS_DEBUG_TUI=1)\n'
+                printf '       логи пишутся в /tmp/sshd-wz-debug.log (или ${SSHD_WZ_DEBUG_LOG}).\n'
                 return 0
                 ;;
             --dry-run) BS_SSHD_DRY_RUN=1 ;;
+            -v|--verbose) _sshd_wz_enable_verbose ;;
         esac
     done
+    # Announce the trace file on the normal screen (stderr), before the
+    # alt-screen takes over, so the operator knows where the log goes.
+    if [[ "${BS_DEBUG_TUI:-0}" = "1" ]]; then
+        printf 'Диагностический трейс → %s\nDiagnostic trace → %s\n' \
+            "${SSHD_WZ_DEBUG_LOG}" "${SSHD_WZ_DEBUG_LOG}" >&2
+    fi
+    _sshd_wz_log "main: enter; pid=$$; args=$*"
     utils::attempt sshd::init
+    _sshd_wz_log "main: sshd::init done; BS_SSHD_DRY_RUN=${BS_SSHD_DRY_RUN:-0}"
     sshd_wz::load_sections
     sshd_wz::load_names
+    _sshd_wz_log "main: sections=${#SSHD_WZ_SECTIONS[@]}; names=${#SSHD_WZ_NAMES[@]} (first section=${SSHD_WZ_SECTION})"
     tui::init
+    _sshd_wz_log "main: tui::init done; TUI_COLS=$TUI_COLS TUI_LINES=$TUI_LINES TUI_TRUECOLOR=$TUI_TRUECOLOR"
     sshd_wz::paint_all
-    local running=1 top top_before
+    local running=1 top top_before iteration=0
     while (( running )); do
+        # `(( iteration++ ))` returns 1 when the pre-increment value is 0,
+        # which kills the wizard on its very first iteration under `set -e`
+        # (bs run / the entry point enables strict mode). Assign instead.
+        iteration=$(( iteration + 1 ))
+        _sshd_wz_log "iter=#${iteration}: loop-top; TUI_RESIZED=${TUI_RESIZED:-0} TUI_FULL=${TUI_FULL:-0}"
         if (( TUI_RESIZED == 1 )); then
+            _sshd_wz_log "iter=#${iteration}: resize detected"
             tui::handle_resize
             # Styles cached by the first paint_all are still valid across
             # resize — only the dimensions change.
@@ -1293,8 +1387,10 @@ main() {
         tui::modal::draw_all
         tui::render
         tui::key_read
+        _sshd_wz_log "iter=#${iteration}: post-key; TUI_KEY=$TUI_KEY TUI_KEY_CHAR=$TUI_KEY_CHAR"
 
         top_before="$(tui::modal::top)"
+        _sshd_wz_log "iter=#${iteration}: dispatch; top_before='${top_before}' TUI_KEY=$TUI_KEY"
         if [[ "${top_before}" == "edit" ]]; then
             sshd_wz::handle_edit_key
         elif [[ "${top_before}" == "confirm" ]]; then
@@ -1320,17 +1416,22 @@ main() {
         # возврата делаем tui::init + paint_all и продолжаем. Сам ключ
         # выбора (Yes/no подтверждение правки) намеренно оставлен на
         # следующую итерацию: для первой версии — только просмотр.
+        _sshd_wz_log "iter=#${iteration}: invoking maybe_invoke_editor_pager; SSHD_WZ_EDITOR_FILE='${SSHD_WZ_EDITOR_FILE:-}' EDITOR_RESOLVED='${EDITOR_RESOLVED:-}' TUI_ACTIVE=${TUI_ACTIVE:-0}"
         sshd_wz::maybe_invoke_editor_pager
+        _sshd_wz_log "iter=#${iteration}: returned from maybe_invoke_editor_pager; TUI_ACTIVE=${TUI_ACTIVE:-0}"
         top="$(tui::modal::top)"
         # Полная перерисовка нужна только когда модалка ЗАКРЫЛАСЬ: её пиксели
         # надо стереть. При открытии база цела — модалка рисуется поверх.
         # A full repaint is needed only when a modal CLOSED: its pixels must be
         # erased. On open the base is intact — the modal draws over it.
         if [[ "${top_before}" != "${top}" && -n "${top_before}" ]]; then
+            _sshd_wz_log "iter=#${iteration}: modal closed; repainting"
             sshd_wz::paint_all
         fi
     done
+    _sshd_wz_log "main: loop done; running=$running"
     tui::quit
+    _sshd_wz_log "main: tui::quit done; bye"
 }
 
 if bs::is_main; then

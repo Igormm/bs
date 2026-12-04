@@ -499,21 +499,25 @@ main() {
     # Hint-text содержит обе привязки — EN и RU версии
     local hm
     hm="$(sshd_wz::hint_band_text_en)"
-    testframework::assert_command "printf '%s' '${hm}' | grep -q 'E editor'" "en hint band lists E editor"
-    testframework::assert_command "printf '%s' '${hm}' | grep -q 'Pg pager'" "en hint band lists Pg pager"
+    testframework::assert_command "printf '%s' '${hm}' | grep -qF 'V preview(in-wiz)'" "en hint band lists V preview(in-wiz)"
+    testframework::assert_command "printf '%s' '${hm}' | grep -qF 'E EDITOR'" "en hint band lists E EDITOR"
+    testframework::assert_command "printf '%s' '${hm}' | grep -qF 'Pg PAGER(less)'" "en hint band lists Pg PAGER(less)"
     local hru
     hru="$(sshd_wz::hint_band_text_ru)"
-    testframework::assert_command "printf '%s' '${hru}' | grep -q 'E редактор'" "ru hint band lists E редактор"
-    testframework::assert_command "printf '%s' '${hru}' | grep -q 'Pg пейджер'" "ru hint band lists Pg пейджер"
+    testframework::assert_command "printf '%s' '${hru}' | grep -qF 'V preview(в-виз)'" "ru hint band lists V preview(в-виз)"
+    testframework::assert_command "printf '%s' '${hru}' | grep -qF 'E EDITOR'" "ru hint band lists E EDITOR"
+    testframework::assert_command "printf '%s' '${hru}' | grep -qF 'Pg PAGER(less)'" "ru hint band lists Pg PAGER(less)"
 
     # Подсказка и draw_help говорят про E/Pg, иначе оператор не понимает,
     # что это за клавиши. (Баг, который пришёл как "не понятно что такое Pg".)
     test_help_advertises_external_keys() {
         local hm_en hm_ru
         hm_en="$(sshd_wz::hint_band_text_en)"
-        testframework::assert_command "printf '%s' '${hm_en}' | grep -qE '(E editor|Pg pager)'" "en hint band mentions E and Pg"
+        testframework::assert_command "printf '%s' '${hm_en}' | grep -qF 'E EDITOR'" "en hint band mentions E"
+        testframework::assert_command "printf '%s' '${hm_en}' | grep -qF 'Pg PAGER(less)'" "en hint band mentions Pg"
         hm_ru="$(sshd_wz::hint_band_text_ru)"
-        testframework::assert_command "printf '%s' '${hm_ru}' | grep -qE '(E редактор|Pg пейджер)'" "ru hint band mentions E and Pg"
+        testframework::assert_command "printf '%s' '${hm_ru}' | grep -qF 'E EDITOR'" "ru hint band mentions E"
+        testframework::assert_command "printf '%s' '${hm_ru}' | grep -qF 'Pg PAGER(less)'" "ru hint band mentions Pg"
         # draw_help должна тоже упомянуть обе клавиши / draw_help must too
         tui::buf::clear
         sshd_wz::cache_styles
