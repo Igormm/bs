@@ -63,8 +63,13 @@ _sshd_wz_log() {
 }
 # TUI_TRACE may already be set by the caller (lib/tui declares it);
 # BS_DEBUG_TUI=1 is the wizard's own shorthand for the same switch.
+# Point the lib/tui trace at the same file: writing it to stderr would
+# corrupt the alt-screen the wizard owns.
 if [[ "${BS_DEBUG_TUI:-0}" = "1" ]]; then
     TUI_TRACE=1
+fi
+if [[ "${TUI_TRACE:-0}" = "1" && -z "${TUI_TRACE_LOG:-}" ]]; then
+    TUI_TRACE_LOG="${SSHD_WZ_DEBUG_LOG}"
 fi
 
 # @description Enable the on-disk trace (sets BS_DEBUG_TUI + TUI_TRACE).
@@ -72,6 +77,8 @@ fi
 _sshd_wz_enable_verbose() {
     export BS_DEBUG_TUI=1
     TUI_TRACE=1
+    # Same file as _sshd_wz_log: stderr belongs to the alt-screen.
+    TUI_TRACE_LOG="${SSHD_WZ_DEBUG_LOG}"
 }
 
 # State / Состояние
