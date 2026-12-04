@@ -1049,13 +1049,12 @@ sshd_wz::maybe_invoke_editor_pager() {
         _sshd_wz_normalize_tty
         _sshd_wz_log "maybe_invoke: tui::init begin (re-enter TUI)"
         tui::init
-        # Editors answer terminal queries (DA1, kitty keyboard) and may leave
-        # focus/mouse reports queued. If key_read sees those bytes it parses
-        # them as bogus keys and the base screen reacts (undo, phantom modal).
-        # Drop everything already queued before reading again.
-        # Редакторы отвечают на запросы терминала (DA1, kitty) и оставляют
-        # в очереди focus/mouse-отчёты; key_read разберёт их как ложные
-        # клавиши. Отбрасываем накопленное до чтения.
+        # Editors (vim) may answer terminal queries / leave focus/mouse/kitty
+        # reports queued. Drain longer than one frame so slow replies don't
+        # leak into key_read as garbage keys.
+        # Редакторы (vim) могут оставить ответы на запросы терминала; читаем
+        # дольше одного кадра, чтобы мусор не попал в key_read.
+        tui::drain_input 0.15
         tui::drain_input 0.05
         _sshd_wz_log "maybe_invoke: paint_all begin"
         sshd_wz::paint_all
@@ -1073,6 +1072,7 @@ sshd_wz::maybe_invoke_editor_pager() {
         _sshd_wz_log "maybe_invoke: pager exited"
         _sshd_wz_normalize_tty
         tui::init
+        tui::drain_input 0.15
         tui::drain_input 0.05
         sshd_wz::paint_all
         _sshd_wz_log "maybe_invoke: branch=pager done"
@@ -1442,10 +1442,19 @@ main() {
         _sshd_wz_log "iter=#${iteration}: loop-top; TUI_RESIZED=${TUI_RESIZED:-0} TUI_FULL=${TUI_FULL:-0}"
         if (( TUI_RESIZED == 1 )); then
             _sshd_wz_log "iter=#${iteration}: resize detected"
+            # Debounce: terminal drag emits SIGWINCH repeatedly; wait for the
+            # size to settle so we redraw once, not once per signal.
+            # Дребезг: drag даёт серию SIGWINCH; ждём, пока размер устоится.
+            sleep 0.08 2>/dev/null || true
+            TUI_RESIZED=1
+            local -i _sz_cols_before=${TUI_COLS} _sz_lines_before=${TUI_LINES}
             tui::handle_resize
-            # Styles cached by the first paint_all are still valid across
-            # resize — only the dimensions change.
-            sshd_wz::paint_all
+            if (( TUI_COLS != _sz_cols_before || TUI_LINES != _sz_lines_before )); then
+                # Styles cached by the first paint_all are still valid across
+                # resize — only the dimensions change.
+                sshd_wz::paint_all
+            fi
+            TUI_RESIZED=0
         fi
         tui::modal::draw_all
         tui::render

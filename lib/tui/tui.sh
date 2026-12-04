@@ -195,6 +195,9 @@ tui::init() {
   TUI_STTY_SAVE="$(stty -g 2>/dev/null || true)"
   stty -icanon -echo 2>/dev/null || true
   tui::enter_alt
+  # Drop modes a previously-run external editor may have enabled.
+  # Сбрасываем режимы, которые мог включить внешний редактор.
+  printf '\e[?1004l\e[?2004l\e[<u' 2>/dev/null || true
   tui::hide_cursor
   tui::mouse_on
   tui::detect_color
@@ -246,17 +249,25 @@ tui::quit() {
 # @description Обработать изменение размера: перечитать, очистить буферы.
 tui::handle_resize() {
   if (( TUI_RESIZED == 1 )); then
+    local -i _old_cols="${TUI_COLS}" _old_lines="${TUI_LINES}"
     tui::__trace "tui::handle_resize before cols=${TUI_COLS} lines=${TUI_LINES}"
     tui::size
+    TUI_RESIZED=0
+    # If dimensions did not actually change, don't wipe buffers.
+    # Если размер не изменился — не сбрасываем буферы.
+    if (( TUI_COLS == _old_cols && TUI_LINES == _old_lines )); then
+      tui::__trace "tui::handle_resize: size unchanged, skip"
+      return 0
+    fi
     TUI_BUF=()
     TUI_BUF_STYLE=()
     TUI_LAST=()
     TUI_LAST_STYLE=()
     TUI_DIRTY=()
     TUI_FULL=1
-    TUI_RESIZED=0
     tui::__trace "tui::handle_resize after cols=${TUI_COLS} lines=${TUI_LINES} (new buf, full=1)"
   fi
+  return 0
 }
 
 # Styles / Стили

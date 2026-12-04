@@ -778,6 +778,7 @@ main() {
         $_ds
         tui::quit() { TUI_ACTIVE=0; return 0; }
         tui::init() { TUI_ACTIVE=1; return 0; }
+        tui::drain_input() { return 0; }
         sshd_wz::paint_all() { :; }
         sshd_wz::draw_status() { :; }
         TUI_ACTIVE=1
