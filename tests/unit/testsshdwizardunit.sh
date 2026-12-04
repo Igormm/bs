@@ -420,6 +420,10 @@ main() {
         for k in LEFT RIGHT UP DOWN; do TUI_KEY="$k"; sshd_wz::handle_view_key || exit 7; done
         printf ok
     ' bash "${BS_PROJECT_ROOT}" 2>&1)"
+    # paint_all now clears the physical screen (screen_reset emits ESC[2JESC[H]);
+    # strip that deterministic sequence so the test still asserts "no set -u
+    # error, ended with ok".
+    iso="${iso//$'\x1b'\[2J$'\x1b'\[H/}"
     testframework::assert_equal "ok" "${iso}" "handler survives set -u without a caller-local i"
 
     testframework::section "editor/pager dispatch / E и Pg"

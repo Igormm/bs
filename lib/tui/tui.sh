@@ -199,6 +199,9 @@ tui::init() {
   tui::mouse_on
   tui::detect_color
   tui::size
+  # The size was just re-read, so an old resize signal is already handled.
+  # Размер только что перечитан — старый сигнал resize уже неактуален.
+  TUI_RESIZED=0
   tui::buf::clear
   # Fresh alt-screen is blank, so throw away the previous frame snapshot too.
   # Otherwise the diff renderer thinks the screen still holds the pre-exit
@@ -380,6 +383,27 @@ tui::buf::clear() {
   TUI_FULL=1
 }
 
+# @description Blank the physical screen and drop every frame snapshot.
+#   Use for a screen that fully replaces the previous one (a full-screen
+#   modal, a wizard repaint after an external editor, a resize): erasing
+#   the old frame costs one terminal clear instead of one cursor move per
+#   stale cell, and no stale style can survive into the new frame.
+# @description Очистить физический экран и сбросить все снимки кадра.
+#   Для экрана, который полностью заменяет предыдущий (полноэкранная
+#   модалка, перерисовка визарда после внешнего редактора, resize):
+#   стирание старого кадра стоит одну очистку терминала вместо
+#   перемещения курсора на каждую старую клетку, и старые стили не
+#   переживают смену кадра.
+tui::screen_reset() {
+  tui::clear_screen
+  TUI_BUF=()
+  TUI_BUF_STYLE=()
+  TUI_DIRTY=()
+  TUI_LAST=()
+  TUI_LAST_STYLE=()
+  TUI_FULL=1
+}
+
 # @description Put a styled string at (r,c).
 # @description Положить строку со стилем в (r,c).
 # @param $1 row (1-based), $2 col, $3 text, $4 [style]
@@ -412,6 +436,12 @@ tui::put() {
       ch="${text:i:1}"
       k="${rr},${cc}"
       TUI_BUF["${k}"]="${ch}"
+      # Writing an unstyled cell over a styled one must clear the style.
+      # Skipping this left the old SGR (e.g. the selected-row background)
+      # on what is now a plain space: "текст выделен серым фоном".
+      # Запись нестилизованной клетки поверх стилизованной должна снимать
+      # стиль; иначе на пробеле оставался старый SGR («серый фон»).
+      [[ -n "${TUI_BUF_STYLE[${k}]:-}" ]] && TUI_BUF_STYLE["${k}"]=""
       TUI_DIRTY["${k}"]=1
       cc=$(( cc + 1 ))
     done
@@ -473,8 +503,16 @@ tui::render() {
   # latency in bash 4.2). Otherwise (TUI_FULL=0) — walk TUI_DIRTY only,
   # keeping the damage-redraw frame cheap.
   tui::__trace "tui::render full=${TUI_FULL} buf=${#TUI_BUF[@]} last=${#TUI_LAST[@]} dirty=${#TUI_DIRTY[@]} modals=${#TUI_MODAL_STACK[@]}"
-  local key new old newst oldst out="" cur_style=""
-  local -i rr cc
+  # Output is accumulated in an array and printed once. Appending to a
+  # string with += in a 6000-cell frame re-copies the whole prefix each
+  # time (O(n²)); the array keeps each write O(1). Same bytes, ~2-3x less
+  # time on a full-screen repaint.
+  # Вывод копится в массиве и печатается один раз: `out+=` на кадре из
+  # 6000 клеток каждый раз копирует весь префикс (O(n²)); массив даёт O(1)
+  # на запись. Байты те же, полный кадр в 2-3 раза быстрее.
+  local key new old newst oldst cur_style=""
+  local -a out=()
+  local -i rr cc last_r=-1 last_c=-1
   if (( TUI_FULL == 1 )); then
     # Pass A: vanished cells / исчезнувшие клетки
     for key in "${!TUI_LAST[@]}"; do
@@ -484,12 +522,15 @@ tui::render() {
       oldst="${TUI_LAST_STYLE[$key]:-}"
       [[ "${new}" == "${old}" && -z "${oldst}" ]] && continue
       rr=$(( ${key%,*} + 1 )); cc=$(( ${key#*,} + 1 ))
-      out+=$'\e['"${rr};${cc}H"
+      if (( rr != last_r || cc != last_c )); then
+        out+=($'\e['"${rr};${cc}H")
+      fi
       if [[ "${cur_style}" != "" ]]; then
-        out+=$'\e[0m'
+        out+=($'\e[0m')
         cur_style=""
       fi
-      out+="${new}"
+      out+=("${new}")
+      last_r=${rr}; last_c=$(( cc + 1 ))
     done
     # Pass B: present cells / текущие клетки
     for key in "${!TUI_BUF[@]}"; do
@@ -499,12 +540,15 @@ tui::render() {
       oldst="${TUI_LAST_STYLE[$key]:-}"
       [[ "${new}" == "${old}" && "${newst}" == "${oldst}" ]] && continue
       rr=$(( ${key%,*} + 1 )); cc=$(( ${key#*,} + 1 ))
-      out+=$'\e['"${rr};${cc}H"
+      if (( rr != last_r || cc != last_c )); then
+        out+=($'\e['"${rr};${cc}H")
+      fi
       if [[ "${newst}" != "${cur_style}" ]]; then
-        out+=$'\e[0m'"${newst}"
+        out+=($'\e[0m'"${newst}")
         cur_style="${newst}"
       fi
-      out+="${new}"
+      out+=("${new}")
+      last_r=${rr}; last_c=$(( cc + 1 ))
     done
     # Roll TUI_BUF -> TUI_LAST / откатить буфер в last
     TUI_LAST=()
@@ -525,12 +569,15 @@ tui::render() {
       TUI_LAST_STYLE["${key}"]="${newst}"
       [[ "${new}" == "${old}" && "${newst}" == "${oldst}" ]] && continue
       rr=$(( ${key%,*} + 1 )); cc=$(( ${key#*,} + 1 ))
-      out+=$'\e['"${rr};${cc}H"
+      if (( rr != last_r || cc != last_c )); then
+        out+=($'\e['"${rr};${cc}H")
+      fi
       if [[ "${newst}" != "${cur_style}" ]]; then
-        out+=$'\e[0m'"${newst}"
+        out+=($'\e[0m'"${newst}")
         cur_style="${newst}"
       fi
-      out+="${new}"
+      out+=("${new}")
+      last_r=${rr}; last_c=$(( cc + 1 ))
     done
     TUI_DIRTY=()
   fi
@@ -539,9 +586,9 @@ tui::render() {
   # The frame ends with a style reset: the next render starts with cur_style="",
   # and without it unstyled cells would inherit, say, the cursor's reverse video.
   if [[ -n "${cur_style}" ]]; then
-    out+=$'\e[0m'
+    out+=($'\e[0m')
   fi
-  printf '%s' "${out}"
+  printf '%s' "${out[@]}"
 }
 
 # Key parsing / Парсер клавиш
@@ -573,9 +620,39 @@ tui::key_read() {
   TUI_KEY=""
   TUI_KEY_CHAR=""
   local k seq
-  IFS= read -r -s -n1 k || k=""
+  local -i rc=0 tries=0
+  # A failed read is NOT Enter. After an external editor the tty can return
+  # a transient error (EINTR / a pending signal); the empty string then
+  # matched the Enter branch and opened an edit modal the operator never
+  # asked for — the "after :q the wizard breaks" report. Retry a few times,
+  # then report a real EOF so the caller can leave cleanly.
+  # Неудачный read — не Enter. После внешнего редактора tty может вернуть
+  # транзиентную ошибку (EINTR/сигнал); пустая строка попадала в ветку
+  # Enter и открывала окно правки, которого оператор не просил — тот самый
+  # «после :q визард ломается». Повторяем несколько раз, затем отдаём EOF.
+  while :; do
+    IFS= read -r -s -n1 k
+    rc=$?
+    if (( rc == 0 )); then
+      break
+    fi
+    # rc!=0: read error or real EOF. Do NOT turn this into Enter — a
+    # transient error after an external editor used to produce a phantom
+    # Enter that opened the edit modal ("after :q the wizard breaks").
+    # rc!=0: ошибка чтения или настоящий EOF. Не превращаем в Enter —
+    # транзиентная ошибка после внешнего редактора давала фантомный Enter.
+    tries=$(( tries + 1 ))
+    if (( tries < 5 )); then
+      sleep 0.02 2>/dev/null || true
+      continue
+    fi
+    TUI_KEY="EOF"
+    tui::__trace_key ""
+    return 0
+  done
   case "${k}" in
-    $'\n'|"") TUI_KEY="ENTER" ;;
+    # '' with rc==0 is the newline delimiter consumed by read -n1 (Enter).
+    $'\n'|$'\r'|'') TUI_KEY="ENTER" ;;
     $'\t')    TUI_KEY="TAB" ;;
     $'\x7f'|$'\b') TUI_KEY="BACKSPACE" ;;
     $'\e')

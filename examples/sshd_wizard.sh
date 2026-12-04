@@ -799,18 +799,18 @@ sshd_wz::draw_status() {
 #   test can grep for `E EDITOR` / `Pg PAGER(less)`.
 sshd_wz::hint_band_text_en() {
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        printf '%s\n' "  ↑↓ section · → params · P profile · V preview(in-wiz) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? help · q quit"
+        printf '%s\n' "  ↑↓ section · → params · P profile (switch) · V preview(in-wiz) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? help · q quit"
     else
-        printf '%s\n' "  ↑↓ param · ← menu · Enter edit · T target · V preview(in-wiz) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R reset · U undo · ? help · q quit"
+        printf '%s\n' "  ↑↓ param · ← menu · Enter edit · T target · P profile (switch) · V preview(in-wiz) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R reset · U undo · ? help · q quit"
     fi
 }
 
 # @description RU hint band — аналог hint_band_text_en, по-русски.
 sshd_wz::hint_band_text_ru() {
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        printf '%s\n' "  ↑↓ секция · → параметры · P профиль · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? справка · q выход"
+        printf '%s\n' "  ↑↓ секция · → параметры · P профиль (смена) · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? справка · q выход"
     else
-        printf '%s\n' "  ↑↓ параметр · ← меню · Enter правка · T цель · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
+        printf '%s\n' "  ↑↓ параметр · ← меню · Enter правка · T цель · P профиль (смена) · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
     fi
 }
 
@@ -834,7 +834,12 @@ sshd_wz::paint_all() {
     tui::border::set rounded
     (( SSHD_WZ_STYLES_READY == 0 )) && { sshd_wz::cache_styles; SSHD_WZ_STYLES_READY=1; }
     sshd_wz::cache_tip
-    tui::buf::clear
+    # Full repaint: blank the terminal once and rebuild. Erasing a stale
+    # full-screen preview cell by cell cost ~7000 cursor moves; one clear is
+    # effectively free. С полной перерисовкой: очищаем терминал один раз;
+    # поштучное стирание старого полноэкранного превью стоило ~7000
+    # перемещений курсора.
+    tui::screen_reset
     SSHD_WZ_PARAMS_PAINTED=0
     SSHD_WZ_SEC_LEN=()
     SSHD_WZ_PAR_LEN=()
@@ -1044,6 +1049,14 @@ sshd_wz::maybe_invoke_editor_pager() {
         _sshd_wz_normalize_tty
         _sshd_wz_log "maybe_invoke: tui::init begin (re-enter TUI)"
         tui::init
+        # Editors answer terminal queries (DA1, kitty keyboard) and may leave
+        # focus/mouse reports queued. If key_read sees those bytes it parses
+        # them as bogus keys and the base screen reacts (undo, phantom modal).
+        # Drop everything already queued before reading again.
+        # Редакторы отвечают на запросы терминала (DA1, kitty) и оставляют
+        # в очереди focus/mouse-отчёты; key_read разберёт их как ложные
+        # клавиши. Отбрасываем накопленное до чтения.
+        tui::drain_input 0.05
         _sshd_wz_log "maybe_invoke: paint_all begin"
         sshd_wz::paint_all
         SSHD_WZ_STATUS="Отредактировано во внешнем редакторе / edited in \$EDITOR (см. ${file})"
@@ -1060,6 +1073,7 @@ sshd_wz::maybe_invoke_editor_pager() {
         _sshd_wz_log "maybe_invoke: pager exited"
         _sshd_wz_normalize_tty
         tui::init
+        tui::drain_input 0.05
         sshd_wz::paint_all
         _sshd_wz_log "maybe_invoke: branch=pager done"
     else
@@ -1100,7 +1114,15 @@ sshd_wz::draw_preview() {
     # визард (списки, hint-band, углы раскладки) просвечивает по краям превью —
     # тот самый «V показывает мусор». Превью заменяет экран. Enter/Esc/q — назад.
     local -i w="${TUI_COLS}" h="${TUI_LINES}"
-    tui::fill 1 1 "${w}" "${h}" " " ""
+    # The preview replaces the screen. Clearing the physical screen costs one
+    # escape instead of w*h tui::put calls (~7000 on 174x40) and also drops
+    # the base frame's styles — tui::fill with an empty style left the old
+    # SGR on the spaces, the "grey background" in the preview.
+    # Превью заменяет экран. Очистка терминала — одна escape-последова-
+    # тельность вместо w*h вызовов tui::put (~7000 на 174x40) и заодно
+    # сбрасывает стили базового кадра: tui::fill с пустым стилем оставлял
+    # старый SGR на пробелах — тот самый «серый фон» в превью.
+    tui::screen_reset
     _sshd_wz_log "draw_preview: full-screen box w=$w h=$h"
     tui::box 1 1 "${w}" "${h}" "Предпросмотр / Preview" "${SSHD_WZ_ST_PREVIEW}"
     # Last interior row (h-1) is the close hint, so config lines stop at h-2.
@@ -1383,7 +1405,7 @@ main() {
             --help)
                 printf 'BS sshd wizard — собирает sshd_config (drop-in или main).\n'
                 printf 'Клавиши: ← меню · → параметры · ↑↓ выбор · Enter правка · T цель\n'
-                printf '         P профиль · M match · C критерии · V preview · A apply\n'
+                printf '         P профиль (смена профиля) · M match · C критерии · V preview · A apply\n'
                 printf '         S save · B backups · R reset · U undo · ? справка · q выход\n'
                 printf 'Внешние программы (alt-screen выключается на время вызова):\n'
                 printf '         E — \$EDITOR — открыть preview в редакторе и вернуться\n'
@@ -1440,6 +1462,11 @@ main() {
         fi
         tui::key_read
         _sshd_wz_log "iter=#${iteration}: post-key; TUI_KEY=$TUI_KEY TUI_KEY_CHAR=$TUI_KEY_CHAR"
+        if [[ "${TUI_KEY}" == "EOF" ]]; then
+            _sshd_wz_log "iter=#${iteration}: EOF on stdin; leaving"
+            running=0
+            continue
+        fi
 
         top_before="$(tui::modal::top)"
         _sshd_wz_log "iter=#${iteration}: dispatch; top_before='${top_before}' TUI_KEY=$TUI_KEY"
