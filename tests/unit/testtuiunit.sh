@@ -159,6 +159,27 @@ test_modal_open_forces_full_repaint() {
     testframework::assert_equal "0" "${TUI_FULL}" "modal::close resets TUI_FULL so next frame is diff-only"
 }
 
+# @description tui::style_get populates TUI_STYLES[name] in the parent shell,
+#   so wizards can read the SGR string with ${TUI_STYLES[name]} without a
+#   per-frame `$(tui::style ...)` subshell. Same arithmetic as
+#   $(tui::style …) but the cost is paid once per state-key change, not
+#   once per frame.
+test_style_get_populates_named_slot() {
+    TUI_STYLES=()
+    tui::style_get sel_cyan bold reverse cyan
+    testframework::assert_equal $'\e[1;7;36m' "${TUI_STYLES[sel_cyan]}" "named slot stores the right SGR"
+    local direct
+    direct="$(tui::style bold reverse cyan)"
+    testframework::assert_equal "${direct}" "${TUI_STYLES[sel_cyan]}" "named slot and direct call agree"
+}
+
+test_style_get_replaces_existing_slot() {
+    TUI_STYLES=()
+    tui::style_get title bold red
+    tui::style_get title bold green    # same slot, different args
+    testframework::assert_equal $'\e[1;32m' "${TUI_STYLES[title]}" "named slot is replaced on the second call"
+}
+
 test_borders() {
     # По умолчанию — скруглённая одинарная рамка (стиль BS)
     # Default is the rounded single-line frame (BS look)
@@ -229,6 +250,10 @@ main() {
     testframework::section "Modals / Модальные окна"
     test_modal_stack
     test_modal_open_forces_full_repaint
+
+    testframework::section "Named styles / Именованные стили"
+    test_style_get_populates_named_slot
+    test_style_get_replaces_existing_slot
 
     testframework::section "Borders / Рамки"
     test_borders

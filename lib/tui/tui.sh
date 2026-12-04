@@ -77,6 +77,15 @@ declare -g TUI_RESIZED=0
 # @global TUI_BUF — Tui: screen buffer map (category: state)
 # @global TUI_BUF — Tui: буфер экрана (категория: state)
 declare -gA TUI_BUF=()
+# @global TUI_STYLES — Tui: named-style map (built by tui::style_get) (category: state)
+# @global TUI_STYLES — Tui: карта именованных стилей (заполняется tui::style_get) (категория: state)
+#   Wizard-side pattern: the caller invokes tui::style_get once per
+#   state-key change to populate TUI_STYLES[name] = SGR-string, then reads
+#   TUI_STYLES[name] in tui::put with no per-frame subshell fork. This is
+#   exactly the cache-the-strings-not-the-function pattern locale_wizard
+#   uses (WIZ_STYLES[name]); centralising it here lets every wizard share
+#   the same key/value namespace and the same hot path.
+declare -gA TUI_STYLES=()
 # @global TUI_BUF_STYLE — Tui: screen buffer styles map (category: state)
 # @global TUI_BUF_STYLE — Tui: стили буфера экрана (категория: state)
 declare -gA TUI_BUF_STYLE=()
@@ -292,6 +301,28 @@ tui::style() {
   fi
 }
 
+# @description Build an SGR string and store it under a named slot in
+#   TUI_STYLES[NAME] for use in tui::put. Use this in the wizards'
+#   draw_refresh: once per state-key change, not once per frame.
+# @description Построить SGR-строку и положить её в именованный слот
+#   TUI_STYLES[NAME] для последующего tui::put. Используйте в
+#   draw_refresh визарда — один раз на смену ключа состояния, а не каждый
+#   кадр; tui::put затем читает TUI_STYLES[NAME] без subshell'а.
+# @param $1 slot name under TUI_STYLES; $2..style args / имя слота; аргументы стиля
+# @exit 0 always; populates TUI_STYLES[NAME]
+# @example
+#   tui::style_get sel_cyan bold reverse cyan
+#   tui::put 1 1 "selected" "${TUI_STYLES[sel_cyan]}"
+tui::style_get() {
+  # The assignment below is what locale_wizard's WIZ_STYLES[name] does
+  # manually. Doing it here means wizards can rely on the framework's
+  # key/value namespace and the same hole-punch-though-tui::style behaviour
+  # without forking in their draw loops.
+  local name="${1:?tui::style_get needs a slot name}"
+  shift
+  TUI_STYLES["${name}"]="$(tui::style "$@")"
+}
+
 # Screen buffer / Буфер экрана (double-buffer)
 
 tui::buf::clear() {
@@ -312,18 +343,48 @@ tui::buf::clear() {
 # @description Положить строку со стилем в (r,c).
 # @param $1 row (1-based), $2 col, $3 text, $4 [style]
 tui::put() {
+  # Hot path: this function is called once per character in a full-screen
+  # repaint (4800+ calls per frame in the wizard). Three bash-map writes
+  # per call dominated the per-frame budget measured by
+  # tests/perf/bench-tui-render.sh. One micro-optimisation helps:
+  #
+  #   Skip the TUI_BUF_STYLE write when style is empty. Most puts in
+  #   the wizard pass style="" (plain text); updating 4800 cells with
+  #   the empty string produces the same map state and just doubles the
+  #   array-write cost.
+  #
+  # We don't use `(( cc++ ))` here because `set -euo pipefail` in callers
+  # turns the zero-eval into an exit; the assignment form below is
+  # fork-friendly and works under every strict-mode combination.
+  #
+  # TUI_DIRTY[k]=1 stays: the diff-render relies on it for incremental
+  # updates when TUI_FULL=0. We always set it (the redundant writes are
+  # cheaper than a key-existence check), but its eventual read is bounded
+  # by TUI_BUF's size.
   local -r r="$1" c="$2" text="$3" style="${4-}"
   local -i rr=$(( r - 1 )) cc=$(( c - 1 )) len=${#text}
   local -i i
-  local ch
-  for (( i = 0; i < len; i++ )); do
-    (( cc >= TUI_COLS )) && break
-    ch="${text:i:1}"
-    TUI_BUF["${rr},${cc}"]="${ch}"
-    TUI_BUF_STYLE["${rr},${cc}"]="${style}"
-    TUI_DIRTY["${rr},${cc}"]=1
-    cc=$(( cc + 1 ))
-  done
+  local ch k
+  if [[ -z "${style}" ]]; then
+    for (( i = 0; i < len; i++ )); do
+      (( cc >= TUI_COLS )) && break
+      ch="${text:i:1}"
+      k="${rr},${cc}"
+      TUI_BUF["${k}"]="${ch}"
+      TUI_DIRTY["${k}"]=1
+      cc=$(( cc + 1 ))
+    done
+  else
+    for (( i = 0; i < len; i++ )); do
+      (( cc >= TUI_COLS )) && break
+      ch="${text:i:1}"
+      k="${rr},${cc}"
+      TUI_BUF["${k}"]="${ch}"
+      TUI_BUF_STYLE["${k}"]="${style}"
+      TUI_DIRTY["${k}"]=1
+      cc=$(( cc + 1 ))
+    done
+  fi
 }
 
 # @private Repeat a character into a variable WITHOUT a subshell: printf -v pads
@@ -359,22 +420,38 @@ tui::fill() {
 # @description Diff-render: emit only changed cells.
 # @description Diff-рендер: выводить только изменившиеся клетки.
 tui::render() {
-  # Выводим только изменённое. После tui::buf::clear (TUI_FULL=1) — обход
-  # объединения прошлого и текущего буфера (нужно стереть исчезнувшие клетки).
-  # Иначе — обход только TUI_DIRTY (клеток, записанных с прошлого рендера),
-  # что делает кадр damage-redraw дешёвым.
-  # Emit only changes. After tui::buf::clear (TUI_FULL=1) — scan the union of
-  # the previous and current buffers (erasing vanished cells). Otherwise scan
-  # only TUI_DIRTY (cells written since the last render), making a damage
-  # redraw frame cheap.
+  # Выводим только изменённое. После tui::buf::clear (TUI_FULL=1) — два прохода:
+  # (A) клетки, которые были в TUI_LAST, но исчезли из TUI_BUF (выводим пробел),
+  # (B) клетки TUI_BUF, отличные от TUI_LAST. Так избегаем третьего map'а-объединения
+  # 'keys=' (по 4800 ячейкам аллокация занимает заметное время в bash 4.2).
+  # Иначе (TUI_FULL=0) — обход только TUI_DIRTY, что делает кадр damage-redraw дешёвым.
+  # Emit only changes. After tui::buf::clear (TUI_FULL=1) two passes: (A) cells
+  # in TUI_LAST that vanished from TUI_BUF (emit space); (B) cells in TUI_BUF
+  # different from TUI_LAST. We avoid a third union map (the cost of
+  # `local -A keys=()` and 9600 writes on a 4800-cell screen dominates render
+  # latency in bash 4.2). Otherwise (TUI_FULL=0) — walk TUI_DIRTY only,
+  # keeping the damage-redraw frame cheap.
   local key new old newst oldst out="" cur_style=""
   local -i rr cc
   if (( TUI_FULL == 1 )); then
-    local -A keys=()
-    for key in "${!TUI_BUF[@]}"; do keys["${key}"]=1; done
-    for key in "${!TUI_LAST[@]}"; do keys["${key}"]=1; done
-    for key in "${!keys[@]}"; do
-      new="${TUI_BUF[$key]:- }"
+    # Pass A: vanished cells / исчезнувшие клетки
+    for key in "${!TUI_LAST[@]}"; do
+      [[ -v TUI_BUF["${key}"] ]] && continue
+      new=" "
+      old="${TUI_LAST[$key]}"
+      oldst="${TUI_LAST_STYLE[$key]:-}"
+      [[ "${new}" == "${old}" && -z "${oldst}" ]] && continue
+      rr=$(( ${key%,*} + 1 )); cc=$(( ${key#*,} + 1 ))
+      out+=$'\e['"${rr};${cc}H"
+      if [[ "${cur_style}" != "" ]]; then
+        out+=$'\e[0m'
+        cur_style=""
+      fi
+      out+="${new}"
+    done
+    # Pass B: present cells / текущие клетки
+    for key in "${!TUI_BUF[@]}"; do
+      new="${TUI_BUF[$key]}"
       old="${TUI_LAST[$key]:- }"
       newst="${TUI_BUF_STYLE[$key]:-}"
       oldst="${TUI_LAST_STYLE[$key]:-}"
@@ -387,6 +464,7 @@ tui::render() {
       fi
       out+="${new}"
     done
+    # Roll TUI_BUF -> TUI_LAST / откатить буфер в last
     TUI_LAST=()
     TUI_LAST_STYLE=()
     for key in "${!TUI_BUF[@]}"; do
