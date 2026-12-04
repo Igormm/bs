@@ -101,6 +101,9 @@ declare -gA TUI_DIRTY=()
 # @global TUI_FULL — Tui: 1 = next render scans the whole buffer (category: state)
 # @global TUI_FULL — Tui: 1 = следующий рендер сканирует весь буфер (категория: state)
 declare -gi TUI_FULL=1
+# @global TUI_TRACE — Tui: 1 = write frame/key/modal trace to stderr (category: config)
+# @global TUI_TRACE — Tui: 1 = писать трейс кадров/клавиш/модалок в stderr (категория: config)
+declare -g TUI_TRACE="${TUI_TRACE:-0}"
 
 # @global TUI_MODAL_DRAW — Tui: modal draw map (category: state)
 # @global TUI_MODAL_DRAW — Tui: карта отрисовки модалок (категория: state)
@@ -172,6 +175,17 @@ tui::init() {
   tui::detect_color
   tui::size
   tui::buf::clear
+  # Fresh alt-screen is blank, so throw away the previous frame snapshot too.
+  # Otherwise the diff renderer thinks the screen still holds the pre-exit
+  # frame (e.g. right after an external editor/pager took over the terminal)
+  # and emits almost nothing — the wizard comes back as a black screen with
+  # only the few cells that happened to change.
+  # Свежий alt-screen пуст, поэтому выбрасываем и прошлый снимок кадра. Иначе
+  # diff-рендер считает, что экран всё ещё содержит кадр до выхода (после
+  # внешнего редактора/пейджера), и почти ничего не выводит — визард
+  # возвращается чёрным экраном с парой изменившихся клеток.
+  TUI_LAST=()
+  TUI_LAST_STYLE=()
   # Chain the caller's EXIT trap instead of replacing it (and do not chain ourselves twice)
   # Дополнить EXIT-обработчик вызывающего, а не заменять его (и не цеплять себя дважды)
   local __tui_prev_trap=""
@@ -204,6 +218,11 @@ tui::quit() {
 # @description Обработать изменение размера: перечитать, очистить буферы.
 tui::handle_resize() {
   if (( TUI_RESIZED == 1 )); then
+    if [[ "${TUI_TRACE:-0}" = "1" ]]; then
+      printf '%s[%s] tui::handle_resize before cols=%d lines=%d\n' \
+          "$(date +%H:%M:%S.%3N 2>/dev/null || date +%H:%M:%S)" \
+          "$$" "${TUI_COLS}" "${TUI_LINES}" >&2
+    fi
     tui::size
     TUI_BUF=()
     TUI_BUF_STYLE=()
@@ -212,6 +231,11 @@ tui::handle_resize() {
     TUI_DIRTY=()
     TUI_FULL=1
     TUI_RESIZED=0
+    if [[ "${TUI_TRACE:-0}" = "1" ]]; then
+      printf '%s[%s] tui::handle_resize after cols=%d lines=%d (new buf, full=1)\n' \
+          "$(date +%H:%M:%S.%3N 2>/dev/null || date +%H:%M:%S)" \
+          "$$" "${TUI_COLS}" "${TUI_LINES}" >&2
+    fi
   fi
 }
 
@@ -431,6 +455,12 @@ tui::render() {
   # `local -A keys=()` and 9600 writes on a 4800-cell screen dominates render
   # latency in bash 4.2). Otherwise (TUI_FULL=0) — walk TUI_DIRTY only,
   # keeping the damage-redraw frame cheap.
+  if [[ "${TUI_TRACE:-0}" = "1" ]]; then
+    printf '%s[%s] tui::render full=%d buf=%d last=%d dirty=%d modals=%d\n' \
+        "$(date +%H:%M:%S.%3N 2>/dev/null || date +%H:%M:%S)" \
+        "$$" "${TUI_FULL}" "${#TUI_BUF[@]}" "${#TUI_LAST[@]}" "${#TUI_DIRTY[@]}" \
+        "${#TUI_MODAL_STACK[@]}" >&2
+  fi
   local key new old newst oldst out="" cur_style=""
   local -i rr cc
   if (( TUI_FULL == 1 )); then
@@ -504,6 +534,19 @@ tui::render() {
 
 # Key parsing / Парсер клавиш
 
+# @private
+# @description Trace one parsed key when TUI_TRACE=1.
+# @description Записать разобранную клавишу при TUI_TRACE=1.
+# @param $1 raw byte
+tui::__trace_key() {
+  if [[ "${TUI_TRACE:-0}" = "1" ]]; then
+    printf '%s[%s] tui::key_read byte=%q -> TUI_KEY=%s TUI_KEY_CHAR=%s\n' \
+        "$(date +%H:%M:%S.%3N 2>/dev/null || date +%H:%M:%S)" \
+        "$$" "${1:-<eof>}" "${TUI_KEY:-}" "${TUI_KEY_CHAR:-}" >&2
+  fi
+  return 0
+}
+
 # @description Read one key (raw mode), fill TUI_KEY/TUI_KEY_CHAR.
 # @description Прочитать клавишу (raw-режим), заполнить TUI_KEY.
 tui::key_read() {
@@ -520,6 +563,7 @@ tui::key_read() {
       IFS= read -r -s -n1 -t 0.05 k2 || k2=""
       if [[ -z "${k2}" ]]; then
         TUI_KEY="ESC"
+        tui::__trace_key "${k}"
         return 0
       fi
       case "${k2}" in
@@ -533,8 +577,8 @@ tui::key_read() {
             'H') TUI_KEY="HOME" ;;
             'F') TUI_KEY="END" ;;
             'Z') TUI_KEY="BTAB" ;;
-            'M') tui::__mouse_sgr; return 0 ;;
-            '<') tui::__mouse_sgr; return 0 ;;
+            'M') tui::__mouse_sgr; tui::__trace_key "${k}"; return 0 ;;
+            '<') tui::__mouse_sgr; tui::__trace_key "${k}"; return 0 ;;
             '1'|'2'|'3'|'4'|'5'|'6'|'7'|'8')
               # модификатор: [1;5A = Ctrl+Up, [3~ = Delete, [5~ = PgUp
               IFS= read -r -s -n1 -t 0.05 k4 || k4=""
@@ -574,6 +618,7 @@ tui::key_read() {
                 if [[ "${k3}${k4}${k5}" == '200' ]]; then
                   IFS= read -r -s -n1 -t 0.05 k5 || k5=""
                   tui::__paste_read
+                  tui::__trace_key "${k}"
                   return 0
                 fi
                 case "${k3}${k4}${k5}" in
@@ -617,6 +662,7 @@ tui::key_read() {
       TUI_KEY_CHAR="${k}"
       ;;
   esac
+  tui::__trace_key "${k}"
   return 0
 }
 
@@ -928,6 +974,12 @@ tui::modal::open() {
   # preview open in sshd_wizard, etc.) — content is in the buffer but
   # never reaches the terminal -> looks empty.
   TUI_FULL=1
+  # Optional trace (TUI_TRACE=1) / Необязательный трейс (TUI_TRACE=1)
+  if [[ "${TUI_TRACE:-0}" = "1" ]]; then
+    printf '%s[%s] tui::modal::open name=%s draw=%s stack_depth=%d full=1\n' \
+        "$(date +%H:%M:%S.%3N 2>/dev/null || date +%H:%M:%S)" \
+        "$$" "${1}" "${2}" "${#TUI_MODAL_STACK[@]}" >&2
+  fi
 }
 
 # @description Close the top modal / Закрыть верхнее модальное окно.
@@ -953,6 +1005,11 @@ tui::modal::close() {
   # Drop the full-repaint flag so the next frame is a cheap diff render,
   # not a full-grid sweep.
   TUI_FULL=0
+  if [[ "${TUI_TRACE:-0}" = "1" ]]; then
+    printf '%s[%s] tui::modal::close name=%s stack_depth=%d full=0\n' \
+        "$(date +%H:%M:%S.%3N 2>/dev/null || date +%H:%M:%S)" \
+        "$$" "${name:-}" "${#TUI_MODAL_STACK[@]}" >&2
+  fi
 }
 
 # @description Name of the top modal (empty = none).
