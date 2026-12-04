@@ -27,6 +27,8 @@
 
 load "lib/system/sshd"
 load "lib/tui/tui"
+load "lib/util/editor"
+load "lib/util/pager"
 
 # State / Состояние
 
@@ -123,6 +125,18 @@ declare -g SSHD_WZ_RENDERED=""
 # @global SSHD_WZ_RENDER_LINES — Sshd wizard: rendered config pre-split into lines (category: state)
 # @global SSHD_WZ_RENDER_LINES — Визард sshd: отрендеренный конфиг предразбит на строки (категория: state)
 declare -ga SSHD_WZ_RENDER_LINES=()
+# @global SSHD_WZ_EDITOR_FILE — Sshd wizard: temp file passed to $EDITOR (set by open_editor) (category: state)
+# @global SSHD_WZ_EDITOR_FILE — Визард sshd: временный файл, переданный в $EDITOR (выставляется open_editor) (категория: state)
+declare -g SSHD_WZ_EDITOR_FILE=""
+# @global SSHD_WZ_PAGER_FILE — Sshd wizard: temp file passed to $PAGER (set by open_pager) (category: state)
+# @global SSHD_WZ_PAGER_FILE — Визард sshd: временный файл, переданный в $PAGER (выставляется open_pager) (категория: state)
+declare -g SSHD_WZ_PAGER_FILE=""
+# @global SSHD_WZ_EDITOR_DISPATCHED — Sshd wizard: 1 after E key pressed; tests rely on this (category: state)
+# @global SSHD_WZ_EDITOR_DISPATCHED — Визард sshd: 1 после нажатия E; используется тестами (категория: state)
+declare -gi SSHD_WZ_EDITOR_DISPATCHED=0
+# @global SSHD_WZ_PAGER_DISPATCHED — Sshd wizard: 1 after Pg key pressed; tests rely on this (category: state)
+# @global SSHD_WZ_PAGER_DISPATCHED — Визард sshd: 1 после нажатия Pg; используется тестами (категория: state)
+declare -gi SSHD_WZ_PAGER_DISPATCHED=0
 # @global SSHD_WZ_PREV_VALUES — Sshd wizard: per-param value before its last commit (undo target) (category: state)
 # @global SSHD_WZ_PREV_VALUES — Визард sshd: значение параметра ДО последнего коммита (цель undo) (категория: state)
 declare -gA SSHD_WZ_PREV_VALUES=()
@@ -713,11 +727,31 @@ sshd_wz::update_desc() { sshd_wz::cache_tip; sshd_wz::paint_desc_rows; }
 sshd_wz::draw_status() {
     local hint
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        hint="  ↑↓ секция · → параметры · P профиль · V preview · A apply · S save · B backups · ? справка · q выход"
+        hint="$(sshd_wz::hint_band_text_ru)"
     else
-        hint="  ↑↓ параметр · ← меню · Enter правка · T цель · V preview · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
+        hint="$(sshd_wz::hint_band_text_ru)"
     fi
     tui::statusbar "${hint}" "${SSHD_WZ_STATUS}"
+}
+
+# @description EN hint band — list of one-shot keys rendered on the bottom
+#   status-bar. Single source of truth, returned as a single string so the
+#   test can grep for `E editor` / `Pg pager`.
+sshd_wz::hint_band_text_en() {
+    if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
+        printf '%s\n' "  ↑↓ section · → params · P profile · V preview · E editor · Pg pager · A apply · S save · B backups · ? help · q quit"
+    else
+        printf '%s\n' "  ↑↓ param · ← menu · Enter edit · T target · V preview · E editor · Pg pager · A apply · S save · B backups · R reset · U undo · ? help · q quit"
+    fi
+}
+
+# @description RU hint band — аналог hint_band_text_en, по-русски.
+sshd_wz::hint_band_text_ru() {
+    if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
+        printf '%s\n' "  ↑↓ секция · → параметры · P профиль · V preview · E редактор · Pg пейджер · A apply · S save · B backups · ? справка · q выход"
+    else
+        printf '%s\n' "  ↑↓ параметр · ← меню · Enter правка · T цель · V preview · E редактор · Pg пейджер · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
+    fi
 }
 
 # @private Full repaint: clear + the whole frame (start/resize/modal/section).
@@ -818,6 +852,99 @@ sshd_wz::cache_render() {
 sshd_wz::drop_render() {
     SSHD_WZ_RENDERED=""
     SSHD_WZ_RENDER_LINES=()
+}
+
+# @description Write the wizard's current rendered config into a fresh
+#   temp file prepended with a bilingual "managed by sshd_wizard" banner.
+#   Returns the chosen path on stdout. Used by both the editor (E) and the
+#   pager (Pg) flows — split out so tests can verify the contract without
+#   firing up nano/less in CI.
+# @description Записать текущий отрендеренный конфиг визарда в свежий
+#   временный файл, добавив в начало двуязычный комментарий «managed by
+#   sshd_wizard». Печатает путь в stdout. Используется обоими путями —
+#   редактора (E) и пейджера (Pg) — и вынесен отдельно, чтобы тесты
+#   проверяли контракт без запуска nano/less.
+# @stdout absolute path to the freshly created temp file (or empty on failure)
+sshd_wz::write_editor_file() {
+    sshd_wz::cache_render
+    local tmp
+    # mktemp с явным суффиксом .conf: $EDITOR/Vim обычно подсвечивает синтаксис
+    # по расширению. mktemp -t <prefix>.XXXXXX.<suffix> поддерживается и в
+    # busybox, и в GNU coreutils.
+    tmp="$(mktemp -t sshd-wz-edit.XXXXXX.conf 2>/dev/null)" || return 1
+    {
+        # Комментарий — для человека, открывшего файл напрямую. Визард всё
+        # ещё остаётся источником истины; правки в редакторе сохраняются в
+        # отдельный override и применяются только при явном согласии.
+        printf '# managed by sshd_wizard — не редактируйте без присмотра\n'
+        printf '# managed by sshd_wizard — do not edit unless you know why\n'
+        printf '%s\n' "${SSHD_WZ_RENDERED}"
+    } > "${tmp}"
+    printf '%s\n' "${tmp}"
+    return 0
+}
+
+# @description Stage the editor flow: write the temp file and pick a
+#   binary. Stores the path in SSHD_WZ_EDITOR_FILE so the main loop can
+#   `tui::quit` + `exec` it. On success returns 0; on no-editor returns 1
+#   and EDITOR_RESOLVED is empty.
+# @description Подготовить запуск редактора: создать временный файл и
+#   выбрать программу. Путь сохраняется в SSHD_WZ_EDITOR_FILE; главный
+#   цикл делает tui::quit + exec. На успех rc=0; если редактор не
+#   найден — rc=1 и EDITOR_RESOLVED пустой.
+sshd_wz::open_editor() {
+    SSHD_WZ_EDITOR_DISPATCHED=1
+    SSHD_WZ_EDITOR_FILE=""
+    local tmp
+    tmp="$(sshd_wz::write_editor_file)" || return 1
+    SSHD_WZ_EDITOR_FILE="${tmp}"
+    editor::pick || return 1
+    return 0
+}
+
+# @description Stage the pager flow: write the temp file and pick a
+#   binary. Same shape as open_editor but read-only.
+# @description Подготовить запуск пейджера: создать временный файл и
+#   выбрать программу. То же, что open_editor, но в режиме чтения.
+sshd_wz::open_pager() {
+    SSHD_WZ_PAGER_DISPATCHED=1
+    SSHD_WZ_PAGER_FILE=""
+    local tmp
+    tmp="$(sshd_wz::write_editor_file)" || return 1
+    SSHD_WZ_PAGER_FILE="${tmp}"
+    pager::pick || return 1
+    return 0
+}
+
+# @description Если нажатие E/Pg поставило SSHD_WZ_EDITOR_FILE /
+#   SSHD_WZ_PAGER_FILE и соответствующая программа резолвится — выйти из
+#   TUI, запустить внешнюю программу на временном файле, после возврата
+#   восстановить TUI и перерисовать визард. Применение правок из
+#   редактора (SSHD_WZ_FILE_OVERRIDE) намеренно оставлено отдельным
+#   шагом — здесь только «зайти и выйти».
+sshd_wz::maybe_invoke_editor_pager() {
+    if [[ -n "${SSHD_WZ_EDITOR_FILE}" && -n "${EDITOR_RESOLVED:-}" ]]; then
+        local file="${SSHD_WZ_EDITOR_FILE}" ed="${EDITOR_RESOLVED}"
+        # Сбрасываем флаг ДО exec, чтобы повторный цикл (после возврата)
+        # не зациклился. SSHD_WZ_EDITOR_FILE / EDITOR_RESOLVED оставляем
+        # живыми — render_config их не трогает, и apply обычным путём
+        # берёт SSHD_WZ_VALUES, а не файл.
+        SSHD_WZ_EDITOR_FILE=""
+        tui::quit
+        "${ed}" "${file}"
+        tui::init
+        sshd_wz::paint_all
+        SSHD_WZ_STATUS="Отредактировано во внешнем редакторе / edited in \$EDITOR (см. ${file})"
+        sshd_wz::draw_status
+    elif [[ -n "${SSHD_WZ_PAGER_FILE}" && -n "${PAGER_RESOLVED:-}" ]]; then
+        local file="${SSHD_WZ_PAGER_FILE}" pg="${PAGER_RESOLVED}"
+        SSHD_WZ_PAGER_FILE=""
+        tui::quit
+        "${pg}" "${file}" </dev/null || true
+        tui::init
+        sshd_wz::paint_all
+    fi
+    return 0
 }
 
 sshd_wz::draw_preview() {
@@ -1059,6 +1186,14 @@ sshd_wz::handle_view_key() {
         V|v) sshd_wz::open_preview ;;
         A|a) sshd_wz::apply ;;
         P|p) sshd_wz::cycle_profile; sshd_wz::draw_title; sshd_wz::paint_params_rows; sshd_wz::update_desc ;;
+        # E открывает preview во внешнем $EDITOR (Vim/Nano/...). Главный
+        # цикл после handle_view_key делает tui::quit + exec EDITOR_RESOLVED
+        # SSHD_WZ_EDITOR_FILE + tui::init + paint_all; правки в файле
+        # сохраняются в SSHD_WZ_EDITOR_FILE для возможного override.
+        E|e) sshd_wz::open_editor ;;
+        # Pg открывает preview во внешнем $PAGER (less/more) — read-only.
+        # Pg instead of P because P is taken by the profile cycle.
+        Pg|pg) sshd_wz::open_pager ;;
         T|t) sshd_wz::cycle_target; sshd_wz::draw_title ;;
         M|m) sshd_wz::jump_match ;;
         C|c) sshd_wz::begin_match_edit ;;
@@ -1132,6 +1267,14 @@ main() {
         else
             sshd_wz::handle_view_key || running=0
         fi
+        # После E / Pg визард ставит SSHD_WZ_EDITOR_FILE или SSHD_WZ_PAGER_FILE
+        # и выставляет EDITOR_RESOLVED / PAGER_RESOLVED. Здесь мы
+        # «выпрыгиваем» из TUI: tui::quit восстанавливает терминал,
+        # exec … запускает внешнюю программу с временным файлом, после
+        # возврата делаем tui::init + paint_all и продолжаем. Сам ключ
+        # выбора (Yes/no подтверждение правки) намеренно оставлен на
+        # следующую итерацию: для первой версии — только просмотр.
+        sshd_wz::maybe_invoke_editor_pager
         top="$(tui::modal::top)"
         # Полная перерисовка нужна только когда модалка ЗАКРЫЛАСЬ: её пиксели
         # надо стереть. При открытии база цела — модалка рисуется поверх.

@@ -422,6 +422,90 @@ main() {
     ' bash "${BS_PROJECT_ROOT}" 2>&1)"
     testframework::assert_equal "ok" "${iso}" "handler survives set -u without a caller-local i"
 
+    testframework::section "editor/pager dispatch / E и Pg"
+    # open_editor и open_pager должны:
+    #   1. записать текущий отрендеренный конфиг во временный файл;
+    #   2. вернуть 0 на укомплектованной машине (есть nano/less);
+    #   3. установить SSHD_WZ_EDITOR_FILE / SSHD_WZ_PAGER_FILE.
+    # Тест НЕ запускает $EDITOR / $PAGER — проверяем только фазу подготовки.
+    # We do not actually exec the binary here — that path is exercised by
+    # `bs examples/sshd_wizard.sh` interactively. The function is split so
+    # the prep step is testable; the real exec lives in `open_editor` /
+    # `open_pager` and is what handle_view_key triggers after prep.
+    test_writes_rendered_config_to_file() {
+        SSHD_WZ_VALUES[Port]="2222"
+        sshd_wz::drop_render
+        sshd_wz::cache_render
+        local f
+        f="$(sshd_wz::write_editor_file)" || return 1
+        testframework::assert_true "-f '${f}'" "write_editor_file creates a real file"
+        testframework::assert_command "grep -q '^Port 2222$' '${f}'" "file contains the rendered config"
+        testframework::assert_command "head -1 '${f}' | grep -q 'managed by sshd_wizard'" "file starts with 'managed by sshd_wizard' header"
+        rm -f "${f}"
+    }
+    test_writes_rendered_config_to_file
+
+    # Доступность editor/pager на этой машине: nano/less есть в /usr/bin —
+    # см. выше `command -v nano` → /usr/bin/nano. Если их нет, эти тесты
+    # скипаются.
+    if command -v nano >/dev/null; then
+        SSHD_WZ_VALUES[Port]="2222"
+        sshd_wz::drop_render
+        if sshd_wz::open_editor; then
+            testframework::assert_true "-n '${SSHD_WZ_EDITOR_FILE}'" "open_editor sets SSHD_WZ_EDITOR_FILE"
+            testframework::assert_true "-n '${EDITOR_RESOLVED:-}'" "open_editor sets EDITOR_RESOLVED"
+            rm -f "${SSHD_WZ_EDITOR_FILE:-/dev/null}"
+        else
+            testframework::assert_equal "0" "${?}" "open_editor picks at least one binary on this machine"
+        fi
+    fi
+    if command -v less >/dev/null; then
+        SSHD_WZ_VALUES[Port]="2222"
+        sshd_wz::drop_render
+        if sshd_wz::open_pager; then
+            testframework::assert_true "-n '${SSHD_WZ_PAGER_FILE}'" "open_pager sets SSHD_WZ_PAGER_FILE"
+            testframework::assert_true "-n '${PAGER_RESOLVED:-}'" "open_pager sets PAGER_RESOLVED"
+            rm -f "${SSHD_WZ_PAGER_FILE:-/dev/null}"
+        else
+            testframework::assert_equal "0" "${?}" "open_pager picks at least one binary on this machine"
+        fi
+    fi
+
+    # Клавиши: E|e → open_editor, Pg|pg → open_pager.
+    # На этом этапе open_editor/open_pager работают под тестом: запускают
+    # реальный nano/less на 0 байт. Заглушим их, чтобы handle_view_key
+    # просто подтвердил, что ключи подключены.
+    sshd_wz::open_editor() {
+        SSHD_WZ_EDITOR_DISPATCHED=1
+        SSHD_WZ_EDITOR_FILE="/tmp/none"
+        EDITOR_RESOLVED="stub-editor"
+        return 0
+    }
+    sshd_wz::open_pager() {
+        SSHD_WZ_PAGER_DISPATCHED=1
+        SSHD_WZ_PAGER_FILE="/tmp/none"
+        PAGER_RESOLVED="stub-pager"
+        return 0
+    }
+    SSHD_WZ_FOCUS="params"
+    SSHD_WZ_EDITOR_DISPATCHED=
+    SSHD_WZ_PAGER_DISPATCHED=
+    TUI_KEY="E"; sshd_wz::handle_view_key
+    testframework::assert_equal "1" "${SSHD_WZ_EDITOR_DISPATCHED}" "E key triggers open_editor"
+    SSHD_WZ_EDITOR_DISPATCHED=
+    TUI_KEY="Pg"; sshd_wz::handle_view_key
+    testframework::assert_equal "1" "${SSHD_WZ_PAGER_DISPATCHED}" "Pg key triggers open_pager"
+    SSHD_WZ_PAGER_DISPATCHED=
+    # Hint-text содержит обе привязки — EN и RU версии
+    local hm
+    hm="$(sshd_wz::hint_band_text_en)"
+    testframework::assert_command "printf '%s' '${hm}' | grep -q 'E editor'" "en hint band lists E editor"
+    testframework::assert_command "printf '%s' '${hm}' | grep -q 'Pg pager'" "en hint band lists Pg pager"
+    local hru
+    hru="$(sshd_wz::hint_band_text_ru)"
+    testframework::assert_command "printf '%s' '${hru}' | grep -q 'E редактор'" "ru hint band lists E редактор"
+    testframework::assert_command "printf '%s' '${hru}' | grep -q 'Pg пейджер'" "ru hint band lists Pg пейджер"
+
     testframework::summary
 }
 
