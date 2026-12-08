@@ -52,6 +52,11 @@ fake_tool() {
 sandbox_new() {
     SANDBOX="$(mktemp -d)"
     mkdir -p "${SANDBOX}/bin"
+    # Never touch the real compositor from a unit test: the Hyprland backend is
+    # covered by testkeyboardhyprlandunit.sh with a fake hyprctl / Не трогаем
+    # настоящий композитор из юнит-теста: бэкенд Hyprland покрыт
+    # testkeyboardhyprlandunit.sh с поддельным hyprctl
+    export BS_KEYBOARD_NO_HYPRLAND=1
     : > "${SANDBOX}/calls"
     local tool real
     for tool in bash sh cat cp mv rm mkdir chmod grep sed head tail cut tr wc dirname basename mktemp date uname id ls readlink stat awk touch sort env tput ln sleep find; do

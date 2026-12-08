@@ -20,7 +20,7 @@ _buf_row() {
     local -i r="$1" c
     local line=""
     for (( c = 0; c < TUI_COLS; c++ )); do
-        line+="${TUI_BUF["${r},${c}"]:- }"
+        line+="$(tui::cell "${r}" "${c}")"
     done
     printf '%s' "${line}"
 }
@@ -36,11 +36,11 @@ _run_confirm() {
 # Yes option sits at row 12 (1-based), col 16 → buffer key "11,15".
 # No option sits at row 12, col 28 → buffer key "11,27".
 _confirm_yes_style() {
-    printf '%s' "${TUI_BUF_STYLE["11,15"]:-}"
+    printf '%s' "$(tui::cell_style 11 15)"
 }
 
 _confirm_no_style() {
-    printf '%s' "${TUI_BUF_STYLE["11,27"]:-}"
+    printf '%s' "$(tui::cell_style 11 27)"
 }
 
 test_confirm_returns_zero_and_prints_question() {

@@ -21,6 +21,19 @@ bs::source_relative "../../core/const.sh" "../../core/logger.sh" "../../core/uti
 system::keyboard::current() {
     local layout="" model="" variant="" options="" line key val
 
+    # In a Hyprland session localectl/setxkbmap describe X11, not the keys the
+    # compositor actually uses, so the live compositor values win / В сессии
+    # Hyprland localectl/setxkbmap описывают X11, а не реальные клавиши
+    # композитора, поэтому живые значения композитора важнее
+    if system::keyboard::hyprland::session; then
+        local hypr=""
+        hypr="$(system::keyboard::hyprland::current)" || hypr=""
+        if [[ -n "${hypr%%|*}" ]]; then
+            printf '%s\n' "${hypr}"
+            return 0
+        fi
+    fi
+
     if utils::has localectl; then
         while IFS= read -r line; do
             key="${line%%:*}"
@@ -126,9 +139,43 @@ system::keyboard::apply() {
         if utils::has loadkeys && utils::quiet loadkeys "${console}"; then
             did_now=1
         fi
-        if (( did_persist == 0 && did_now == 1 )); then
-            log::warn "No persistent keyboard backend: applied for this session only"
+    fi
+
+    # Hyprland has its own backend: neither localectl nor setxkbmap reaches it.
+    # The user config needs no root, so this runs even when the system-wide part
+    # above failed / У Hyprland свой бэкенд: ни localectl, ни setxkbmap до него не
+    # доходят. Пользовательский конфиг не требует root, поэтому это работает даже
+    # при неудаче общесистемной части выше
+    if [[ "${BS_KEYBOARD_NO_HYPRLAND:-0}" != "1" ]]; then
+        if [[ "${mode}" == "persist" || "${mode}" == "both" ]]; then
+            local hypr_file=""
+            hypr_file="$(system::keyboard::hyprland::config_file)" || hypr_file=""
+            if [[ -n "${hypr_file}" ]]; then
+                if system::keyboard::hyprland::persist \
+                        "${layout}" "${model}" "${variant}" "${options}" "${hypr_file}"; then
+                    did_persist=1
+                else
+                    log::warn "Hyprland: could not save ${hypr_file}"
+                fi
+            fi
         fi
+        if [[ "${mode}" == "now" || "${mode}" == "both" ]]; then
+            if system::keyboard::hyprland::session; then
+                if system::keyboard::hyprland::live "${layout}" "${model}" "${variant}" "${options}"; then
+                    did_now=1
+                else
+                    log::warn "Hyprland: live apply failed"
+                fi
+            fi
+        fi
+    fi
+
+    # Warn about a session-only result only after every backend had its chance:
+    # the Hyprland block above can still persist / Предупреждаем о результате
+    # «только сессия» после того, как все бэкенды отработали: блок Hyprland выше
+    # ещё мог сохранить настройки
+    if [[ "${mode}" != "now" ]] && (( did_persist == 0 && did_now == 1 )); then
+        log::warn "No persistent keyboard backend: applied for this session only"
     fi
 
     if (( did_persist == 0 && did_now == 0 )); then
@@ -221,6 +268,298 @@ system::keyboard::presets() {
     printf '%s\t%s\t%s\t%s\t%s\n' "us_de_alt"  "en+de · Alt+Shift" "us,de" "" "grp:alt_shift_toggle"
     printf '%s\t%s\t%s\t%s\t%s\n' "dvorak"     "Dvorak (US)"       "us"    "dvorak" ""
     printf '%s\t%s\t%s\t%s\t%s\n' "colemak"    "Colemak (US)"      "us"    "colemak" ""
+}
+
+# ============================================================================
+# Hyprland backend / Бэкенд Hyprland
+#
+# Hyprland ignores localectl and setxkbmap: live keys come from the compositor
+# and persistent keys from its own config file / Hyprland не использует
+# localectl и setxkbmap: живые клавиши задаёт композитор, а постоянные — его
+# собственный конфиг.
+#
+# Two config syntaxes exist and they need different tools / Существует два
+# синтаксиса конфига, и им нужны разные инструменты:
+#   hyprland.conf — legacy parser, live apply is `hyprctl keyword input:kb_* …`
+#   hyprland.lua  — Lua parser (hl.config), `hyprctl keyword` answers
+#                   "keyword can't work with non-legacy parsers. Use eval.",
+#                   so live apply is `hyprctl eval 'hl.config({…})'`
+# Set BS_KEYBOARD_NO_HYPRLAND=1 to disable this backend (tests, X11-only hosts) /
+# BS_KEYBOARD_NO_HYPRLAND=1 отключает бэкенд (тесты, хосты только с X11).
+# ============================================================================
+
+# @description True when running inside a Hyprland session with a usable hyprctl /
+# Истина внутри сессии Hyprland с рабочим hyprctl
+# @return 0 in a Hyprland session, 1 otherwise
+system::keyboard::hyprland::session() {
+    [[ "${BS_KEYBOARD_NO_HYPRLAND:-0}" == "1" ]] && return 1
+    utils::has hyprctl || return 1
+    case "${XDG_CURRENT_DESKTOP:-}" in
+        *[Hh]yprland*) return 0 ;;
+    esac
+    [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && return 0
+    return 1
+}
+
+# @description Existing Hyprland config file, honouring XDG_CONFIG_HOME /
+# Существующий конфиг Hyprland с учётом XDG_CONFIG_HOME
+# @stdout Absolute path of hyprland.lua or hyprland.conf
+# @return 0 when a config exists, 1 when there is nothing to edit
+system::keyboard::hyprland::config_file() {
+    [[ "${BS_KEYBOARD_NO_HYPRLAND:-0}" == "1" ]] && return 1
+    local -r dir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/hypr"
+    [[ -n "${dir}" && -d "${dir}" ]] || return 1
+    # The Lua parser wins only when there is no legacy config at all: a host with
+    # both files still loads hyprland.conf first / Lua-парсер выбираем, только
+    # когда legacy-конфига нет совсем: при наличии обоих файлов первым читается
+    # hyprland.conf
+    if [[ -f "${dir}/hyprland.conf" ]]; then
+        printf '%s\n' "${dir}/hyprland.conf"
+        return 0
+    fi
+    if [[ -f "${dir}/hyprland.lua" ]]; then
+        printf '%s\n' "${dir}/hyprland.lua"
+        return 0
+    fi
+    return 1
+}
+
+# @private One live input option, without the "str: " prefix / Одна живая опция
+# input без префикса "str: "
+# @param $1 Option name without the input: prefix (kb_layout, …)
+# @stdout Option value, possibly empty
+system::keyboard::hyprland::__getoption() {
+    local -r opt="$1"
+    local line
+    line="$(utils::attempt hyprctl getoption "input:${opt}" | head -1)" || return 1
+    case "${line}" in
+        str:*|int:*|float:*) ;;
+        *) return 1 ;;
+    esac
+    line="${line#*:}"
+    printf '%s' "${line#"${line%%[![:space:]]*}"}"
+    return 0
+}
+
+# @description Read the live compositor keymap / Прочитать живую раскладку композитора
+# @stdout One line: layout|model|variant|options
+# @return 0 on success, 1 when the values cannot be read
+system::keyboard::hyprland::current() {
+    system::keyboard::hyprland::session || return 1
+    local layout="" model="" variant="" options=""
+    layout="$(system::keyboard::hyprland::__getoption kb_layout)" || return 1
+    model="$(system::keyboard::hyprland::__getoption kb_model)" || model=""
+    variant="$(system::keyboard::hyprland::__getoption kb_variant)" || variant=""
+    options="$(system::keyboard::hyprland::__getoption kb_options)" || options=""
+    [[ -n "${layout}" ]] || return 1
+    printf '%s|%s|%s|%s\n' "${layout}" "${model}" "${variant}" "${options}"
+    return 0
+}
+
+# @description Apply the keymap to the running compositor / Применить раскладку к
+# запущенному композитору. Legacy configs get `hyprctl keyword`, Lua configs get
+# `hyprctl eval`, because keyword refuses non-legacy parsers / Legacy-конфиги
+# получают `hyprctl keyword`, Lua-конфиги — `hyprctl eval`, так как keyword
+# отказывается работать с не-legacy парсерами
+# @param $1 Layouts, comma-separated; $2 Model; $3 Variant; $4 Options
+# @return 0 when the compositor reports the requested layout back
+system::keyboard::hyprland::live() {
+    local -r layout="${1:-us}" model="${2:-}" variant="${3:-}" options="${4:-}"
+    system::keyboard::hyprland::session || return 1
+
+    local reply=""
+    reply="$(utils::attempt hyprctl keyword input:kb_layout "${layout}")"
+    if [[ "${reply}" == *"non-legacy parsers"* ]]; then
+        # Values go into a Lua string literal: reject quotes and escapes instead
+        # of trying to escape them / Значения попадают в строковый литерал Lua:
+        # отклоняем кавычки и экранирование вместо попытки их экранировать
+        local -r pair="${model}${variant}${options}"
+        if [[ ! "${pair}" =~ ^[A-Za-z0-9_,.:@-]*$ ]]; then
+            log::warn "Hyprland Lua apply: unsupported characters in model/variant/options"
+            return "${E_ERROR}"
+        fi
+        reply="$(utils::attempt hyprctl eval \
+            "hl.config({ input = { kb_layout = \"${layout}\", kb_model = \"${model}\", kb_variant = \"${variant}\", kb_options = \"${options}\" } })")"
+        if [[ "${reply}" != *ok* ]]; then
+            log::warn "hyprctl eval failed: ${reply}"
+            return "${E_ERROR}"
+        fi
+    else
+        local -r names=(kb_model kb_variant kb_options)
+        local -r values=("${model}" "${variant}" "${options}")
+        local -i i
+        for (( i = 0; i < ${#names[@]}; i++ )); do
+            reply="$(utils::attempt hyprctl keyword "input:${names[${i}]}" "${values[${i}]}")"
+            if [[ "${reply}" != *ok* ]]; then
+                log::warn "hyprctl keyword input:${names[${i}]} failed: ${reply}"
+                return "${E_ERROR}"
+            fi
+        done
+    fi
+
+    # Read back instead of trusting "ok": a typo'd option name is silent
+    # Перечитываем, а не верим "ok": опечатка в имени опции проходит молча
+    local now=""
+    now="$(system::keyboard::hyprland::__getoption kb_layout)" || now=""
+    if [[ "${now}" != "${layout}" ]]; then
+        log::warn "Hyprland did not take the layout (got '${now}', wanted '${layout}')"
+        return "${E_ERROR}"
+    fi
+    return 0
+}
+
+# @private Rewrite the kb_* keys inside the input block of a Hyprland config /
+# Переписать ключи kb_* внутри блока input конфига Hyprland. Only depth 1 of the
+# input block is touched, so a nested touchpad/device block survives / Трогается
+# только глубина 1 блока input, поэтому вложенные touchpad/device не страдают
+# @param $1 Source file; $2 Destination file; $3 lua|conf
+# @param $4 Layouts; $5 Model; $6 Variant; $7 Options
+system::keyboard::hyprland::__rewrite() {
+    local -r src="$1" dst="$2" syntax="$3"
+    local -r layout="$4" model="$5" variant="$6" options="$7"
+    awk -v syntax="${syntax}" -v layout="${layout}" -v model="${model}" \
+        -v variant="${variant}" -v options="${options}" '
+        function render(key, value, indent) {
+            if (syntax == "lua") {
+                return indent key " = \"" value "\","
+            }
+            return indent key " = " value
+        }
+        function indent_of(line,    out) {
+            out = line
+            sub(/[^[:space:]].*$/, "", out)
+            return out
+        }
+        BEGIN {
+            depth = 0; inside = 0; done = 0
+            seen["kb_layout"] = 0; seen["kb_model"] = 0
+            seen["kb_variant"] = 0; seen["kb_options"] = 0
+            val["kb_layout"] = layout; val["kb_model"] = model
+            val["kb_variant"] = variant; val["kb_options"] = options
+            n = split("kb_layout kb_model kb_variant kb_options", order, " ")
+        }
+        {
+            if (!inside) {
+                if (!done && $0 ~ /^[[:space:]]*input[[:space:]]*=[[:space:]]*\{/ ||
+                    !done && $0 ~ /^[[:space:]]*input[[:space:]]*\{/) {
+                    inside = 1
+                    depth = gsub(/\{/, "{") - gsub(/\}/, "}")
+                    indent = indent_of($0) "    "
+                    print
+                    next
+                }
+                print
+                next
+            }
+            # Inside the input block / Внутри блока input
+            if (depth == 1 && $0 ~ /^[[:space:]]*kb_(layout|model|variant|options)[[:space:]]*=/) {
+                key = $0
+                sub(/^[[:space:]]*/, "", key)
+                sub(/[[:space:]]*=.*$/, "", key)
+                if (key in seen) {
+                    print render(key, val[key], indent_of($0))
+                    seen[key] = 1
+                    next
+                }
+            }
+            opens = gsub(/\{/, "{")
+            closes = gsub(/\}/, "}")
+            depth += opens - closes
+            if (depth <= 0) {
+                for (i = 1; i <= n; i++) {
+                    if (!seen[order[i]]) {
+                        print render(order[i], val[order[i]], indent)
+                    }
+                }
+                inside = 0; done = 1
+            }
+            print
+        }
+        END {
+            if (!done) {
+                if (syntax == "lua") {
+                    print "hl.config({"
+                    print "    input = {"
+                    for (i = 1; i <= n; i++) {
+                        print render(order[i], val[order[i]], "        ")
+                    }
+                    print "    },"
+                    print "})"
+                } else {
+                    print "input {"
+                    for (i = 1; i <= n; i++) {
+                        print render(order[i], val[order[i]], "    ")
+                    }
+                    print "}"
+                }
+            }
+        }
+    ' "${src}" > "${dst}"
+}
+
+# @description Save the keymap into the Hyprland config, with a backup / Сохранить
+# раскладку в конфиг Hyprland с резервной копией. Works without root: the config
+# belongs to the user / Root не нужен: конфиг принадлежит пользователю
+# @param $1 Layouts; $2 Model; $3 Variant; $4 Options
+# @param $5 Optional explicit config path; default is the detected one
+# @stdout Path of the file that was written
+# @return 0 on success, E_ERROR when nothing could be written
+system::keyboard::hyprland::persist() {
+    local -r layout="${1:-us}" model="${2:-}" variant="${3:-}" options="${4:-}"
+    local file="${5:-}"
+    if [[ -z "${file}" ]]; then
+        file="$(system::keyboard::hyprland::config_file)" || file=""
+    fi
+    if [[ -z "${file}" ]]; then
+        log::warn "Hyprland: no hyprland.conf/hyprland.lua found, nothing to save"
+        return "${E_ERROR}"
+    fi
+    local syntax="conf"
+    case "${file}" in
+        *.lua) syntax="lua" ;;
+    esac
+    if [[ ! -f "${file}" ]]; then
+        log::warn "Hyprland config is not a regular file: ${file}"
+        return "${E_ERROR}"
+    fi
+    if [[ ! -r "${file}" || ! -w "${file}" ]]; then
+        log::warn "Hyprland config is not writable: ${file}"
+        return "${E_ERROR}"
+    fi
+    local -r tmp="${file}.bs-tmp.$$"
+    if ! system::keyboard::hyprland::__rewrite "${file}" "${tmp}" "${syntax}" \
+            "${layout}" "${model}" "${variant}" "${options}"; then
+        rm -f "${tmp}"
+        log::warn "Hyprland: failed to render ${file}"
+        return "${E_ERROR}"
+    fi
+    if [[ ! -s "${tmp}" ]]; then
+        rm -f "${tmp}"
+        log::warn "Hyprland: rendered config is empty, keeping ${file} untouched"
+        return "${E_ERROR}"
+    fi
+    local -r backup="${file}.bs-backup"
+    if ! cp -p "${file}" "${backup}"; then
+        rm -f "${tmp}"
+        log::warn "Hyprland: cannot back up ${file}"
+        return "${E_ERROR}"
+    fi
+    if ! cat "${tmp}" > "${file}"; then
+        rm -f "${tmp}"
+        log::warn "Hyprland: cannot write ${file}"
+        return "${E_ERROR}"
+    fi
+    rm -f "${tmp}"
+    # No log::info here: it writes to stdout, and stdout carries the file path /
+    # Без log::info: он пишет в stdout, а stdout отдан под путь к файлу
+    printf '%s\n' "${file}"
+    # A running compositor reloads the file itself; reload only helps legacy
+    # setups and is harmless otherwise / Запущенный композитор перечитывает файл
+    # сам; reload нужен разве что legacy-конфигам и безвреден в остальных случаях
+    if system::keyboard::hyprland::session; then
+        utils::ignore hyprctl reload config-only
+    fi
+    return 0
 }
 
 # ============================================================================

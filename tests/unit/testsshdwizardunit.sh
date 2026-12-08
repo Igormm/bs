@@ -35,15 +35,15 @@ main() {
     testframework::section "draw / отрисовка буфера"
     tui::buf::clear
     sshd_wz::draw
-    testframework::assert_equal "${TUI_BORDER_TL}" "${TUI_BUF[1,0]}" "section box drawn"
+    testframework::assert_equal "${TUI_BORDER_TL}" "$(tui::cell 1 0)" "section box drawn"
     local rowstr="" c
-    for (( c = 0; c < TUI_COLS; c++ )); do rowstr+="${TUI_BUF[2,$c]:-}"; done
+    for (( c = 0; c < TUI_COLS; c++ )); do rowstr+="$(tui::cell 2 $c)"; done
     testframework::assert_true "'${rowstr}' == *Port*" "param name on screen"
 
     tui::buf::clear
     sshd_wz::draw_desc
     local joined=""
-    for key in "${!TUI_BUF[@]}"; do joined+="${TUI_BUF[$key]}"; done
+    for key in $(tui::cell_keys); do joined+="$(tui::cell "${key%,*}" "${key#*,}")"; done
     testframework::assert_true "'${joined}' == *а*" "desc pane has Russian text"
 
     testframework::section "profile fill / заполнение профиля"
@@ -100,8 +100,8 @@ main() {
     local row4="" row5=""
     local -i c
     for (( c = 0; c < TUI_COLS; c++ )); do
-        row4+="${TUI_BUF[4,$c]:-}"
-        row5+="${TUI_BUF[5,$c]:-}"
+        row4+="$(tui::cell 4 $c)"
+        row5+="$(tui::cell 5 $c)"
     done
 
     tui::buf::clear
@@ -109,8 +109,8 @@ main() {
     sshd_wz::draw_preview
     row4=""; row5=""
     for (( c = 0; c < TUI_COLS; c++ )); do
-        row4+="${TUI_BUF[4,$c]:-}"
-        row5+="${TUI_BUF[5,$c]:-}"
+        row4+="$(tui::cell 4 $c)"
+        row5+="$(tui::cell 5 $c)"
     done
     local has_port=0
     [[ "${row4}" == *"Port 2222"* || "${row5}" == *"Port 2222"* ]] && has_port=1
@@ -122,8 +122,8 @@ main() {
     sshd_wz::draw_preview
     row4=""; row5=""
     for (( c = 0; c < TUI_COLS; c++ )); do
-        row4+="${TUI_BUF[4,$c]:-}"
-        row5+="${TUI_BUF[5,$c]:-}"
+        row4+="$(tui::cell 4 $c)"
+        row5+="$(tui::cell 5 $c)"
     done
     local stable=1
     [[ "${row4}" == *"Port 2222"* || "${row5}" == *"Port 2222"* ]] && stable=0
@@ -138,8 +138,8 @@ main() {
     sshd_wz::draw_preview
     row4=""; row5=""
     for (( c = 0; c < TUI_COLS; c++ )); do
-        row4+="${TUI_BUF[4,$c]:-}"
-        row5+="${TUI_BUF[5,$c]:-}"
+        row4+="$(tui::cell 4 $c)"
+        row5+="$(tui::cell 5 $c)"
     done
     local stubbed=0
     [[ "${row4}" == *"STUB"* || "${row5}" == *"STUB"* ]] && stubbed=1
@@ -155,8 +155,8 @@ main() {
     sshd_wz::draw_preview
     row4=""; row5=""
     for (( c = 0; c < TUI_COLS; c++ )); do
-        row4+="${TUI_BUF[4,$c]:-}"
-        row5+="${TUI_BUF[5,$c]:-}"
+        row4+="$(tui::cell 4 $c)"
+        row5+="$(tui::cell 5 $c)"
     done
     local has_99=0
     [[ "${row4}" == *"Port 9999"* || "${row5}" == *"Port 9999"* ]] && has_99=1
@@ -273,7 +273,7 @@ main() {
     for (( j = 0; j < TUI_LINES; j++ )); do
         rowstr=""
         local -i c
-        for (( c = 0; c < TUI_COLS; c++ )); do rowstr+="${TUI_BUF[$j,$c]:-}"; done
+        for (( c = 0; c < TUI_COLS; c++ )); do rowstr+="$(tui::cell $j $c)"; done
         case "${rowstr}" in
             *AUTH*DAEMON*) : ;;    # good — at least one enum on this row
             *) : ;;
@@ -289,7 +289,7 @@ main() {
         for (( j = 0; j < TUI_LINES; j++ )); do
             rowstr=""
             local -i c
-            for (( c = 0; c < TUI_COLS; c++ )); do rowstr+="${TUI_BUF[$j,$c]:-}"; done
+            for (( c = 0; c < TUI_COLS; c++ )); do rowstr+="$(tui::cell $j $c)"; done
             [[ "${rowstr}" == *"${opt}"* ]] && hit=1
         done
         (( hit == 1 )) && opts_present=$(( opts_present + 1 ))
@@ -404,7 +404,7 @@ main() {
     sshd_wz::draw
     testframework::assert_equal "╭" "${TUI_BORDER_TL}" "rounded border set"
     local has_double=0 key2
-    for key2 in "${!TUI_BUF[@]}"; do [[ "${TUI_BUF[$key2]}" == "╔" ]] && has_double=1; done
+    for key2 in $(tui::cell_keys); do [[ "$(tui::cell "${key2%,*}" "${key2#*,}")" == "╔" ]] && has_double=1; done
     testframework::assert_equal "0" "${has_double}" "no double border chars"
 
     testframework::section "set -u isolation / изоляция set -u"
@@ -531,7 +531,7 @@ main() {
         local joined="" r c
         for (( r = 0; r < TUI_LINES; r++ )); do
             for (( c = 0; c < TUI_COLS; c++ )); do
-                joined+="${TUI_BUF[$r,$c]:-}"
+                joined+="$(tui::cell $r $c)"
             done
             joined+=$'\n'
         done
@@ -657,7 +657,7 @@ main() {
         local before_row23=""
         local -i c
         for (( c = 0; c < TUI_COLS; c++ )); do
-            before_row23+="${TUI_BUF[23,$c]:- }"
+            before_row23+="$(tui::cell 23 $c)"
         done
         testframework::assert_equal "80" "${TUI_COLS}" "TUI_COLS still 80 after paint_all"
         testframework::assert_equal "80" "${#before_row23}" "row 23 has 80 cols content"
@@ -674,7 +674,7 @@ main() {
         sshd_wz::paint_all >/dev/null
         local after_row39=""
         for (( c = 0; c < TUI_COLS; c++ )); do
-            after_row39+="${TUI_BUF[39,$c]:- }"
+            after_row39+="$(tui::cell 39 $c)"
         done
         testframework::assert_equal "120" "${TUI_COLS}" "TUI_COLS reflects resized terminal"
         testframework::assert_equal "120" "${#after_row39}" "after resize: row 39 widens to 120 cols"

@@ -58,14 +58,14 @@ main() {
     export TUI_COLS=100 TUI_LINES=30
     tui::buf::clear
     dtui::draw_list
-    testframework::assert_true "${#TUI_BUF[@]} -gt 0" "draw_list fills TUI_BUF"
+    testframework::assert_true "${#TUI_ROW_TEXT[@]} -gt 0" "draw_list fills TUI_BUF"
     tui::buf::clear
     dtui::draw_params
-    testframework::assert_true "${#TUI_BUF[@]} -gt 0" "draw_params fills TUI_BUF"
+    testframework::assert_true "${#TUI_ROW_TEXT[@]} -gt 0" "draw_params fills TUI_BUF"
     tui::buf::clear
     SCR=2
     dtui::draw_review
-    testframework::assert_true "${#TUI_BUF[@]} -gt 0" "draw_review fills TUI_BUF"
+    testframework::assert_true "${#TUI_ROW_TEXT[@]} -gt 0" "draw_review fills TUI_BUF"
 
     testframework::section "collect / сбор снимков"
     local collected=0
@@ -180,11 +180,11 @@ main() {
     MODAL="input"; MO_TARGET="x"; MO_VALUE="abc"; MO_CURSOR=3
     tui::buf::clear
     dtui::draw_input
-    testframework::assert_true "${#TUI_BUF[@]} -gt 0" "draw_input fills TUI_BUF"
+    testframework::assert_true "${#TUI_ROW_TEXT[@]} -gt 0" "draw_input fills TUI_BUF"
     MODAL="picker"; MO_VALS=( low med high ); MO_SEL=1; EDIT_PARAM="accel"
     tui::buf::clear
     dtui::draw_picker
-    testframework::assert_true "${#TUI_BUF[@]} -gt 0" "draw_picker fills TUI_BUF"
+    testframework::assert_true "${#TUI_ROW_TEXT[@]} -gt 0" "draw_picker fills TUI_BUF"
 
     rm -rf "${T:?}"
     testframework::summary

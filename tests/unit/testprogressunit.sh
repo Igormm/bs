@@ -19,9 +19,9 @@ __buffer_to_string() {
     local -a sorted=()
     while IFS= read -r key; do
         sorted+=("${key}")
-    done < <(printf '%s\n' "${!TUI_BUF[@]}" | sort -t',' -k1,1n -k2,2n)
+    done < <(tui::cell_keys | sort -t',' -k1,1n -k2,2n)
     for key in "${sorted[@]}"; do
-        printf '%s' "${TUI_BUF[${key}]}"
+        printf '%s' "$(tui::cell "${key%,*}" "${key#*,}")"
     done
 }
 

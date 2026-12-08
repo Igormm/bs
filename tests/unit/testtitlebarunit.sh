@@ -18,7 +18,7 @@ __buffer_row() {
     local -i r="$1" c
     local row=""
     for ((c = 0; c < TUI_COLS; c++)); do
-        row+="${TUI_BUF["$((r - 1)),${c}"]:- }"
+        row+="$(tui::cell "$((r - 1))" "${c}")"
     done
     printf '%s' "${row}"
 }

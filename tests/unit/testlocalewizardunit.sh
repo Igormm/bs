@@ -47,6 +47,10 @@ EOF
     export PATH="${SANDBOX}/bin:${ORIG_PATH}"
     export XDG_CONFIG_HOME="${SANDBOX}/xdg"
     export HOME="${SANDBOX}/home"
+    # Isolate the tests from the host compositor: the wizard would otherwise
+    # read and even apply the real Hyprland keymap / Изоляция от композитора
+    # хоста: иначе визард читал бы и применял настоящую раскладку Hyprland
+    export BS_KEYBOARD_NO_HYPRLAND=1
 }
 
 sandbox_drop() {

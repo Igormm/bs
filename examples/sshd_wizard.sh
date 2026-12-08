@@ -116,6 +116,12 @@ declare -gi TUI_LINES_MINUS=20
 # @global SSHD_WZ_EDIT_VALUE — Sshd wizard: input modal buffer (category: state)
 # @global SSHD_WZ_EDIT_VALUE — Визард sshd: буфер ввода модалки (категория: state)
 declare -g SSHD_WZ_EDIT_VALUE=""
+# @global SSHD_WZ_EDIT_PRESETS — Sshd wizard: presets of the parameter being edited (category: state)
+# @global SSHD_WZ_EDIT_PRESETS — Визард sshd: типовые значения редактируемого параметра (категория: state)
+declare -g SSHD_WZ_EDIT_PRESETS=""
+# @global SSHD_WZ_BACKUP_ROWS — Sshd wizard: pre-split backup list (category: state)
+# @global SSHD_WZ_BACKUP_ROWS — Визард sshd: заранее разбитый список backup'ов (категория: state)
+declare -ga SSHD_WZ_BACKUP_ROWS=()
 # @global SSHD_WZ_EDIT_CURSOR — Sshd wizard: input modal cursor (category: state)
 # @global SSHD_WZ_EDIT_CURSOR — Визард sshd: курсор ввода модалки (категория: state)
 declare -gi SSHD_WZ_EDIT_CURSOR=0
@@ -326,6 +332,9 @@ sshd_wz::begin_edit() {
         SSHD_WZ_EDIT_MODE="input"
         SSHD_WZ_EDIT_VALUE="${current}"
         SSHD_WZ_EDIT_CURSOR=${#current}
+        # One substitution when the editor opens, not one per drawn frame /
+        # Одна подстановка при открытии редактора, а не на каждый кадр
+        SSHD_WZ_EDIT_PRESETS="$(sshd::param_presets "${name}")"
     fi
     tui::modal::open edit sshd_wz::modal_edit_draw
     return 0
@@ -434,6 +443,12 @@ sshd_wz::begin_backups() {
         SSHD_WZ_BACKUP_TARGET="${BS_SSHD_MAIN}"
     fi
     SSHD_WZ_BACKUP_LIST="$(sshd::list_backups "${SSHD_WZ_BACKUP_TARGET}")"
+    # Pre-split once: the modal used to run grep/sed on every frame and key /
+    # Делим один раз: раньше модалка гоняла grep/sed на каждый кадр и клавишу
+    SSHD_WZ_BACKUP_ROWS=()
+    if is::not_empty "${SSHD_WZ_BACKUP_LIST}"; then
+        mapfile -t SSHD_WZ_BACKUP_ROWS <<< "${SSHD_WZ_BACKUP_LIST}"
+    fi
     SSHD_WZ_BACKUP_SEL=0
     tui::modal::open backups sshd_wz::modal_backups_draw
     return 0
@@ -441,9 +456,7 @@ sshd_wz::begin_backups() {
 
 sshd_wz::modal_backups_draw() {
     local -i w=84 h=18
-    local lines
-    lines=$(printf '%s\n' "${SSHD_WZ_BACKUP_LIST}" | grep -c . || true)
-    (( lines == 0 )) || lines=lines
+    local -i lines=${#SSHD_WZ_BACKUP_ROWS[@]}
     # h grows with the list but stays within the screen.
     local -i want=$(( lines + 6 ))
     (( want > TUI_LINES - 4 )) && want=$(( TUI_LINES - 4 ))
@@ -454,17 +467,18 @@ sshd_wz::modal_backups_draw() {
     if (( lines == 0 )); then
         tui::put $(( by + 2 )) $(( bx + 2 )) "Нет backup'ов / no backups yet" "${SSHD_WZ_ST_DIM}"
     else
-        local -i row=$(( by + 2 ))
-        local i=0 line
-        while IFS= read -r line && (( i < h - 5 )); do
-            local st=""
+        local -i row=$(( by + 2 )) i=0
+        local line st
+        for line in "${SSHD_WZ_BACKUP_ROWS[@]}"; do
+            (( i < h - 5 )) || break
+            st=""
             if (( i == SSHD_WZ_BACKUP_SEL )); then
                 st="${SSHD_WZ_ST_SEL}"
             fi
             tui::put "${row}" $(( bx + 2 )) "▸ ${line:0:$(( w - 5 ))}" "${st}"
             row=$(( row + 1 ))
             i=$(( i + 1 ))
-        done <<<"${SSHD_WZ_BACKUP_LIST}"
+        done
     fi
     tui::put $(( by + h - 3 )) $(( bx + 2 )) "Enter — восстановить / restore selected" "${SSHD_WZ_ST_DIM}"
     tui::put $(( by + h - 2 )) $(( bx + 2 )) "Esc — отмена / cancel" "${SSHD_WZ_ST_DIM}"
@@ -478,8 +492,7 @@ sshd_wz::handle_backups_key() {
             (( SSHD_WZ_BACKUP_SEL > 0 )) && SSHD_WZ_BACKUP_SEL=$(( SSHD_WZ_BACKUP_SEL - 1 ))
             ;;
         DOWN|j|J|л|Л)
-            local lines
-            lines=$(printf '%s\n' "${SSHD_WZ_BACKUP_LIST}" | grep -c . || echo 0)
+            local -i lines=${#SSHD_WZ_BACKUP_ROWS[@]}
             (( lines == 0 )) || (( SSHD_WZ_BACKUP_SEL < lines - 1 )) && SSHD_WZ_BACKUP_SEL=$(( SSHD_WZ_BACKUP_SEL + 1 ))
             ;;
         ENTER)
@@ -491,12 +504,10 @@ sshd_wz::handle_backups_key() {
 }
 
 sshd_wz::do_restore_selected() {
-    local lines
-    lines=$(printf '%s\n' "${SSHD_WZ_BACKUP_LIST}" | grep -c . || echo 0)
+    local -i lines=${#SSHD_WZ_BACKUP_ROWS[@]}
     (( lines == 0 )) && return 0
     (( SSHD_WZ_BACKUP_SEL >= lines )) && { SSHD_WZ_BACKUP_SEL=$(( lines - 1 )); return 0; }
-    local selected
-    selected=$(printf '%s\n' "${SSHD_WZ_BACKUP_LIST}" | sed -n "$(( SSHD_WZ_BACKUP_SEL + 1 ))p")
+    local selected="${SSHD_WZ_BACKUP_ROWS[${SSHD_WZ_BACKUP_SEL}]:-}"
     is::empty "${selected}" && return 0
     tui::modal::close
     if sshd::restore_backup "${SSHD_WZ_BACKUP_TARGET}" "${selected}" >/dev/null 2>&1; then
@@ -569,9 +580,8 @@ sshd_wz::modal_edit_draw() {
         tui::input $(( by + 3 )) $(( bx + 2 )) $(( w - 4 )) "${SSHD_WZ_EDIT_VALUE}" "${SSHD_WZ_EDIT_CURSOR}"
         # Presets (common values) row — visible hint below the input field so
         # the operator sees typical choices without typing from memory.
-        local presets; presets="$(sshd::param_presets "${name}")"
-        if is::not_empty "${presets}"; then
-            tui::put $(( by + 5 )) $(( bx + 2 )) "common: ${presets:0:$(( w - 12 ))}" "${SSHD_WZ_ST_DIM}"
+        if is::not_empty "${SSHD_WZ_EDIT_PRESETS}"; then
+            tui::put $(( by + 5 )) $(( bx + 2 )) "common: ${SSHD_WZ_EDIT_PRESETS:0:$(( w - 12 ))}" "${SSHD_WZ_ST_DIM}"
         fi
     fi
     is::not_empty "${SSHD_WZ_EDIT_ERR}" && tui::put $(( by + h - 2 )) $(( bx + 2 )) "${SSHD_WZ_EDIT_ERR}" "${SSHD_WZ_ST_RED}"
@@ -785,13 +795,13 @@ sshd_wz::draw_desc() {
 sshd_wz::update_desc() { sshd_wz::cache_tip; sshd_wz::paint_desc_rows; }
 
 sshd_wz::draw_status() {
-    local hint
+    # Read the prepared string, do not fork per status repaint / Читаем готовую
+    # строку, а не форкаемся на каждую перерисовку статуса
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        hint="$(sshd_wz::hint_band_text_ru)"
+        tui::statusbar "${SSHD_WZ_HINT_MENU_RU}" "${SSHD_WZ_STATUS}"
     else
-        hint="$(sshd_wz::hint_band_text_ru)"
+        tui::statusbar "${SSHD_WZ_HINT_PARAMS_RU}" "${SSHD_WZ_STATUS}"
     fi
-    tui::statusbar "${hint}" "${SSHD_WZ_STATUS}"
 }
 
 # @description EN hint band — list of one-shot keys rendered on the bottom
@@ -806,11 +816,18 @@ sshd_wz::hint_band_text_en() {
 }
 
 # @description RU hint band — аналог hint_band_text_en, по-русски.
+# @global SSHD_WZ_HINT_MENU_RU — Sshd wizard: RU status hint for the section menu (category: const)
+# @global SSHD_WZ_HINT_MENU_RU — Визард sshd: RU-подсказка для меню разделов (категория: const)
+declare -g SSHD_WZ_HINT_MENU_RU="  ↑↓ секция · → параметры · P профиль (смена) · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? справка · q выход"
+# @global SSHD_WZ_HINT_PARAMS_RU — Sshd wizard: RU status hint for the parameter list (category: const)
+# @global SSHD_WZ_HINT_PARAMS_RU — Визард sshd: RU-подсказка для списка параметров (категория: const)
+declare -g SSHD_WZ_HINT_PARAMS_RU="  ↑↓ параметр · ← меню · Enter правка · T цель · P профиль (смена) · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
+
 sshd_wz::hint_band_text_ru() {
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        printf '%s\n' "  ↑↓ секция · → параметры · P профиль (смена) · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? справка · q выход"
+        printf '%s\n' "${SSHD_WZ_HINT_MENU_RU}"
     else
-        printf '%s\n' "  ↑↓ параметр · ← меню · Enter правка · T цель · P профиль (смена) · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
+        printf '%s\n' "${SSHD_WZ_HINT_PARAMS_RU}"
     fi
 }
 
@@ -1477,7 +1494,7 @@ main() {
             continue
         fi
 
-        top_before="$(tui::modal::top)"
+        top_before="${TUI_MODAL_TOP}"
         _sshd_wz_log "iter=#${iteration}: dispatch; top_before='${top_before}' TUI_KEY=$TUI_KEY"
         if [[ "${top_before}" == "edit" ]]; then
             sshd_wz::handle_edit_key
@@ -1507,7 +1524,7 @@ main() {
         _sshd_wz_log "iter=#${iteration}: invoking maybe_invoke_editor_pager; SSHD_WZ_EDITOR_FILE='${SSHD_WZ_EDITOR_FILE:-}' EDITOR_RESOLVED='${EDITOR_RESOLVED:-}' TUI_ACTIVE=${TUI_ACTIVE:-0}"
         sshd_wz::maybe_invoke_editor_pager
         _sshd_wz_log "iter=#${iteration}: returned from maybe_invoke_editor_pager; TUI_ACTIVE=${TUI_ACTIVE:-0}"
-        top="$(tui::modal::top)"
+        top="${TUI_MODAL_TOP}"
         # Полная перерисовка нужна только когда модалка ЗАКРЫЛАСЬ: её пиксели
         # надо стереть. При открытии база цела — модалка рисуется поверх.
         # A full repaint is needed only when a modal CLOSED: its pixels must be

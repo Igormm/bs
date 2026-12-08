@@ -25,7 +25,7 @@ __screen_contains() {
     for (( r = 0; r < TUI_LINES; r++ )); do
         local line=""
         for (( c = 0; c < TUI_COLS; c++ )); do
-            line+="${TUI_BUF[${r},${c}]:- }"
+            line+="$(tui::cell ${r} ${c})"
         done
         [[ "${line}" == *"${needle}"* ]] && return 0
     done
@@ -93,7 +93,7 @@ test_table_empty_input() {
     __render_output="$(tui::render)"
     tui::quit
 
-    testframework::assert_equal "0" "${#TUI_BUF[@]}" \
+    testframework::assert_equal "0" "${#TUI_ROW_TEXT[@]}" \
         "empty table leaves the screen buffer empty"
 }
 

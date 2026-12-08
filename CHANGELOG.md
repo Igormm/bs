@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- tui(render contract): a dirty frame now re-emits the changed **row** from its first column (`\e[r;1H`) instead of jumping to each changed cell (`\e[r;cH`). The visible result is identical; `tests/unit/testtuiunit.sh` was updated to assert the row contract, and buffer-reading tests use `tui::cell`/`tui::cell_style`/`tui::cell_keys`. `tui::put` clips text that starts left of the screen instead of writing negative columns. Multibyte correctness still requires a UTF-8 `LC_CTYPE`; benchmarks must run with `LC_NUMERIC=C` because `EPOCHREALTIME` uses a comma in `ru_RU`.
+
+### Performance
+- perf(tui): `lib/tui/tui.sh` moved from per-cell associative maps to row buffers. `TUI_ROW_TEXT[r]` holds the row text, `TUI_ROW_STY[r]` a per-cell palette of style chars; `tui::put` is two substring splices (two concatenations on a fresh row), `tui::box` writes side borders from a prebuilt template instead of two `put` calls per row, and `tui::render` compares whole rows and walks style runs with `${row%%[!$ch]*}` instead of thousands of map keys. Legacy cell reads survive as `tui::cell`, `tui::cell_style`, `tui::cell_keys` and `tui::cells_snapshot`; `TUI_MODAL_TOP` mirrors the modal stack top so key loops stop forking on `$(tui::modal::top)`. Widget styles go through the new `tui::__style_cached`. Measured on the locale wizard frame: 164 → 36 ms while navigating, 538 → 42 ms when a keyboard field changes.
+- perf(sshd wizard): no `$(tui::modal::top)` forks in the key loop, parameter presets are captured once when the editor opens, the RU status hints are constants, and the backup list is split once instead of running `grep`/`sed` on every modal frame and key.
+
 ## [0.30.0] - 2026-12-03 "tidy"
 
 ### Changed

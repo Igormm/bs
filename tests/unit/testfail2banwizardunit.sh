@@ -36,9 +36,9 @@ main() {
 
     testframework::section "draw / отрисовка"
     f2b_wz::draw
-    testframework::assert_equal "${TUI_BORDER_TL}" "${TUI_BUF[1,0]}" "box drawn"
+    testframework::assert_equal "${TUI_BORDER_TL}" "$(tui::cell 1 0)" "box drawn"
     local rowstr="" c
-    for (( c = 0; c < TUI_COLS; c++ )); do rowstr+="${TUI_BUF[2,$c]:-}"; done
+    for (( c = 0; c < TUI_COLS; c++ )); do rowstr+="$(tui::cell 2 $c)"; done
     testframework::assert_true "'${rowstr}' == *bantime*" "DEFAULT param on screen"
 
     testframework::section "render / INI"

@@ -25,7 +25,7 @@ __screen_contains() {
     for (( r = 0; r < TUI_LINES; r++ )); do
         local line=""
         for (( c = 0; c < TUI_COLS; c++ )); do
-            line+="${TUI_BUF[${r},${c}]:- }"
+            line+="$(tui::cell ${r} ${c})"
         done
         [[ "${line}" == *"${needle}"* ]] && return 0
     done

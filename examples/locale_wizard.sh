@@ -8,7 +8,10 @@
 #               supported as a HOST through `bs` (the trampoline runs lib code
 #               in bash), not as a direct interpreter of this file.
 #   backend     x11, wayland — keyboard apply paths: setxkbmap vs compositor config.
-#   compositor  hyprland — hyprctl + hyprland.conf path, verified by --diagnose.
+#   compositor  hyprland — live apply via hyprctl (keyword for hyprland.conf,
+#               eval for hyprland.lua) and persistent apply by rewriting the
+#               kb_* keys of the input block in that config, with a backup.
+#               Verified by --diagnose and by reading the option back.
 # Раскладка ярусов (именованная, не плоский список): shell — язык/host — откуда
 # запущен; backend — X11 или Wayland; compositor — конкретный конфиг (Hyprland).
 # examples/locale_wizard.sh — localization, encoding and keyboard TUI wizard
@@ -32,7 +35,11 @@
 #   bs examples/locale_wizard.sh --layout us,ru --toggle alt_shift --apply --dry-run
 #
 # Применение в систему требует root; просмотр, экспорт и смена на сессию — нет.
-# Applying to the system needs root; browsing, exporting and live session changes do not.
+# В сессии Hyprland клавиатура применяется через hyprctl, а сохраняется в
+# ~/.config/hypr/hyprland.conf или hyprland.lua — root для этого не нужен.
+# Applying to the system needs root; browsing, exporting and live session changes
+# do not. Inside Hyprland the keymap is applied through hyprctl and saved to
+# ~/.config/hypr/hyprland.conf or hyprland.lua, which needs no root either.
 #
 # Язык интерфейса следует локали: ru_* → русский, иначе английский. Локаль
 # генерируется при применении (locale-gen/localedef), иначе переводы не появятся.
@@ -161,6 +168,7 @@ wiz::tr() {
         in_variant)   [[ "${ru}" == "ru" ]] && printf 'Вариант' || printf 'Variant' ;;
         in_options)   [[ "${ru}" == "ru" ]] && printf 'Опции через запятую' || printf 'Options (comma-separated)' ;;
         st_notroot)   [[ "${ru}" == "ru" ]] && printf 'Не root — только просмотр/правка/профиль; применение через sudo' || printf 'Not root — browse/edit/save profile only; apply needs sudo' ;;
+        st_hypr_user) [[ "${ru}" == "ru" ]] && printf 'Hyprland: сохранение в ваш конфиг, root не нужен →' || printf 'Hyprland: saves to your own config, no root needed →' ;;
         st_locale_root) [[ "${ru}" == "ru" ]] && printf 'Для локали нужен root — запустите с sudo' || printf 'Locale needs root — run with sudo' ;;
         st_locale_saved) [[ "${ru}" == "ru" ]] && printf 'Локаль сохранена:' || printf 'Locale saved:' ;;
         st_relogin)   [[ "${ru}" == "ru" ]] && printf '— войдите заново или откройте новый терминал' || printf '— re-login or open a new terminal' ;;
@@ -278,20 +286,6 @@ CLI_OPTIONS_SET=0
 CLI_TOGGLE=""
 
 # Helpers / Помощники
-
-wiz::section_name() {
-    printf '%s' "${SECTIONS[${SECTION}]}"
-}
-
-wiz::sec_len() {
-    case "$(wiz::section_name)" in
-        Locale)   printf '%s' "${#BASE_LOCALES[@]}" ;;
-        Encoding) printf '%s' "${#ENCODINGS[@]}" ;;
-        Keyboard) printf '%s' "${#KBFIELDS[@]}" ;;
-        Review)   printf '%s' "${#REVIEW_ACTIONS[@]}" ;;
-        *)        printf '1' ;;
-    esac
-}
 
 # Frame metrics as plain globals: the draw path runs on every keypress, and a
 # command substitution per metric would fork several times per frame.
@@ -550,13 +544,39 @@ declare -a WIZ_KB_VALUES=()
 WIZ_HINT=""
 WIZ_TOGGLE_CACHE=""
 WIZ_CACHE_KEY=""
+WIZ_CACHE_KEY_STATIC=""
+WIZ_CACHE_KEY_VALUES=""
 
 # Build cached strings once per state change / Пересобрать строки только при смене состояния
+#
+# Two cache generations, not one. Labels and styles depend on the UI language
+# only, keyboard values on the keymap only. The old single key included LAYOUT
+# and OPTIONS, so picking a layout rebuilt ~103 strings through command
+# substitutions (~0.5 s on the reference box) although not one label had changed
+# / Два поколения кеша, а не одно. Подписи и стили зависят только от языка
+# интерфейса, значения — только от раскладки. Старый общий ключ включал LAYOUT и
+# OPTIONS, поэтому выбор раскладки пересобирал ~103 строки через подстановки
+# команд (~0,5 с на эталонной машине), хотя не изменилась ни одна подпись
 wiz::draw_refresh() {
     local key
-    local -r ck="${WIZ_LANG}|${BASE}|${ENCODING}|${LAYOUT}|${MODEL}|${VARIANT}|${OPTIONS}|${KEYBOARD_ONLY}|${#SECTIONS[@]}"
-    [[ "${ck}" == "${WIZ_CACHE_KEY}" ]] && return 0
-    WIZ_CACHE_KEY="${ck}"
+    local -r sk="${WIZ_LANG}|${KEYBOARD_ONLY}|${#SECTIONS[@]}"
+    if [[ "${sk}" != "${WIZ_CACHE_KEY_STATIC}" ]]; then
+        WIZ_CACHE_KEY_STATIC="${sk}"
+        wiz::draw_refresh_static
+    fi
+    local -r vk="${LAYOUT}|${MODEL}|${VARIANT}|${OPTIONS}"
+    if [[ "${vk}" != "${WIZ_CACHE_KEY_VALUES}" ]]; then
+        WIZ_CACHE_KEY_VALUES="${vk}"
+        WIZ_TOGGLE_CACHE="$(wiz::toggle_label "$(wiz::toggle_id)")"
+        wiz::draw_refresh_values
+    fi
+    return 0
+}
+
+# Static part: translations, section labels, styles / Статическая часть:
+# переводы, подписи разделов, стили
+wiz::draw_refresh_static() {
+    local key
     for key in steps sec_locale sec_encoding sec_keyboard sec_review title_review \
                f_layouts f_model f_variant f_toggle f_options f_preset kb_hints \
                rv_locale rv_layouts rv_model rv_variant rv_switch rv_options \
@@ -567,7 +587,7 @@ wiz::draw_refresh() {
                st_locale_saved st_relogin st_saving_root st_kb_applied st_keep_one \
                st_preset st_loaded st_saved st_nowrite st_nomkdir st_noprofile \
                st_badprofile st_reloaded st_live st_locale_fail st_kb_fail \
-               st_enc_bad st_not_utf8 hint_main hint_kb hint_review small1 small2 \
+               st_enc_bad st_not_utf8 st_hypr_user hint_main hint_kb hint_review small1 small2 \
                small3 quit; do
         WIZ_LABELS["${key}"]="$(wiz::tr "${key}")"
     done
@@ -593,8 +613,6 @@ wiz::draw_refresh() {
     WIZ_STYLES[dim]="$(tui::style dim)"
     WIZ_STYLES[red]="$(tui::style bold red)"
     WIZ_STYLES[status]="$(tui::style bg_black white)"
-    WIZ_TOGGLE_CACHE="$(wiz::toggle_label "$(wiz::toggle_id)")"
-    wiz::draw_refresh_values
     return 0
 }
 
@@ -853,6 +871,13 @@ wiz::diag_current() {
 }
 
 wiz::diag_hyprland() {
+    local target=""
+    target="$(wiz::hypr_target)" || target=""
+    if [[ -n "${target}" ]]; then
+        printf '  writable config / конфиг на запись: %s\n' "${target}"
+    else
+        printf '  no writable hyprland.conf/hyprland.lua found / конфиг не найден\n'
+    fi
     if ! utils::has hyprctl; then
         printf '  hyprctl: not installed — cannot read the live Hyprland config\n'
         return 0
@@ -925,14 +950,36 @@ wiz::diag_tools() {
 
 wiz::diag_recommend() {
     printf '  Hyprland ignores localectl and setxkbmap: it reads ~/.config/hypr/hyprland.conf\n'
-    printf '  Hyprland не использует localectl/setxkbmap: он читает hyprland.conf\n\n'
+    printf '  Hyprland не использует localectl/setxkbmap: он читает hyprland.conf\n'
+    local target=""
+    target="$(wiz::hypr_target)" || target=""
+    if [[ -n "${target}" ]]; then
+        printf '  Config used for saving / файл для сохранения: %s\n' "${target}"
+        case "${target}" in
+            *.lua)
+                printf '  Lua parser: live apply goes through hyprctl eval, keyword refuses it\n'
+                printf '  Lua-парсер: живая смена идёт через hyprctl eval, keyword отказывается\n'
+                printf '    hyprctl eval '\''hl.config({ input = { kb_layout = "%s", kb_options = "%s" } })'\''\n' \
+                    "${LAYOUT}" "${OPTIONS}"
+                ;;
+        esac
+        printf '  Apply + save / применить и сохранить:\n'
+        printf '    bs examples/locale_wizard.sh --layout %s --options "%s" --apply\n\n' \
+            "${LAYOUT}" "${OPTIONS}"
+    fi
+    printf '\n'
     printf '  input {\n'
     printf '      kb_layout = %s\n' "${LAYOUT}"
     printf '      kb_variant = %s\n' "${VARIANT}"
     printf '      kb_model = %s\n' "${MODEL}"
     printf '      kb_options = %s\n' "${OPTIONS}"
     printf '  }\n\n'
-    printf '  Live now / прямо сейчас:\n'
+    if [[ "${target}" == *.lua ]]; then
+        printf '  Live now (legacy hyprland.conf only — Lua uses the eval above):\n'
+        printf '  Живая смена (только legacy hyprland.conf — Lua использует eval выше):\n'
+    else
+        printf '  Live now / прямо сейчас:\n'
+    fi
     printf '    hyprctl keyword input:kb_layout "%s"\n' "${LAYOUT}"
     printf '    hyprctl keyword input:kb_variant "%s"\n' "${VARIANT}"
     printf '    hyprctl keyword input:kb_model "%s"\n' "${MODEL}"
@@ -1161,16 +1208,45 @@ wiz::do_locale() {
     return 1
 }
 
+# Writable Hyprland config, if there is one / Конфиг Hyprland, доступный на запись.
+# Saving there needs no root, unlike localectl / Сохранение туда root не требует,
+# в отличие от localectl
+wiz::hypr_target() {
+    command -v system::keyboard::hyprland::config_file >/dev/null 2>&1 || return 1
+    local file=""
+    file="$(system::keyboard::hyprland::config_file)" || return 1
+    [[ -n "${file}" && -w "${file}" ]] || return 1
+    printf '%s' "${file}"
+    return 0
+}
+
+# Persisting needs root only when there is no user-owned Hyprland config to
+# write / Сохранение требует root, только когда нет пользовательского конфига
+# Hyprland, куда можно записать
+wiz::apply_needs_root() {
+    (( EUID == 0 )) && return 1
+    wiz::hypr_target >/dev/null && return 1
+    return 0
+}
+
 wiz::do_apply() {
     local -r mode="$1"
-    if [[ "${mode}" != "now" ]] && (( EUID != 0 )); then
+    if [[ "${mode}" != "now" ]] && wiz::apply_needs_root; then
         STATUS_MSG="$(wiz::tr st_saving_root)"
         return 1
     fi
     local out
     if out="$(system::keyboard::apply "${LAYOUT}" "${MODEL}" "${VARIANT}" "${OPTIONS}" "${mode}" 2>&1)"; then
         STATUS_MSG="$(wiz::tr st_kb_applied) (${mode}): ${LAYOUT} · ${MODEL}"
-        if (( WIZ_HYPR )); then STATUS_MSG="${STATUS_MSG} — see --diagnose"; fi
+        if [[ "${mode}" != "now" ]]; then
+            local target=""
+            target="$(wiz::hypr_target)" || target=""
+            if [[ -n "${target}" ]]; then
+                STATUS_MSG="${STATUS_MSG} → ${target}"
+            elif (( WIZ_HYPR )); then
+                STATUS_MSG="${STATUS_MSG} — see --diagnose"
+            fi
+        fi
         return 0
     fi
     STATUS_MSG="${out:-$(wiz::tr st_kb_fail)}"
@@ -1219,6 +1295,8 @@ Usage / Использование: locale_wizard.sh [options]
   --apply                  apply now and save / применить и сохранить
   --apply-now              this session only / только эта сессия
   --persist                save for reboot only / только на перезагрузку
+                           (Hyprland: writes ~/.config/hypr/hyprland.conf or
+                            hyprland.lua, no root needed / без root)
   --save [FILE]            save profile / сохранить профиль
                            (default: ~/.config/bs/keyboard.conf)
   --load FILE              load profile / загрузить профиль
@@ -1308,6 +1386,28 @@ wiz::print_commands() {
     [[ -n "${VARIANT}" ]] && printf ' -variant %s' "${VARIANT}"
     [[ -n "${OPTIONS}" ]] && printf ' -option %s' "${OPTIONS}"
     printf '\n'
+    # Hyprland ignores the commands above: show what actually reaches it /
+    # Hyprland игнорирует команды выше: показываем то, что реально до него доходит
+    local target=""
+    target="$(wiz::hypr_target)" || target=""
+    if [[ -n "${target}" ]]; then
+        case "${target}" in
+            *.lua)
+                printf '# %s (Lua parser / Lua-парсер)\n' "${target}"
+                printf 'hl.config({ input = { kb_layout = "%s", kb_model = "%s", kb_variant = "%s", kb_options = "%s" } })\n' \
+                    "${LAYOUT}" "${MODEL}" "${VARIANT}" "${OPTIONS}"
+                printf 'hyprctl eval '\''hl.config({ input = { kb_layout = "%s", kb_variant = "%s", kb_options = "%s" } })'\''\n' \
+                    "${LAYOUT}" "${VARIANT}" "${OPTIONS}"
+                ;;
+            *)
+                printf '# %s\n' "${target}"
+                printf 'input {\n    kb_layout = %s\n    kb_model = %s\n    kb_variant = %s\n    kb_options = %s\n}\n' \
+                    "${LAYOUT}" "${MODEL}" "${VARIANT}" "${OPTIONS}"
+                printf 'hyprctl keyword input:kb_layout "%s"\n' "${LAYOUT}"
+                printf 'hyprctl keyword input:kb_options "%s"\n' "${OPTIONS}"
+                ;;
+        esac
+    fi
 }
 
 wiz::print_config() {
@@ -1326,14 +1426,21 @@ wiz::run_cli() {
         return 0
     fi
     if [[ -n "${APPLY_MODE}" ]]; then
-        if [[ "${APPLY_MODE}" != "now" ]] && (( EUID != 0 )); then
+        if [[ "${APPLY_MODE}" != "now" ]] && wiz::apply_needs_root; then
             printf 'locale_wizard: applying/saving needs root, run with sudo\n' >&2
+            printf 'locale_wizard: without root only a writable Hyprland config can be saved\n' >&2
             return 1
         fi
         system::keyboard::apply "${LAYOUT}" "${MODEL}" "${VARIANT}" "${OPTIONS}" "${APPLY_MODE}" || rc=1
-        if (( WIZ_HYPR )); then
-            printf "note: Hyprland reads hyprland.conf, not localectl/setxkbmap — run --diagnose\n" >&2
-            printf "примечание: Hyprland читает hyprland.conf — запустите --diagnose\n" >&2
+        if [[ "${APPLY_MODE}" != "now" ]]; then
+            local target=""
+            target="$(wiz::hypr_target)" || target=""
+            if [[ -n "${target}" ]]; then
+                printf 'Hyprland: saved to %s / сохранено в %s\n' "${target}" "${target}"
+            elif (( WIZ_HYPR )); then
+                printf "note: no writable Hyprland config found — run --diagnose\n" >&2
+                printf "примечание: конфиг Hyprland не найден — запустите --diagnose\n" >&2
+            fi
         fi
     fi
     if (( SAVE_PROFILE )); then
@@ -1364,10 +1471,18 @@ wiz::handle_main_key() {
         UP|k|K|ц|Ц)
             if (( SEL > 0 )); then SEL=$(( SEL - 1 )); fi ;;
         DOWN|j|J|о|О)
-            m="$(wiz::sec_len)"
+            # No $(wiz::sec_len): two forks per Down key / Без $(wiz::sec_len):
+            # два форка на каждое нажатие Down
+            case "${SECTIONS[${SECTION}]}" in
+                Locale)   m=${#BASE_LOCALES[@]} ;;
+                Encoding) m=${#ENCODINGS[@]} ;;
+                Keyboard) m=${#KBFIELDS[@]} ;;
+                Review)   m=${#REVIEW_ACTIONS[@]} ;;
+                *)        m=1 ;;
+            esac
             if (( SEL < m - 1 )); then SEL=$(( SEL + 1 )); fi ;;
         ENTER)
-            case "$(wiz::section_name)" in
+            case "${SECTIONS[${SECTION}]}" in
                 Locale)
                     local v
                     v="${BASE_LOCALES[${SEL}]:-}"
@@ -1386,17 +1501,17 @@ wiz::handle_main_key() {
                     wiz::run_review_action "${SEL}" ;;
             esac ;;
         o|O|щ|Щ)
-            case "$(wiz::section_name)" in
+            case "${SECTIONS[${SECTION}]}" in
                 Locale)   wiz::open_input "$(wiz::tr in_base)" base ;;
                 Encoding) wiz::open_input "$(wiz::tr in_encoding)" encoding ;;
                 Keyboard) wiz::kb_custom_row "${SEL}" ;;
             esac ;;
         s|S|ы|Ы)
-            if [[ "$(wiz::section_name)" == "Keyboard" ]]; then
+            if [[ "${SECTIONS[${SECTION}]}" == "Keyboard" ]]; then
                 wiz::profile_save || true
             fi ;;
         r|R|к|К)
-            if [[ "$(wiz::section_name)" == "Keyboard" ]]; then
+            if [[ "${SECTIONS[${SECTION}]}" == "Keyboard" ]]; then
                 wiz::detect_current
                 wiz::lang_detect
                 STATUS_MSG="$(wiz::tr st_reloaded)"
@@ -1476,7 +1591,13 @@ wiz::run_tui() {
     if [[ -n "${cm}" && "${cm}" != "UTF-8" ]]; then
         STATUS_MSG="$(wiz::tr st_not_utf8)"
     elif (( EUID != 0 )); then
-        STATUS_MSG="$(wiz::tr st_notroot)"
+        local target=""
+        target="$(wiz::hypr_target)" || target=""
+        if [[ -n "${target}" ]]; then
+            STATUS_MSG="$(wiz::tr st_hypr_user) ${target}"
+        else
+            STATUS_MSG="$(wiz::tr st_notroot)"
+        fi
     fi
 
     local running=1
@@ -1488,7 +1609,7 @@ wiz::run_tui() {
         tui::render
         tui::key_read
 
-        case "$(tui::modal::top)" in
+        case "${TUI_MODAL_TOP}" in
             input)   wiz::handle_input_key ;;
             picker)  wiz::handle_picker_key ;;
             *)

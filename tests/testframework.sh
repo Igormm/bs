@@ -8,6 +8,16 @@
 
 set -euo pipefail
 
+# Тесты никогда не трогают настоящий композитор: system::keyboard::apply умеет
+# писать в ~/.config/hypr/hyprland.{conf,lua} и дёргать hyprctl, поэтому бэкенд
+# Hyprland выключен по умолчанию для всего набора. Тесты самого бэкенда
+# (testkeyboardhyprlandunit.sh) снимают флаг и подменяют hyprctl в песочнице.
+# Tests never touch the real compositor: system::keyboard::apply can write to
+# ~/.config/hypr/hyprland.{conf,lua} and call hyprctl, so the Hyprland backend is
+# off for the whole suite. The backend's own tests (testkeyboardhyprlandunit.sh)
+# clear the flag and stub hyprctl inside their sandbox.
+export BS_KEYBOARD_NO_HYPRLAND=1
+
 # Цветовой гейт: NO_COLOR, TERM=dumb или не-tty отключают ANSI-коды.
 # Цветные переменные остаются доступны под старыми именами (RED, GREEN и т.д.)
 # и превращаются в пустые строки при отключённом цвете.
