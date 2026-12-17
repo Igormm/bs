@@ -128,6 +128,15 @@ bs --strict-shell=bash run script.sh   # bash 4.2+ допускает всё
 
 Установщик понимает ту же опцию как оболочку, **для которой ставится** BS (то же, что `--shell ОБОЛОЧКА`, но с отказом для tier `unsupported`).
 
+## Ранняя проверка tier — `[ERROR]` до source
+
+Независимо от `--strict-shell`, файл, чей tier `# @shell` не подходит **runtime**-оболочке, отклоняется до подключения, с двуязычным сообщением `BS: [ERROR]`:
+
+- `bs run script` и shebang-режим (`bs_cli_maybe_exec_script`, `bootstrap/cli.sh`) — код выхода 2;
+- `load` в полном ядре (`bs_load_full_tier_check`, `bootstrap/loader.sh`) — возврат 1.
+
+Скрипт `@shell nu`, запущенный в bash, больше не падает синтаксической ошибкой bash, а получает понятный отказ, называющий оба tier. Файлы без `# @shell` (по умолчанию `bash4`) и файлы `@shell posix` не затронуты; в POSIX-режиме эту работу продолжает `bs_load_posix_check`. Тесты: `tests/unit/testtiercheckunit.sh`.
+
 ## Где можно проверять оболочку
 
 Только в слое абстракции: `bootstrap/bs.sh`, `bootstrap/shell.sh`, `bootstrap/trampoline.sh`. Везде в другом месте прямое использование `BASH_SOURCE`, `BASH_VERSION`, `FUNCNAME`, `ZSH_*`, `$SHELL`, `$0` как пути должно либо звать слой (`bs::is_main`, `bs::script_dir`, `bs::func_name`, `bs::stack_*`, `bs_shell_host_ok`), либо нести тег `shell-gate` с причиной. Проверяет `.agents/skills/bs-shell-abstraction/scripts/find_leaks.sh`; у точек входа один общий пролог, каталог они берут из `BS_ENTRY_DIR` / `BS_BOOTSTRAP_DIR`.
@@ -193,6 +202,7 @@ POSIX-команда (`bs version`, `bs help`, …) остаётся в dash и 
 
 - `tests/unit/testshellunit.sh` — реестр; `testtrampolineunit.sh` — точки входа
   под dash/zsh/bash как sh; `testshelltierunit.sh` — аннотации;
+  `testtiercheckunit.sh` — ранняя проверка tier с `[ERROR]`;
   `tests/integration/testinstallshells.sh` — установщик по оболочкам.
 - `bash .agents/skills/bs-shell-portability/scripts/tier_scan.sh --check <пути>`
   — аннотация против реальных конструкций.
