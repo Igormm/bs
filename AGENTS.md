@@ -14,7 +14,7 @@
 
 BS — модульный фреймворк и стандартная библиотека Bash 4.2+: интерпретатор и CLI
 `bs` (shebang `#!/usr/bin/env bs`), загрузчик с зависимостями
-`bootstrap/loader.sh` (`load "lib/io/streams"`), posix-ядро `core/` (26 файлов,
+`bootstrap/loader.sh` (`load "lib/io/streams"`), posix-ядро `core/` (27 файлов,
 `@shell posix`: работают в bash, zsh, dash, ash, ksh93, mksh), библиотека `lib/`
 (все модули — bash4), тесты с собственным testframework (`tests/`). Внешних
 зависимостей во время выполнения нет.
@@ -24,7 +24,7 @@ BS — модульный фреймворк и стандартная библ�
 
 > BS is a modular Bash 4.2+ framework and standard library: the `bs`
 > interpreter/CLI, the loader (`load "lib/io/streams"`), the POSIX kernel `core/`
-> (26 files, running in any shell), the bash 4.2+ library `lib/`, tests with their
+> (27 files, running in any shell), the bash 4.2+ library `lib/`, tests with their
 > own testframework. Full picture: `README.md` and
 > `documentation/{ru,en}/02-core-concepts/architecture.md`.
 
@@ -243,7 +243,7 @@ Three questions in order; every answer is required BEFORE writing code.
 
 zsh исполняет posix-ярус: не делит `$var` на слова, `readonly` внутри `load`
 становится локальным, EXIT-ловушка из функции срабатывает при возврате, `${#s}`
-в dash/mksh считает байты. Ни один файл `core/` не является bash4 — все 26 posix;
+в dash/mksh считает байты. Ни один файл `core/` не является bash4 — все 27 posix;
 bash-примитивы (`str::*`, `arr::*`, `map::*`, `deps::missing_tools`,
 `ARGS_PARAMS`/`ARGS_FLAGS`/`ARGS_REST`) живут в мостах `lib/compat/*`.
 

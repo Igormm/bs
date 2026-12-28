@@ -4,7 +4,7 @@
 
 BS is a thin runtime layer **on top of bash 4.2+**: all of the `lib/` library (86
 modules) and the `bootstrap/bs.sh` commands that run it are written in it. The
-exception is the 26 small `@shell posix` kernel files, the entry-point prologue and the
+exception is the 27 small `@shell posix` kernel files, the entry-point prologue and the
 POSIX command set in `bootstrap/cli.sh`, which run in any shell; other shells reach the
 bash commands through a re-run in bash or `bs call`. It consists of two entry scripts
 (`boot.sh`, `bs`) with a shared POSIX prologue, a shell registry
@@ -144,8 +144,9 @@ sequenceDiagram
    ├─ bs::append_local_bin_to_path   (~/.local/bin in the PATH of this process)
    ├─ source bootstrap/kernel.sh      (posix: the same file dash, ash, ksh, mksh, zsh source)
    │    ├─ BS_HOME (defaults to BS_ROOT); the loader appears → bs_load (load and bs::load in bash and zsh)
-   │    ├─ load core/prereq first (bs_guard, bs_source_relative), then lang, const, var, str, num, msg,
-   │    │  logger, quiet, fmt, data, errorhandler, version, utils, config, deps, args   (17 modules)
+   │    ├─ load core/prereq first (bs_guard, bs_source_relative), then lang, const, var, store, str,
+   │    │  num, msg, logger, quiet, fmt, data, errorhandler, strict, version, utils, config, attrs,
+   │    │  deps, args   (20 modules)
    │    └─ bs_config_load      configuration from files and the environment
    ├─ load lib/compat/deps, lib/compat/lang, lib/compat/args   (full mode only) deps::missing_tools, str::*, arr::*, map::*, ARGS_*
    └─ BS_INITIALIZED=1
@@ -177,7 +178,7 @@ what was really run is in the priority table of
 
 | Tier | `core/` files | Runs directly in | How the other shells get it |
 |---|---|---|---|
-| `posix` (26) | `prereq`, `guard`, `const`, `version`, `quiet`, `fmt`, `logger`, `calc`, `data`, `utils`, `deps`, `errorhandler`, `config`, `lang`, `args`, `args-completion`, `var`, `str`, `num`, `msg`, `var-schema`, `store`, `regex`, `object`, `cache`, `strict` | bash, zsh, dash, busybox ash, ksh93, mksh (verified by running) | — (they source it themselves) |
+| `posix` (27) | `prereq`, `guard`, `const`, `version`, `quiet`, `fmt`, `logger`, `calc`, `data`, `utils`, `deps`, `errorhandler`, `config`, `lang`, `args`, `args-completion`, `var`, `str`, `num`, `msg`, `var-schema`, `store`, `regex`, `object`, `cache`, `strict`, `attrs` | bash, zsh, dash, busybox ash, ksh93, mksh (verified by running) | — (they source it themselves) |
 | `bash4` (87) | **all of `lib/`**, every module | bash 4.2+ only (no `lib/` module is POSIX) | for a command that needs it the entry point finds bash and re-runs itself (trampoline); kernel functions — the `bs call` command |
 
 No `core/` file is `bash4` any more: `repl` moved to `lib/ui/repl`, and what needs real bash arrays (the rest of `lang`, `deps::missing_tools`, `ARGS_PARAMS`/`ARGS_FLAGS`/`ARGS_REST` of `args::parse`) lives in the bridges `lib/compat/lang`, `lib/compat/deps` and `lib/compat/args`, outside the kernel.
@@ -197,7 +198,7 @@ What the kernel does **not** promise: to run `lib/`, the bridges `lib/compat/*` 
 commands of `bootstrap/bs.sh` (the `bash4` files) in dash, ash, ksh, mksh, fish or nushell. They need
 associative arrays, namerefs and `=~` with `BASH_REMATCH`, which are missing or
 behave differently there. Shells without a real run (nushell, oksh, osh) are
-not considered verified. All 26 `core/` files are `posix` now; they moved one by one (`calc`, `quiet`, `fmt`, `logger`, `data`,
+not considered verified. All 27 `core/` files are `posix` now; they moved one by one (`calc`, `quiet`, `fmt`, `logger`, `data`,
 `utils`, `deps`, `errorhandler`, `config` (its associative array `BS_CONFIG` became the data-layer map `bs_config`), `lang` (the predicates `bs_is_*`), `args` (the tree, the flags and the parse result live in the data layer; the bash arrays `ARGS_PARAMS`, `ARGS_FLAGS`, `ARGS_REST` are filled by `lib/compat/args`) and the new base modules `var`, `str`, `num`, `msg`); the other bash language primitives (`str::*`, `arr::*`, `map::*`, introspection) moved out of `lang` into `lib/compat/lang`; `repl` is outside the kernel.
 
 ## Stage 0: POSIX prologue and the `trampoline`
@@ -262,7 +263,7 @@ performs the following:
   (`bs_shell_host_ok`), before anything else is loaded. It belongs to the `bash4` tier (that is how the
   kernel starts); `@shell posix` modules, the POSIX command set and the `bs call`
   bridge do not require it.
-- Pulls in `BS_VERSION` from `core/version.sh` (currently `0.31.0`); `const.sh` has no number of its own.
+- Pulls in `BS_VERSION` from `core/version.sh` (currently `0.32.0`); `const.sh` has no number of its own.
 - Resolves `BS_ROOT` if it is not already set: first the script's own
   directory (when it contains `bootstrap/init.sh`), then
   `~/.local/lib/bs` and `/usr/local/lib/bs`.

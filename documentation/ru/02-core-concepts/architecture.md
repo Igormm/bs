@@ -4,7 +4,7 @@
 
 BS — тонкий слой времени выполнения **поверх bash 4.2+**: на нём написаны вся
 библиотека `lib/` (87 модулей) и команды `bootstrap/bs.sh`, которые её запускают. Исключение —
-26 небольших файлов ядра `@shell posix`, пролог точек входа и набор POSIX-команд в
+27 небольших файлов ядра `@shell posix`, пролог точек входа и набор POSIX-команд в
 `bootstrap/cli.sh`: они работают в любой оболочке. Остальные оболочки получают bash-команды
 через перезапуск в bash или `bs call`. Он состоит из двух
 входных скриптов (`boot.sh`, `bs`) с общим POSIX-прологом, реестра оболочек
@@ -144,8 +144,9 @@ sequenceDiagram
    ├─ bs::append_local_bin_to_path   (~/.local/bin в PATH этого процесса)
    ├─ source bootstrap/kernel.sh      (posix: тот же файл подключают dash, ash, ksh, mksh, zsh)
    │    ├─ BS_HOME (по умолчанию BS_ROOT); появляется загрузчик → bs_load (load и bs::load в bash и zsh)
-   │    ├─ load core/prereq первым (bs_guard, bs_source_relative), затем lang, const, var, str, num, msg,
-   │    │  logger, quiet, fmt, data, errorhandler, version, utils, config, deps, args   (17 модулей)
+   │    ├─ load core/prereq первым (bs_guard, bs_source_relative), затем lang, const, var, store, str,
+   │    │  num, msg, logger, quiet, fmt, data, errorhandler, strict, version, utils, config, attrs,
+   │    │  deps, args   (20 модулей)
    │    └─ bs_config_load      конфигурация из файлов и окружения
    ├─ load lib/compat/deps, lib/compat/lang, lib/compat/args   (только режим full) deps::missing_tools, str::*, arr::*, map::*, ARGS_*
    └─ BS_INITIALIZED=1
@@ -177,7 +178,7 @@ sequenceDiagram
 
 | Ярус | Файлы `core/` | Где работает напрямую | Как попадают остальные оболочки |
 |---|---|---|---|
-| `posix` (26) | `prereq`, `guard`, `const`, `version`, `quiet`, `fmt`, `logger`, `calc`, `data`, `utils`, `deps`, `errorhandler`, `config`, `lang`, `args`, `args-completion`, `var`, `str`, `num`, `msg`, `var-schema`, `store`, `regex`, `object`, `cache`, `strict` | bash, zsh, dash, busybox ash, ksh93, mksh (проверено запуском) | — (подключаются сами) |
+| `posix` (27) | `prereq`, `guard`, `const`, `version`, `quiet`, `fmt`, `logger`, `calc`, `data`, `utils`, `deps`, `errorhandler`, `config`, `lang`, `args`, `args-completion`, `var`, `str`, `num`, `msg`, `var-schema`, `store`, `regex`, `object`, `cache`, `strict`, `attrs` | bash, zsh, dash, busybox ash, ksh93, mksh (проверено запуском) | — (подключаются сами) |
 | `bash4` (87) | **вся `lib/`**, все модули | только bash 4.2+ (ни один модуль `lib/` не POSIX) | для команды, которой он нужен, точка входа находит bash и перезапускается в нём (трамплин); функции ядра — командой `bs call` |
 
 Ни один файл `core/` больше не `bash4`: `repl` вынесен в `lib/ui/repl`, а то, что требует настоящих массивов bash (остальной `lang`, `deps::missing_tools`, `ARGS_PARAMS`/`ARGS_FLAGS`/`ARGS_REST` для `args::parse`), живёт в мостах `lib/compat/lang`, `lib/compat/deps` и `lib/compat/args` вне ядра.
@@ -197,7 +198,7 @@ sequenceDiagram
 `bootstrap/bs.sh` (файлы яруса `bash4`) в dash, ash, ksh, mksh, fish или nushell. В них нужны
 ассоциативные массивы, nameref и `=~` с `BASH_REMATCH`, которых нет или которые
 ведут себя иначе. Оболочки без настоящего запуска (nushell, oksh, osh) не
-считаются проверенными. Все 26 файлов `core/` теперь `posix`; переводились по одному (`calc`, `quiet`, `fmt`, `logger`, `data`,
+считаются проверенными. Все 27 файлов `core/` теперь `posix`; переводились по одному (`calc`, `quiet`, `fmt`, `logger`, `data`,
 `utils`, `deps`, `errorhandler`, `config` (его ассоциативный массив `BS_CONFIG` стал словарём слоя данных `bs_config`), `lang` (предикаты `bs_is_*`), `args` (дерево, флаги и результат разбора лежат в слое данных; массивы bash `ARGS_PARAMS`, `ARGS_FLAGS`, `ARGS_REST` заполняет `lib/compat/args`) и новые базовые модули `var`, `str`, `num`, `msg`); остальные языковые примитивы bash (`str::*`, `arr::*`, `map::*`, интроспекция) вынесены из `lang` в `lib/compat/lang`; `repl` вне ядра.
 
 ## Стадия 0: POSIX-пролог и `trampoline`
@@ -262,7 +263,7 @@ dash/zsh/ksh или использует принудительный POSIX-ре
   подключает `bootstrap/cli.sh` вместо него. Гейт bash 4.2+ уже сработал в
   прологе (`bs_shell_host_ok`) — до загрузки чего-либо ещё. Он относится к ярусу `bash4` (так
   запускается ядро); модули `@shell posix`, набор POSIX-команд и мост `bs call` его не требуют.
-- Подключает `BS_VERSION` из `core/version.sh` (сейчас `0.31.0`); собственного номера у `const.sh` нет.
+- Подключает `BS_VERSION` из `core/version.sh` (сейчас `0.32.0`); собственного номера у `const.sh` нет.
 - Определяет `BS_ROOT`, если тот ещё не задан: сначала каталог самого скрипта
   (если в нём есть `bootstrap/init.sh`), затем `~/.local/lib/bs` и
   `/usr/local/lib/bs`.

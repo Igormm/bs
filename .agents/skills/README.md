@@ -22,7 +22,7 @@ per-tier skill.
 
 | Ярус | Что входит | Где исполняется | Правила |
 | --- | --- | --- | --- |
-| `posix` | все 26 файлов `core/`, слой `bootstrap/` (shell/loader/base/init/kernel/cli/trampoline), `install/*`, прологи точек входа | bash, zsh, dash, busybox ash, ksh93, mksh — проверено запуском; bash в ярусе posix не участвует | глава 12 гайда, неймспейс `bs_`, алиасы `::` только в bash/zsh |
+| `posix` | все 27 файлов `core/`, слой `bootstrap/` (shell/loader/base/init/kernel/cli/trampoline), `install/*`, прологи точек входа | bash, zsh, dash, busybox ash, ksh93, mksh — проверено запуском; bash в ярусе posix не участвует | глава 12 гайда, неймспейс `bs_`, алиасы `::` только в bash/zsh |
 | `bash4` | вся `lib/` (87 модулей), `bootstrap/bs.sh` | только bash 4.2+; остальные оболочки попадают через трамплин/`bs call` | главы 1–11 гайда, `module::function`, `local`, массивы bash |
 | pre-kernel | код до загрузчика: `bootstrap/base.sh` (posix), `bootstrap/bs.sh` (bash), прологи `bs`/`boot.sh`/`install.sh` | по ярусу файла; без абстракций core/lib | скиллы `bs-pre-kernel-*` |
 
