@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.32.0] - 2026-12-28 "атрибуты"
+
+### Added
+- feat(core/attrs): `core/attrs.sh` — the canonical `@-attribute` registry and its parsers (new `@shell posix` core module, 23rd in the full bash kernel / 20th in POSIX mode). The registry names every attribute the framework reads — file-level (`@shell`, `@tier`, `@depends`, `@optdeps`, `@version`, `@author`), the `@var` marks (`var`, `global`, `export`), the 14 `@var` spec keys (`type`, `ops`, `scope`, `visibility`, `default`, `range`, `unit`, `on_invalid`, `on_change`, `secret`, `since`, `deprecated`, `owner`, `description`) and the 20 DocBlock func tags — so every attribute now has a real reader instead of scattered ad-hoc `grep`/`sed`. Public API: `bs_attrs_scan`, `bs_attrs_file_attr`, `bs_attrs_file_attrs`, `bs_attrs_var_block`, `bs_attrs_func`, `bs_attrs_check`, `bs_attrs_known`, `bs_attrs_dump` plus `attrs::*` aliases for bash/zsh; manual whitespace splitting throughout (no word splitting of unquoted `$var`, AGENTS §6 — zsh-safe). `core/var.sh` `@depends core/attrs` and delegates its key allowlist to `bs_attrs_var_key_ok`.
+- feat(cli): `bs attrs FILE` — observable attribute reading: `scan` (line/key/value), `check` (unknown `@-keys`, rc 2 on findings), `func` (DocBlock tags per function), `var` (parsed `@var` blocks), `dump` (the full 43-entry registry), `-h`. `bs::cli::audit_cmd` now reads file attributes through `bs_attrs_file_attr` instead of its own `grep`.
+- tests: `tests/unit/testattrsunit.sh` (121 checks — registry shape, splitter edge cases, readers, CLI) and `tests/unit/testattrsportableunit.sh` (78 checks — the module under bash, dash and busybox ash via the portable-probe pattern). The pre-kernel readers (`bootstrap/shell.sh` `@shell`/`@tier`, `bootstrap/loader.sh` `@depends`) stay pre-kernel by design but are now covered by format-consistency tests against the registry.
+
+### Changed
+- refactor(attrs): `scripts/gen_var_schema.sh` uses `bs_attrs_var_key_ok`; `lib/data/langdoc.jq` gains the `@returns` alias; `core/deps.sh` parses `@optdeps` through the shared line splitter; kernel module lists and docs counts synced to 27 `core/` files / 23 loaded modules (bash full) / 20 (POSIX mode). `tests/unit/testinitportableunit.sh` counts updated (20/23); `documentation/{ru,en}` (AGENTS, READMEs, architecture, portability, shell-portability, code-style-guide, skills) and the `bs-version-bump` fixtures updated.
+
 ## [0.31.0] - 2026-12-28 "ярус"
 
 ### Added
