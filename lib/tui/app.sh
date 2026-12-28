@@ -29,12 +29,14 @@ bs::source_relative "tui.sh"
 #   main "$@"
 #
 # The app layer provides: windows (titled boxes, focusable), buttons with
-# keyboard focus, global key bindings, message/input/confirm/picker modals, a
-# statusbar and the main loop. Explicit bindings always win over default keys.
+# keyboard focus, tables (static rows or a command data source), global key
+# bindings, message/input/confirm/picker modals, a statusbar and the main
+# loop. Explicit bindings always win over default keys.
 #
 # Высокоуровневый слой поверх lib/tui. Позволяет новичкам собирать
 # небольшие TUI без ручного цикла, диспатча клавиш и модалок:
-# окна (рамки с заголовком, фокусируемые), кнопки с фокусом, глобальные биндинги
+# окна (рамки с заголовком, фокусируемые), кнопки с фокусом, таблицы
+# (статические строки или источник-команда), глобальные биндинги
 # клавиш, модалки сообщения/ввода/подтверждения/мультивыбора, статус-бар и цикл.
 # Явные биндинги всегда имеют приоритет над клавишами по умолчанию.
 #
@@ -43,6 +45,8 @@ bs::source_relative "tui.sh"
 #   ENTER        — нажать кнопку под фокусом (если не забиндено)
 #   q            — выйти из приложения (если не забиндено)
 #   ESC          — закрыть открытую модалку
+#   В таблице под фокусом: UP/DOWN/PGUP/PGDN/HOME/END — курсор по строкам,
+#   ENTER — колбэк с ячейками строки, F5 — перезапуск команды-источника
 
 # @global TUI_APP_WINDOWS — Tui: window registry (category: state)
 # @global TUI_APP_WINDOWS — Tui: реестр окон (категория: state)
@@ -124,6 +128,38 @@ declare -gi TUI_APP_CONFIRM_SEL=0
 # @global TUI_APP_STATUS — Tui: statusbar text (category: state)
 # @global TUI_APP_STATUS — Tui: текст статус-бара (категория: state)
 declare -g TUI_APP_STATUS=""
+# @global TUI_APP_TABLE_HEADS — Tui: table column headers, \x1f-joined per id
+#   (empty string = columns not declared; key presence marks a table)
+#   (category: state)
+# @global TUI_APP_TABLE_HEADS — Tui: заголовки колонок таблицы, \x1f-joined по
+#   id (пустая строка = колонки не объявлены; наличие ключа помечает таблицу)
+#   (категория: state)
+declare -gA TUI_APP_TABLE_HEADS=()
+# @global TUI_APP_TABLE_ROWS — Tui: table rows per id, \n-joined, cells
+#   \x1f-joined (category: state)
+# @global TUI_APP_TABLE_ROWS — Tui: строки таблицы по id, \n-joined, ячейки
+#   \x1f-joined (категория: state)
+declare -gA TUI_APP_TABLE_ROWS=()
+# @global TUI_APP_TABLE_CMD — Tui: table data command argv, \x1e-joined per id
+#   (category: state)
+# @global TUI_APP_TABLE_CMD — Tui: argv команды-источника таблицы, \x1e-joined
+#   по id (категория: state)
+declare -gA TUI_APP_TABLE_CMD=()
+# @global TUI_APP_TABLE_CURSOR — Tui: table cursor row index per id (category: state)
+# @global TUI_APP_TABLE_CURSOR — Tui: индекс строки курсора таблицы по id (категория: state)
+declare -gA TUI_APP_TABLE_CURSOR=()
+# @global TUI_APP_TABLE_SCROLL — Tui: table first visible row per id (category: state)
+# @global TUI_APP_TABLE_SCROLL — Tui: первая видимая строка таблицы по id (категория: state)
+declare -gA TUI_APP_TABLE_SCROLL=()
+# @private
+# @global TUI_APP_TABLE_NROWS — Tui: scratch, row count from __table_dims (category: state)
+declare -gi TUI_APP_TABLE_NROWS=0
+# @private
+# @global TUI_APP_TABLE_NCOLS — Tui: scratch, column count from __table_dims (category: state)
+declare -gi TUI_APP_TABLE_NCOLS=0
+# @private
+# @global TUI_APP_TABLE_VIS — Tui: scratch, visible row count from __table_dims (category: state)
+declare -gi TUI_APP_TABLE_VIS=0
 
 # @private
 # @description Reset all app state (also before run in tests).
@@ -155,6 +191,14 @@ tui::app::__reset() {
     TUI_APP_PICKER_FILTER=""
     TUI_APP_PICKER_FILTER_MODE=0
     TUI_APP_PICKER_CURSOR=0
+    TUI_APP_TABLE_HEADS=()
+    TUI_APP_TABLE_ROWS=()
+    TUI_APP_TABLE_CMD=()
+    TUI_APP_TABLE_CURSOR=()
+    TUI_APP_TABLE_SCROLL=()
+    TUI_APP_TABLE_NROWS=0
+    TUI_APP_TABLE_NCOLS=0
+    TUI_APP_TABLE_VIS=0
     return "${E_SUCCESS:-0}"
 }
 
@@ -201,13 +245,16 @@ tui::app::button() {
     return "${E_SUCCESS:-0}"
 }
 
-# @description Set the button press callback.
-# @description Задать колбэк нажатия кнопки.
-# @param $1 button id, $2 callback
+# @description Set the button (or table) callback. A table's callback fires
+#   on ENTER with the selected row's cells as arguments.
+# @description Задать колбэк кнопки (или таблицы). Колбэк таблицы
+#   срабатывает на ENTER с ячейками выбранной строки аргументами.
+# @param $1 button or table id, $2 callback
 tui::app::on() {
     local -r id="${1:?button id required}" cb="${2:?callback required}"
-    if is::empty "${TUI_APP_BUTTONS["${id}"]:-}"; then
-        log::warn "tui::app::on: unknown button \"${id}\", declare it with tui::app::button first"
+    if is::empty "${TUI_APP_BUTTONS["${id}"]:-}" \
+        && [[ ! -v "TUI_APP_TABLE_HEADS[${id}]" ]]; then
+        log::warn "tui::app::on: unknown button or table \"${id}\", declare it with tui::app::button or tui::app::table first"
     fi
     TUI_APP_CALLBACKS["${id}"]="${cb}"
     return "${E_SUCCESS:-0}"
@@ -350,6 +397,95 @@ tui::app::picker_modal() {
     return "${E_SUCCESS:-0}"
 }
 
+# @description Declare a table widget inside a window. The table creates a
+#   window (box + focus), so TAB/ENTER and focus navigation work as usual.
+#   Columns are optional arguments; without them the table has a single
+#   unnamed column (or headers derived from TSV command output, see
+#   tui::app::table::cmd). When the table has focus, UP/DOWN/PGUP/PGDN/
+#   HOME/END navigate its rows and ENTER runs the callback with the selected
+#   row's cells as arguments; TAB still moves focus. F5 reloads a command-
+#   backed table.
+# @description Объявить виджет таблицы внутри окна. Таблица создаёт окно
+#   (рамку + фокус), поэтому TAB/ENTER и навигация фокуса работают как обычно.
+#   Колонки — необязательные аргументы; без них у таблицы одна безымянная
+#   колонка (или заголовки из TSV-вывода команды, см. tui::app::table::cmd).
+#   Когда фокус на таблице, UP/DOWN/PGUP/PGDN/HOME/END курсорно ходят по
+#   строкам, а ENTER вызывает колбэк с ячейками выбранной строки аргументами;
+#   TAB по-прежнему переводит фокус. F5 перезапускает таблицу-источник команды.
+# @param $1 id, $2 title, $3 row, $4 col, $5 width, $6 height, $7.. column names
+tui::app::table() {
+    local -r id="${1:?table id required}" title="${2:-}"
+    local -r row="${3:-2}" col="${4:-2}" w="${5:-40}" h="${6:-10}"
+    tui::app::window "${id}" "${title}" "${row}" "${col}" "${w}" "${h}"
+    local heads=""
+    if (( $# > 6 )); then
+        shift 6
+        local -i i
+        for (( i = 1; i <= $#; i++ )); do
+            (( i > 1 )) && heads+=$'\x1f'
+            heads+="${!i}"
+        done
+    fi
+    TUI_APP_TABLE_HEADS["${id}"]="${heads}"
+    TUI_APP_TABLE_ROWS["${id}"]=""
+    TUI_APP_TABLE_CURSOR["${id}"]=0
+    TUI_APP_TABLE_SCROLL["${id}"]=0
+    return "${E_SUCCESS:-0}"
+}
+
+# @description Append a row to a table. Each cell is a separate argument.
+# @description Добавить строку в таблицу. Каждая ячейка — отдельный аргумент.
+# @param $1 table id, $2.. cells
+tui::app::table::add() {
+    local -r id="${1:?table id required}"
+    shift
+    [[ -v "TUI_APP_TABLE_HEADS[${id}]" ]] || {
+        log::warn "tui::app::table::add: unknown table \"${id}\", declare it with tui::app::table first"
+        return "${E_INVALID:-1}"
+    }
+    local -i i
+    local joined=""
+    for (( i = 1; i <= $#; i++ )); do
+        (( i > 1 )) && joined+=$'\x1f'
+        joined+="${!i}"
+    done
+    if [[ -n "${TUI_APP_TABLE_ROWS[${id}]:-}" ]]; then
+        TUI_APP_TABLE_ROWS["${id}"]+=$'\n'"${joined}"
+    else
+        TUI_APP_TABLE_ROWS["${id}"]="${joined}"
+    fi
+    return "${E_SUCCESS:-0}"
+}
+
+# @description Set the table's data command and run it now; its stdout lines
+#   become rows. A tab-separated line splits into cells; any other line is a
+#   single cell. When no columns were declared and the first line is
+#   tab-separated, that line becomes the header row. F5 inside the table
+#   re-runs the command. With no command arguments the command is cleared.
+# @description Задать команду-источник таблицы и запустить её сразу; строки
+#   stdout становятся строками таблицы. Строка с табами разбивается на ячейки;
+#   любая другая — одна ячейка. Когда колонки не объявлены и первая строка
+#   через табы, она становится строкой заголовков. F5 внутри таблицы
+#   перезапускает команду. Без аргументов команды они очищаются.
+# @param $1 table id, $2.. command and arguments
+tui::app::table::cmd() {
+    local -r id="${1:?table id required}"
+    shift
+    if (( $# == 0 )); then
+        TUI_APP_TABLE_CMD["${id}"]=""
+        return "${E_SUCCESS:-0}"
+    fi
+    local -i i
+    local joined=""
+    for (( i = 1; i <= $#; i++ )); do
+        (( i > 1 )) && joined+=$'\x1e'
+        joined+="${!i}"
+    done
+    TUI_APP_TABLE_CMD["${id}"]="${joined}"
+    tui::app::__table_run "${id}"
+    return "${E_SUCCESS:-0}"
+}
+
 # @description Close the active modal.
 # @description Закрыть активную модалку.
 tui::app::close_modal() {
@@ -402,6 +538,11 @@ tui::app::__draw() {
                 "" "${label_style}" "${variant}"
         else
             tui::box "${row}" "${col}" "${w}" "${h}" "${title}" "${box_style}"
+        fi
+        # Содержимое таблицы рисуется поверх рамки окна
+        # Table contents draw over the window frame
+        if [[ -v "TUI_APP_TABLE_HEADS[${wid}]" ]]; then
+            tui::app::__draw_table "${wid}"
         fi
     done
 
@@ -675,6 +816,254 @@ tui::app::__key_picker() {
     return 0
 }
 
+# @private
+# @description Run the table's data command and store its stdout as rows.
+#   Tab-separated lines split into cells; other lines are single-cell rows.
+#   With no declared columns and a tab-separated first line, that line
+#   becomes the header row. Resets the cursor and scroll.
+# @description Запустить команду-источник таблицы и записать её stdout в
+#   строки. Строки с табами разбиваются на ячейки; остальные — одноячейочные.
+#   Без объявленных колонок и таб-содержащей первой строки она становится
+#   заголовками. Сбрасывает курсор и скролл.
+tui::app::__table_run() {
+    local -r id="${1:?}"
+    local -r cdata="${TUI_APP_TABLE_CMD[${id}]:-}"
+    [[ -z "${cdata}" ]] && return 0
+    local -a argv=()
+    IFS=$'\x1e' read -ra argv <<< "${cdata}"
+    local out
+    out="$("${argv[@]}")"
+    local -a lines=()
+    [[ -n "${out}" ]] && mapfile -t lines <<< "${out}"
+    TUI_APP_TABLE_ROWS["${id}"]=""
+    TUI_APP_TABLE_CURSOR["${id}"]=0
+    TUI_APP_TABLE_SCROLL["${id}"]=0
+    local -i i=0
+    # Автозаголовки: колонок нет, первая строка через табы
+    # Auto headers: no columns declared, first line is tab-separated
+    if [[ -z "${TUI_APP_TABLE_HEADS[${id}]:-}" ]] && (( ${#lines[@]} > 0 )) \
+        && [[ "${lines[0]}" == *$'\t'* ]]; then
+        local -a hcells=()
+        IFS=$'\t' read -ra hcells <<< "${lines[0]}"
+        local -i j
+        local joined=""
+        for (( j = 0; j < ${#hcells[@]}; j++ )); do
+            (( j > 0 )) && joined+=$'\x1f'
+            joined+="${hcells[j]}"
+        done
+        TUI_APP_TABLE_HEADS["${id}"]="${joined}"
+        i=1
+    fi
+    local -i line_i
+    for (( line_i = i; line_i < ${#lines[@]}; line_i++ )); do
+        local line="${lines[line_i]}"
+        local row="${line}"
+        if [[ "${line}" == *$'\t'* ]]; then
+            local -a cells=()
+            IFS=$'\t' read -ra cells <<< "${line}"
+            local -i j
+            row=""
+            for (( j = 0; j < ${#cells[@]}; j++ )); do
+                (( j > 0 )) && row+=$'\x1f'
+                row+="${cells[j]}"
+            done
+        fi
+        if [[ -n "${TUI_APP_TABLE_ROWS[${id}]:-}" ]]; then
+            TUI_APP_TABLE_ROWS["${id}"]+=$'\n'"${row}"
+        else
+            TUI_APP_TABLE_ROWS["${id}"]="${row}"
+        fi
+    done
+    return 0
+}
+
+# @private
+# @description Compute table geometry into the scratch globals
+#   TUI_APP_TABLE_NROWS / TUI_APP_TABLE_NCOLS / TUI_APP_TABLE_VIS.
+# @description Посчитать геометрию таблицы в черновые глобалы
+#   TUI_APP_TABLE_NROWS / TUI_APP_TABLE_NCOLS / TUI_APP_TABLE_VIS.
+tui::app::__table_dims() {
+    local -r id="${1:?}"
+    local rows="${TUI_APP_TABLE_ROWS[${id}]:-}"
+    TUI_APP_TABLE_NROWS=0
+    if [[ -n "${rows}" ]]; then
+        local -a rl=()
+        mapfile -t rl <<< "${rows}"
+        TUI_APP_TABLE_NROWS=${#rl[@]}
+    fi
+    local heads="${TUI_APP_TABLE_HEADS[${id}]:-}"
+    TUI_APP_TABLE_NCOLS=0
+    if [[ -n "${heads}" ]]; then
+        local -a hl=()
+        IFS=$'\x1f' read -ra hl <<< "${heads}"
+        TUI_APP_TABLE_NCOLS=${#hl[@]}
+    fi
+    local -i h=10
+    local wdata="${TUI_APP_WINDOWS[${id}]:-}"
+    if [[ -n "${wdata}" ]]; then
+        local -a wf=()
+        IFS=$'\t' read -ra wf <<< "${wdata}"
+        (( ${#wf[@]} >= 5 )) && h="${wf[4]}"
+    fi
+    TUI_APP_TABLE_VIS=$(( h - 3 ))
+    (( TUI_APP_TABLE_VIS < 0 )) && TUI_APP_TABLE_VIS=0
+    return 0
+}
+
+# @private
+# @description Handle one key when a table has focus (UP/DOWN/PGUP/PGDN/
+#   HOME/END navigation, F5 reload, ENTER submits the selected row's cells
+#   to the callback).
+# @description Обработать одну клавишу, когда фокус на таблице
+#   (навигация UP/DOWN/PGUP/PGDN/HOME/END, F5 перезапуск, ENTER отправляет
+#   ячейки выбранной строки в колбэк).
+tui::app::__key_table() {
+    local -r key="${1:?}" id="${TUI_APP_FOCUS:-}"
+    [[ -z "${id}" ]] && return 0
+    [[ -v "TUI_APP_TABLE_HEADS[${id}]" ]] || return 0
+    tui::app::__table_dims "${id}"
+    local -i n=${TUI_APP_TABLE_NROWS} vis=${TUI_APP_TABLE_VIS}
+    local -i cur="${TUI_APP_TABLE_CURSOR[${id}]:-0}"
+    local -i scr="${TUI_APP_TABLE_SCROLL[${id}]:-0}"
+    case "${key}" in
+        UP)
+            (( cur > 0 )) && cur=$(( cur - 1 ))
+            (( cur < scr )) && scr="${cur}"
+            ;;
+        DOWN)
+            (( cur + 1 < n )) && cur=$(( cur + 1 ))
+            (( vis > 0 && cur >= scr + vis )) && scr=$(( cur - vis + 1 ))
+            ;;
+        PGUP)
+            cur=$(( cur - vis ))
+            (( cur < 0 )) && cur=0
+            scr="${cur}"
+            ;;
+        PGDN)
+            cur=$(( cur + vis ))
+            (( cur > n - 1 )) && cur=$(( n - 1 ))
+            (( cur < 0 )) && cur=0
+            scr=$(( cur - vis + 1 ))
+            (( scr < 0 )) && scr=0
+            ;;
+        HOME)
+            cur=0
+            scr=0
+            ;;
+        END)
+            cur=$(( n - 1 ))
+            (( cur < 0 )) && cur=0
+            scr=$(( n - vis ))
+            (( scr < 0 )) && scr=0
+            ;;
+        F5)
+            tui::app::__table_run "${id}"
+            return 0
+            ;;
+        ENTER)
+            local cb="${TUI_APP_CALLBACKS[${id}]:-}"
+            is::not_empty "${cb}" || return 0
+            if (( cur < 0 || cur >= n )); then
+                "${cb}"
+                return 0
+            fi
+            local -a rlines=() cells=()
+            local rowdata="${TUI_APP_TABLE_ROWS[${id}]:-}"
+            [[ -n "${rowdata}" ]] && mapfile -t rlines <<< "${rowdata}"
+            (( cur < ${#rlines[@]} )) && IFS=$'\x1f' read -ra cells <<< "${rlines[cur]}"
+            "${cb}" ${cells[@]+"${cells[@]}"}
+            ;;
+    esac
+    TUI_APP_TABLE_CURSOR["${id}"]="${cur}"
+    TUI_APP_TABLE_SCROLL["${id}"]="${scr}"
+    return 0
+}
+
+# @private
+# @description Draw one table's contents inside its window box: header row
+#   in the theme label style, data rows with the cursor row in the sel
+#   style, columns sized to content (widest shrunk to fit) and scrolled.
+# @description Отрисовать содержимое таблицы внутри её рамки: строку
+#   заголовков в стиле темы label, строки данных с курсорной строкой в стиле
+#   sel, колонки по содержимому (самая широкая ужимается под ширину), со
+#   скроллом.
+tui::app::__draw_table() {
+    local -r id="${1:?}"
+    [[ -v "TUI_APP_TABLE_HEADS[${id}]" ]] || return 0
+    local wdata="${TUI_APP_WINDOWS[${id}]:-}"
+    [[ -n "${wdata}" ]] || return 0
+    local -a wf=()
+    IFS=$'\t' read -ra wf <<< "${wdata}"
+    (( ${#wf[@]} < 5 )) && return 0
+    local -i row="${wf[1]}" col="${wf[2]}" w="${wf[3]}"
+    tui::app::__table_dims "${id}"
+    local -i ncols=${TUI_APP_TABLE_NCOLS} nrows=${TUI_APP_TABLE_NROWS} vis=${TUI_APP_TABLE_VIS}
+    (( ncols == 0 || vis == 0 || w < 3 )) && return 0
+    local -a heads=() rlines=() flat=() widths=()
+    IFS=$'\x1f' read -ra heads <<< "${TUI_APP_TABLE_HEADS[${id}]}"
+    local -i i j
+    [[ -n "${TUI_APP_TABLE_ROWS[${id}]:-}" ]] && mapfile -t rlines <<< "${TUI_APP_TABLE_ROWS[${id}]}"
+    # Ширины колонок: максимум по заголовку и ячейкам, потом ужимаем самую
+    # широкую, пока сумма не влезет (учитывая разделители-пробелы)
+    # Column widths: max over header and cells, then shrink the widest until
+    # the sum fits (separator spaces included)
+    for (( j = 0; j < ncols; j++ )); do
+        widths[j]=${#heads[j]}
+    done
+    for (( i = 0; i < ${#rlines[@]}; i++ )); do
+        local -a cells=()
+        IFS=$'\x1f' read -ra cells <<< "${rlines[i]}"
+        for (( j = 0; j < ncols; j++ )); do
+            local cell="${cells[j]:-}"
+            flat[i * ncols + j]="${cell}"
+            (( ${#cell} > widths[j] )) && widths[j]=${#cell}
+        done
+    done
+    local -i total=0 avail=$(( w - 2 - ncols + 1 ))
+    (( avail < ncols )) && avail=${ncols}
+    for (( j = 0; j < ncols; j++ )); do total=$(( total + widths[j] )); done
+    while (( total > avail )); do
+        local -i wi=-1 wmax=0
+        for (( j = 0; j < ncols; j++ )); do
+            (( widths[j] > wmax )) && { wmax=${widths[j]}; wi=${j}; }
+        done
+        (( wi < 0 || wmax <= 4 )) && break
+        widths[wi]=$(( widths[wi] - 1 ))
+        total=$(( total - 1 ))
+    done
+    # Заголовки / Headers
+    local st text x
+    tui::theme::out st label
+    x=$(( col + 1 ))
+    for (( j = 0; j < ncols; j++ )); do
+        text="${heads[j]:0:widths[j]}"
+        tui::put $(( row + 1 )) "${x}" "${text}" "${st}"
+        x=$(( x + widths[j] + 1 ))
+    done
+    # Данные / Data
+    local rst
+    tui::theme::out rst sel
+    local -i cur="${TUI_APP_TABLE_CURSOR[${id}]:-0}"
+    local -i scr="${TUI_APP_TABLE_SCROLL[${id}]:-0}"
+    (( scr < 0 )) && scr=0
+    local -i last=$(( scr + vis ))
+    (( last > nrows )) && last=${nrows}
+    for (( i = scr; i < last; i++ )); do
+        x=$(( col + 1 ))
+        if (( i == cur )); then
+            st="${rst}"
+        else
+            st=""
+        fi
+        for (( j = 0; j < ncols; j++ )); do
+            text="${flat[i * ncols + j]:-}"
+            tui::put $(( row + 2 + i - scr )) "${x}" "${text:0:widths[j]}" "${st}"
+            x=$(( x + widths[j] + 1 ))
+        done
+    done
+    return 0
+}
+
 # @description Dispatch one key to the app (used by run; testable directly).
 # @description Передать одну клавишу приложению (используется run; можно
 # @description вызывать напрямую в тестах).
@@ -736,6 +1125,18 @@ tui::app::key() {
         "${bcb}" "${barg[@]}"
         return 0
     fi
+
+    # Клавиши таблицы перехватываются, когда фокус на таблице
+    # Table keys are intercepted while a table has focus
+    case "${TUI_KEY}" in
+        UP|DOWN|PGUP|PGDN|HOME|END|F5|ENTER)
+            if [[ -n "${TUI_APP_FOCUS:-}" ]] \
+                && [[ -v "TUI_APP_TABLE_HEADS[${TUI_APP_FOCUS}]" ]]; then
+                tui::app::__key_table "${TUI_KEY}"
+                return 0
+            fi
+            ;;
+    esac
 
     case "${TUI_KEY}" in
         q|Q|й|Й) tui::app::quit ;;

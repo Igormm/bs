@@ -424,6 +424,163 @@ test_picker_filter_mode_keys() {
     testframework::assert_equal "" "${TUI_APP_PICKER_FILTER}" "ENTER is not typed into the filter"
 }
 
+declare -g TEST_TABLE_ARGS=""
+
+test_table_pick() {
+    local IFS=' '
+    TEST_FIRED="yes"
+    TEST_TABLE_ARGS="$*"
+}
+
+test_table_register() {
+    tui::app::__reset
+    tui::app::table t1 "Files" 2 2 30 8 name size
+
+    testframework::assert_true '-n "${TUI_APP_WINDOWS[t1]:-}"' "table creates a window"
+    testframework::assert_equal $'name\x1fsize' "${TUI_APP_TABLE_HEADS[t1]}" "columns stored"
+    testframework::assert_equal "0" "${TUI_APP_TABLE_CURSOR[t1]}" "cursor starts at 0"
+    testframework::assert_true '"${TUI_APP_WINDOW_ORDER[0]:-}" == "t1"' \
+        "table window joins the focus order"
+
+    # Без колонок заголовки пустые, но таблица помечена
+    # No columns: headers empty but the table is marked
+    tui::app::table t2 "Plain" 2 2 20 6
+    testframework::assert_equal "" "${TUI_APP_TABLE_HEADS[t2]}" "no columns declared"
+    testframework::assert_true '-v TUI_APP_TABLE_HEADS[t2]' "table is marked without columns"
+
+    # __reset очищает реестр таблиц
+    # __reset clears the table registry
+    tui::app::__reset
+    testframework::assert_equal "0" "${#TUI_APP_TABLE_HEADS[@]}" "__reset clears tables"
+    testframework::assert_equal "0" "${#TUI_APP_TABLE_ROWS[@]}" "__reset clears table rows"
+}
+
+test_table_add_and_dims() {
+    tui::app::__reset
+    tui::app::table t1 "Files" 2 2 30 8 name size
+    tui::app::table::add t1 init 1024
+    tui::app::table::add t1 readme 2048
+
+    testframework::assert_equal $'init\x1f1024\nreadme\x1f2048' "${TUI_APP_TABLE_ROWS[t1]}" "rows appended"
+    tui::app::__table_dims t1
+    testframework::assert_equal "2" "${TUI_APP_TABLE_NROWS}" "row count"
+    testframework::assert_equal "2" "${TUI_APP_TABLE_NCOLS}" "column count"
+    testframework::assert_equal "5" "${TUI_APP_TABLE_VIS}" "visible rows = height - 3"
+
+    # Неизвестная таблица — ошибка и предупреждение
+    # Unknown table is an error with a warning
+    local rc=0
+    tui::app::table::add nope a b || rc=$?
+    testframework::assert_true '"${rc}" != "0"' "add to unknown table fails"
+}
+
+test_table_cmd_source() {
+    tui::app::__reset
+    tui::app::table t1 "Cmd" 2 2 40 8
+    tui::app::table::cmd t1 printf 'name\tsize\ninit\t1024\nreadme\t2048\n'
+
+    # Первая TSV-строка без объявленных колонок — заголовки
+    # First TSV line without declared columns becomes headers
+    testframework::assert_equal $'name\x1fsize' "${TUI_APP_TABLE_HEADS[t1]}" "TSV first line becomes headers"
+    testframework::assert_equal $'init\x1f1024\nreadme\x1f2048' "${TUI_APP_TABLE_ROWS[t1]}" "remaining lines become rows"
+
+    # Пустая команда очищает источник
+    # Empty command clears the source
+    tui::app::table::cmd t1
+    testframework::assert_equal "" "${TUI_APP_TABLE_CMD[t1]:-}" "clearing the command"
+}
+
+test_table_navigation_keys() {
+    tui::app::__reset
+    tui::app::table t1 "Files" 2 2 30 8 name size
+    tui::app::table::add t1 r1 a
+    tui::app::table::add t1 r2 b
+    tui::app::table::add t1 r3 c
+    tui::app::focus t1
+
+    tui::app::key DOWN
+    testframework::assert_equal "1" "${TUI_APP_TABLE_CURSOR[t1]}" "DOWN moves the row cursor"
+    tui::app::key DOWN
+    tui::app::key DOWN
+    testframework::assert_equal "2" "${TUI_APP_TABLE_CURSOR[t1]}" "DOWN clamps at the last row"
+    tui::app::key UP
+    testframework::assert_equal "1" "${TUI_APP_TABLE_CURSOR[t1]}" "UP moves back"
+    tui::app::key HOME
+    testframework::assert_equal "0" "${TUI_APP_TABLE_CURSOR[t1]}" "HOME jumps to the first row"
+    tui::app::key END
+    testframework::assert_equal "2" "${TUI_APP_TABLE_CURSOR[t1]}" "END jumps to the last row"
+
+    # Таблица перехватывает UP/DOWN только под своим фокусом
+    # The table intercepts UP/DOWN only while it has focus
+    tui::app::__reset
+    tui::app::table t1 "Files" 2 2 30 8 name size
+    tui::app::table::add t1 r1 a
+    tui::app::key UP
+    testframework::assert_equal "0" "${TUI_APP_TABLE_CURSOR[t1]}" "no focus change without focus on the table"
+}
+
+test_table_enter_submits_row() {
+    tui::app::__reset
+    tui::app::table t1 "Files" 2 2 30 8 name size
+    tui::app::table::add t1 init 1024
+    tui::app::table::add t1 readme 2048
+    tui::app::focus t1
+    tui::app::on t1 test_table_pick
+    tui::app::key DOWN
+
+    TEST_FIRED=""
+    TEST_TABLE_ARGS=""
+    tui::app::key ENTER
+    testframework::assert_equal "yes" "${TEST_FIRED}" "ENTER on a table fires the callback"
+    testframework::assert_equal "readme 2048" "${TEST_TABLE_ARGS}" "callback receives the row cells"
+
+    # Пустая таблица: ENTER зовёт колбэк без аргументов
+    # Empty table: ENTER calls the callback without arguments
+    tui::app::__reset
+    tui::app::table t2 "E" 2 2 30 8 x
+    tui::app::focus t2
+    tui::app::on t2 test_table_pick
+    TEST_FIRED=""
+    TEST_TABLE_ARGS=""
+    tui::app::key ENTER
+    testframework::assert_equal "yes" "${TEST_FIRED}" "ENTER on an empty table fires the callback"
+    testframework::assert_equal "" "${TEST_TABLE_ARGS}" "empty table callback gets no arguments"
+}
+
+test_table_f5_reload() {
+    tui::app::__reset
+    tui::app::table t1 "Cmd" 2 2 40 8
+    tui::app::table::cmd t1 printf 'a\tb\n'
+    tui::app::focus t1
+    tui::app::key DOWN
+    testframework::assert_equal "0" "${TUI_APP_TABLE_CURSOR[t1]}" "single row stays at 0"
+
+    # Источник меняется, F5 перечитывает строки
+    # Source changes, F5 rereads the rows
+    tui::app::table::cmd t1 printf 'x\ty\nz\tw\n'
+    testframework::assert_equal $'x\x1fy\nz\x1fw' "${TUI_APP_TABLE_ROWS[t1]}" "cmd stores the new rows"
+    TUI_APP_TABLE_ROWS[t1]=""
+    tui::app::key F5
+    testframework::assert_equal $'x\x1fy\nz\x1fw' "${TUI_APP_TABLE_ROWS[t1]}" "F5 reloads the command output"
+    testframework::assert_equal "0" "${TUI_APP_TABLE_CURSOR[t1]}" "F5 resets the cursor"
+}
+
+test_table_draw() {
+    test_app_setup_draw
+    tui::app::table t1 "Files" 1 1 30 6 name size
+    tui::app::table::add t1 init 1024
+    tui::app::table::add t1 readme 2048
+    tui::app::focus t1
+    tui::app::__draw
+
+    # Внутренность начинается с 0-based (1,1): заголовки и строки под ними
+    # Interior starts at 0-based (1,1): headers and rows under them
+    testframework::assert_equal "n" "$(tui::cell 1 1)" "header cell is drawn"
+    testframework::assert_equal "a" "$(tui::cell 1 2)" "second header char"
+    testframework::assert_equal "i" "$(tui::cell 2 1)" "first data row under headers"
+    testframework::assert_equal "r" "$(tui::cell 3 1)" "second data row"
+}
+
 test_quit() {
     tui::app::__reset
     tui::app::key q
@@ -473,6 +630,15 @@ main() {
     test_picker_modal
     test_picker_modal_empty_and_cancel
     test_picker_filter_mode_keys
+
+    testframework::section "Table / Таблица"
+    test_table_register
+    test_table_add_and_dims
+    test_table_cmd_source
+    test_table_navigation_keys
+    test_table_enter_submits_row
+    test_table_f5_reload
+    test_table_draw
 
     testframework::section "Quit / Выход"
     test_quit
