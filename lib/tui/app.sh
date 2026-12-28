@@ -397,10 +397,12 @@ tui::app::focus() {
 
 # @description Declare a tab strip (a row of labels) at an absolute screen
 #   position. Tab strips join the focus order (after the buttons); redefining
-#   an id keeps its position. At least one label is required.
+#   an id keeps its position and resets the active tab to the first one.
+#   At least one label is required.
 # @description Объявить полосу вкладок (строку меток) на абсолютной позиции
 #   экрана. Полосы вкладок входят в порядок фокуса (после кнопок);
-#   переопределение id сохраняет позицию. Нужна хотя бы одна метка.
+#   переопределение id сохраняет позицию и сбрасывает активную вкладку на
+#   первую. Нужна хотя бы одна метка.
 # @param $1 id, $2 row, $3 col, $4.. tab labels
 tui::app::tabs() {
     local -r id="${1:?tabs id required}" row="${2:?row required}" col="${3:?col required}"
@@ -549,14 +551,18 @@ tui::app::confirm_modal() {
 # @description space toggles the item under the cursor; UP/DOWN/PGUP/PGDN/
 # @description HOME/END navigate the list (long lists scroll); ENTER submits
 # @description (the callback receives the selected values as arguments, in
-# @description original order); ESC/q cancels.
+# @description original order); ESC cancels; in filter mode ESC clears the
+# @description filter and stays, BACKSPACE edits it, ENTER leaves the mode;
+# @description q/Q/й/Й cancel.
 # @description Открыть модалку мультивыбора. Элементы сохраняют исходный порядок;
 # @description выбор привязан к исходному индексу и переживает фильтрацию.
 # @description `/` включает режим фильтра (подстрока без учёта регистра);
 # @description space переключает элемент под курсором; UP/DOWN/PGUP/PGDN/
 # @description HOME/END ходят по списку (длинный список прокручивается);
 # @description ENTER подтверждает (колбэк получает выбранные значения аргументами
-# @description в исходном порядке); ESC/q отменяет.
+# @description в исходном порядке); ESC отменяет; в режиме фильтра ESC
+# @description очищает фильтр и остаётся в пикере, BACKSPACE правит его,
+# @description ENTER выходит из режима; отмена также по q/Q/й/Й.
 # @param $1 title, $2 submit callback, $3 [cancel callback, only if it names an
 # @param existing function], $4.. items
 tui::app::picker_modal() {
@@ -591,10 +597,12 @@ tui::app::picker_modal() {
 # @description   text:name:label[:initial]  — single-line text;
 # @description   password:name:label[:init] — text shown as asterisks;
 # @description   select:name:label:a,b,c    — choose one of a/b/c (initial = first);
-# @description   checkbox:name:label        — toggled with space (initial = off).
-# @description TAB/UP/DOWN move between fields; in a text field LEFT/RIGHT
-# @description move the caret, HOME/END jump to its ends; in a select LEFT/RIGHT
-# @description cycle options; space toggles a checkbox. ENTER validates (see
+# @description   checkbox:name:label        — toggled with space/LEFT/RIGHT (initial = off).
+# @description TAB/BTAB move between fields (UP/DOWN do the same outside a
+# @description select); in a text field LEFT/RIGHT move the caret, HOME/END
+# @description jump to its ends, BACKSPACE deletes; in a select LEFT/RIGHT/
+# @description UP/DOWN cycle options; a checkbox toggles with space or LEFT/
+# @description RIGHT. ENTER validates (see
 # @description tui::app::form::validate) and submits: the callback receives
 # @description name=value pairs in field order; ESC cancels. Field values stay
 # @description readable with tui::app::form::value after the modal closes.
@@ -603,10 +611,12 @@ tui::app::picker_modal() {
 # @description   text:name:label[:initial]  — строка в одну строку;
 # @description   password:name:label[:init] — текст, отображаемый звёздочками;
 # @description   select:name:label:a,b,c    — выбор одного из a/b/c (начальное — первое);
-# @description   checkbox:name:label        — переключается пробелом (начальное — выкл).
-# @description TAB/UP/DOWN переключают поля; в текстовом поле LEFT/RIGHT двигают
-# @description каретку, HOME/END — в начало/конец; в select LEFT/RIGHT перебирают
-# @description варианты; пробел переключает checkbox. ENTER проверяет (см.
+# @description   checkbox:name:label        — переключается пробелом/LEFT/RIGHT (начальное — выкл).
+# @description TAB/BTAB переключают поля (UP/DOWN — тоже вне select); в
+# @description текстовом поле LEFT/RIGHT двигают каретку, HOME/END — в
+# @description начало/конец, BACKSPACE стирает; в select LEFT/RIGHT/UP/DOWN
+# @description перебирают варианты; checkbox переключается пробелом или LEFT/
+# @description RIGHT. ENTER проверяет (см.
 # @description tui::app::form::validate) и отправляет: колбэк получает пары
 # @description name=value в порядке полей; ESC отменяет. Значения полей доступны
 # @description через tui::app::form::value и после закрытия модалки.
