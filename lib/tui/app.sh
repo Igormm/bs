@@ -378,11 +378,21 @@ tui::app::confirm_modal() {
 # @description space переключает элемент под курсором; ENTER подтверждает
 # @description (колбэк получает выбранные значения аргументами в исходном
 # @description порядке); ESC/q отменяет.
-# @param $1 title, $2 submit callback, $3 [cancel callback], $4.. items
+# @param $1 title, $2 submit callback, $3 [cancel callback, only if it names an
+# @param existing function], $4.. items
 tui::app::picker_modal() {
     local -r title="${1:?picker title required}" submit="${2:?submit callback required}"
-    local -r cancel="${3-}"
-    if (( $# > 3 )); then shift 3; else shift $#; fi
+    # Третий аргумент — колбэк отмены, только если это имя существующей
+    # функции; иначе это первый элемент списка (см. док-блок).
+    # The third argument is the cancel callback only when it names an
+    # existing function; otherwise it is the first item (see docblock).
+    local cancel=""
+    if [[ -n "${3-}" ]] && is::function "${3-}"; then
+        cancel="$3"
+        (( $# > 3 )) && shift 3 || shift $#
+    else
+        shift 2
+    fi
     TUI_APP_PICKER_ITEMS=()
     (($#)) && TUI_APP_PICKER_ITEMS=("$@")
     TUI_APP_MODAL="picker"
