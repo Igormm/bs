@@ -1231,6 +1231,157 @@ test_table_draw() {
     testframework::assert_equal "r" "$(tui::cell 3 1)" "second data row"
 }
 
+declare -g TEST_TABS_ARGS=""
+declare -g TEST_TABS_CALLS=0
+
+test_tabs_cb() {
+    TEST_FIRED="yes"
+    TEST_TABS_CALLS=$(( TEST_TABS_CALLS + 1 ))
+    TEST_TABS_ARGS="${1:-}"
+}
+
+test_tabs_register() {
+    tui::app::__reset
+    tui::app::tabs t1 2 3 "Files" "Edit" "Help"
+
+    testframework::assert_equal $'2\t3\tFiles\x1fEdit\x1fHelp' "${TUI_APP_TABS[t1]}" \
+        "tab strip stored"
+    testframework::assert_equal "0" "${TUI_APP_TAB_CURSOR[t1]}" "active tab starts at zero"
+    testframework::assert_true '"${TUI_APP_FOCUS_ORDER[0]:-}" == "t1"' \
+        "tab strip joins the focus order"
+
+    # Переопределение id не плодит дубликаты в порядке фокуса
+    # Redefining an id does not add focus-order duplicates
+    tui::app::tabs t1 5 6 "One" "Two"
+    testframework::assert_equal "1" "${#TUI_APP_FOCUS_ORDER[@]}" \
+        "redefinition keeps one focus entry"
+    testframework::assert_equal $'5\t6\tOne\x1fTwo' "${TUI_APP_TABS[t1]}" \
+        "redefinition updates geometry and labels"
+
+    # Без меток — ошибка
+    # Without labels it fails
+    local rc=0
+    tui::app::tabs t2 1 1 || rc=$?
+    testframework::assert_true '"${rc}" != "0"' "tabs without labels fails"
+    testframework::assert_true '! -v "TUI_APP_TABS[t2]"' "label-less tabs not registered"
+
+    # __reset очищает реестр вкладок
+    # __reset clears the tab registry
+    tui::app::__reset
+    testframework::assert_equal "0" "${#TUI_APP_TABS[@]}" "__reset clears tabs"
+    testframework::assert_equal "0" "${#TUI_APP_TAB_CURSOR[@]}" "__reset clears tab cursors"
+}
+
+test_tabs_active_and_set() {
+    tui::app::__reset
+    tui::app::tabs t1 1 1 "Files" "Edit" "Help"
+
+    testframework::assert_equal "Files" "$(tui::app::tabs::active t1)" "active label read"
+    tui::app::tabs::set t1 "Help"
+    testframework::assert_equal "2" "${TUI_APP_TAB_CURSOR[t1]}" "set by label moves cursor"
+    testframework::assert_equal "Help" "$(tui::app::tabs::active t1)" "active follows set"
+
+    # Неизвестная метка и неизвестный id — ошибка, состояние не меняется
+    # Unknown label and unknown id fail, state stays unchanged
+    local rc=0
+    tui::app::tabs::set t1 "Nope" || rc=$?
+    testframework::assert_true '"${rc}" != "0"' "set with unknown label fails"
+    testframework::assert_equal "2" "${TUI_APP_TAB_CURSOR[t1]}" "cursor unchanged after bad set"
+    rc=0
+    tui::app::tabs::active nope || rc=$?
+    testframework::assert_true '"${rc}" != "0"' "active on unknown tabs fails"
+}
+
+test_tabs_keys() {
+    tui::app::__reset
+    TEST_FIRED=""
+    TEST_TABS_ARGS=""
+    TEST_TABS_CALLS=0
+    tui::app::tabs t1 1 1 "Files" "Edit" "Help"
+    tui::app::on t1 test_tabs_cb
+    tui::app::focus t1
+
+    tui::app::key RIGHT
+    testframework::assert_equal "1" "${TUI_APP_TAB_CURSOR[t1]}" "RIGHT moves to the next tab"
+    testframework::assert_equal "Edit" "${TEST_TABS_ARGS}" "callback gets the new label"
+    tui::app::key l
+    testframework::assert_equal "2" "${TUI_APP_TAB_CURSOR[t1]}" "l moves to the next tab"
+    testframework::assert_equal "2" "${TEST_TABS_CALLS}" "two changes, two callbacks"
+
+    # Зажим по краю: колбэк не срабатывает
+    # Clamping at the edge: the callback does not fire
+    tui::app::key RIGHT
+    testframework::assert_equal "2" "${TUI_APP_TAB_CURSOR[t1]}" "RIGHT clamps at the last tab"
+    testframework::assert_equal "2" "${TEST_TABS_CALLS}" "no callback at the right clamp"
+
+    tui::app::key h
+    tui::app::key LEFT
+    testframework::assert_equal "0" "${TUI_APP_TAB_CURSOR[t1]}" "h and LEFT move back"
+    testframework::assert_equal "4" "${TEST_TABS_CALLS}" "callbacks on each change"
+    tui::app::key LEFT
+    testframework::assert_equal "4" "${TEST_TABS_CALLS}" "no callback at the left clamp"
+
+    # Цифры: переход по номеру, за числом — игнор
+    # Digits: jump by number, beyond the count — ignored
+    tui::app::key 3
+    testframework::assert_equal "2" "${TUI_APP_TAB_CURSOR[t1]}" "digit jumps to the tab"
+    testframework::assert_equal "Help" "${TEST_TABS_ARGS}" "digit jump passes the label"
+    tui::app::key 9
+    testframework::assert_equal "2" "${TUI_APP_TAB_CURSOR[t1]}" "digit beyond count ignored"
+    testframework::assert_equal "5" "${TEST_TABS_CALLS}" "ignored digit fires no callback"
+
+    # ENTER повторно зовёт колбэк с текущей меткой
+    # ENTER re-fires the callback with the current label
+    tui::app::key ENTER
+    testframework::assert_equal "6" "${TEST_TABS_CALLS}" "ENTER re-fires the callback"
+    testframework::assert_equal "Help" "${TEST_TABS_ARGS}" "ENTER passes the active label"
+
+    # Вне фокуса клавиши табов приложение не трогает
+    # Outside the focus, tab keys are not handled by the app
+    tui::app::window w "W" 1 1 10 4
+    tui::app::focus w
+    tui::app::key RIGHT
+    testframework::assert_equal "2" "${TUI_APP_TAB_CURSOR[t1]}" \
+        "keys ignored when the tabs are unfocused"
+    testframework::assert_equal "6" "${TEST_TABS_CALLS}" "no callback when the tabs are unfocused"
+}
+
+test_tabs_focus_order() {
+    tui::app::__reset
+    tui::app::window w "W" 1 1 10 4
+    tui::app::tabs t1 1 1 "A" "B"
+
+    tui::app::focus w
+    tui::app::key TAB
+    testframework::assert_equal "t1" "${TUI_APP_FOCUS}" "TAB moves focus to the tab strip"
+    tui::app::key TAB
+    testframework::assert_equal "w" "${TUI_APP_FOCUS}" "TAB wraps back to the window"
+}
+
+test_tabs_draw() {
+    test_app_setup_draw
+    tui::app::tabs ts 1 1 "AB" "CD"
+    tui::app::focus ts
+    tui::app::__draw
+
+    # Полоса « AB │ CD » начинается с col 1 (put); координаты cell — на 1
+    # меньше; маркер фокуса «▌» встаёт на место начального пробела
+    # The strip « AB │ CD » starts at put col 1; cell coordinates are 1 less;
+    # the focus marker «▌» takes the leading space's place
+    testframework::assert_equal "▌" "$(tui::cell 0 0)" "focus marker drawn"
+    testframework::assert_equal "A" "$(tui::cell 0 1)" "first label char"
+    testframework::assert_equal "B" "$(tui::cell 0 2)" "second label char"
+    testframework::assert_equal "│" "$(tui::cell 0 4)" "separator drawn"
+    testframework::assert_equal "C" "$(tui::cell 0 6)" "second tab label char"
+
+    # Без фокуса маркера нет
+    # Without focus there is no marker
+    tui::app::__reset
+    tui::app::tabs ts 1 1 "AB" "CD"
+    tui::app::__draw
+    testframework::assert_equal " " "$(tui::cell 0 0)" "no marker when unfocused"
+}
+
 test_quit() {
     tui::app::__reset
     tui::app::key q
@@ -1312,6 +1463,13 @@ main() {
     test_table_enter_submits_row
     test_table_f5_reload
     test_table_draw
+
+    testframework::section "Tabs / Полосы вкладок"
+    test_tabs_register
+    test_tabs_active_and_set
+    test_tabs_keys
+    test_tabs_focus_order
+    test_tabs_draw
 
     testframework::section "Quit / Выход"
     test_quit

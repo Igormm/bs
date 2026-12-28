@@ -29,16 +29,16 @@ bs::source_relative "tui.sh"
 #   main "$@"
 #
 # The app layer provides: windows (titled boxes, focusable), buttons with
-# keyboard focus, tables (static rows or a command data source), global key
-# bindings, message/input/confirm/picker/form modals, a command palette
-# (Ctrl-P), a statusbar and the main loop. Explicit bindings always win
-# over default keys.
+# keyboard focus, tables (static rows or a command data source), tab strips,
+# global key bindings, message/input/confirm/picker/form modals, a command
+# palette (Ctrl-P), a statusbar and the main loop. Explicit bindings always
+# win over default keys.
 #
 # Высокоуровневый слой поверх lib/tui. Позволяет новичкам собирать
 # небольшие TUI без ручного цикла, диспатча клавиш и модалок:
 # окна (рамки с заголовком, фокусируемые), кнопки с фокусом, таблицы
-# (статические строки или источник-команда), глобальные биндинги
-# клавиш, модалки сообщения/ввода/подтверждения/мультивыбора/формы,
+# (статические строки или источник-команда), полосы вкладок, глобальные
+# биндинги клавиш, модалки сообщения/ввода/подтверждения/мультивыбора/формы,
 # палитра команд (Ctrl-P), статус-бар и цикл. Явные биндинги всегда
 # имеют приоритет над клавишами по умолчанию.
 #
@@ -49,6 +49,11 @@ bs::source_relative "tui.sh"
 #   ESC          — закрыть открытую модалку
 #   В таблице под фокусом: UP/DOWN/PGUP/PGDN/HOME/END — курсор по строкам,
 #   ENTER — колбэк с ячейками строки, F5 — перезапуск команды-источника
+#   In a focused tab strip: LEFT/RIGHT (h/l) — previous/next tab, 1-9 — jump
+#     to tab by number, ENTER — callback with the active tab label
+#   В полосе вкладок под фокусом: LEFT/RIGHT (h/l) — предыдущая/следующая
+#     вкладка, 1-9 — переход к вкладке по номеру, ENTER — колбэк с меткой
+#     активной вкладки
 #   В форме: TAB/UP/DOWN — следующее/предыдущее поле, пробел — checkbox,
 #   LEFT/RIGHT — каретка (текст) или вариант (select), ENTER — отправить,
 #   ESC — отмена
@@ -74,12 +79,20 @@ declare -gA TUI_APP_BINDINGS=()
 # @global TUI_APP_DRAW_HOOKS — Tui: extra draw callbacks (category: state)
 # @global TUI_APP_DRAW_HOOKS — Tui: дополнительные draw-колбэки (категория: state)
 declare -ga TUI_APP_DRAW_HOOKS=()
-# @global TUI_APP_FOCUS_ORDER — Tui: button focus order (category: state)
-# @global TUI_APP_FOCUS_ORDER — Tui: порядок фокуса кнопок (категория: state)
+# @global TUI_APP_FOCUS_ORDER — Tui: button and tab focus order (category: state)
+# @global TUI_APP_FOCUS_ORDER — Tui: порядок фокуса кнопок и вкладок (категория: state)
 declare -ga TUI_APP_FOCUS_ORDER=()
 # @global TUI_APP_FOCUS — Tui: focused button or window id (category: state)
 # @global TUI_APP_FOCUS — Tui: id кнопки или окна под фокусом (категория: state)
 declare -g TUI_APP_FOCUS=""
+# @global TUI_APP_TABS — Tui: tab strip registry, id → "row\tcol\tlabels"
+#   (labels \x1f-joined; the key presence marks a tab strip) (category: state)
+# @global TUI_APP_TABS — Tui: реестр полос вкладок, id → «row\tcol\tметки»
+#   (метки через \x1f; наличие ключа помечает полосу вкладок) (категория: state)
+declare -gA TUI_APP_TABS=()
+# @global TUI_APP_TAB_CURSOR — Tui: active tab index per id (category: state)
+# @global TUI_APP_TAB_CURSOR — Tui: индекс активной вкладки по id (категория: state)
+declare -gA TUI_APP_TAB_CURSOR=()
 # @global TUI_APP_STOP — Tui: quit flag (category: state)
 # @global TUI_APP_STOP — Tui: флаг выхода (категория: state)
 declare -gi TUI_APP_STOP=0
@@ -273,6 +286,8 @@ tui::app::__reset() {
     TUI_APP_TABLE_CMD=()
     TUI_APP_TABLE_CURSOR=()
     TUI_APP_TABLE_SCROLL=()
+    TUI_APP_TABS=()
+    TUI_APP_TAB_CURSOR=()
     TUI_APP_TABLE_NROWS=0
     TUI_APP_TABLE_NCOLS=0
     TUI_APP_TABLE_VIS=0
@@ -322,16 +337,21 @@ tui::app::button() {
     return "${E_SUCCESS:-0}"
 }
 
-# @description Set the button (or table) callback. A table's callback fires
-#   on ENTER with the selected row's cells as arguments.
-# @description Задать колбэк кнопки (или таблицы). Колбэк таблицы
-#   срабатывает на ENTER с ячейками выбранной строки аргументами.
-# @param $1 button or table id, $2 callback
+# @description Set the button (or table or tab strip) callback. A table's
+#   callback fires on ENTER with the selected row's cells as arguments; a tab
+#   strip's callback fires with the active tab label when tabs switch or on
+#   ENTER.
+# @description Задать колбэк кнопки (или таблицы, или полосы вкладок).
+#   Колбэк таблицы срабатывает на ENTER с ячейками выбранной строки
+#   аргументами; колбэк полосы вкладок срабатывает меткой активной вкладки
+#   при переключении и на ENTER.
+# @param $1 button, table or tabs id, $2 callback
 tui::app::on() {
     local -r id="${1:?button id required}" cb="${2:?callback required}"
     if is::empty "${TUI_APP_BUTTONS["${id}"]:-}" \
-        && [[ ! -v "TUI_APP_TABLE_HEADS[${id}]" ]]; then
-        log::warn "tui::app::on: unknown button or table \"${id}\", declare it with tui::app::button or tui::app::table first"
+        && [[ ! -v "TUI_APP_TABLE_HEADS[${id}]" ]] \
+        && [[ ! -v "TUI_APP_TABS[${id}]" ]]; then
+        log::warn "tui::app::on: unknown button, table or tabs \"${id}\", declare it with tui::app::button, tui::app::table or tui::app::tabs first"
     fi
     TUI_APP_CALLBACKS["${id}"]="${cb}"
     return "${E_SUCCESS:-0}"
@@ -362,16 +382,96 @@ tui::app::bind() {
     return "${E_SUCCESS:-0}"
 }
 
-# @description Set the initial focus (button or window).
-# @description Установить начальный фокус (кнопку или окно).
-# @param $1 button or window id
+# @description Set the initial focus (button, window or tab strip).
+# @description Установить начальный фокус (кнопку, окно или полосу вкладок).
+# @param $1 button, window or tabs id
 tui::app::focus() {
     local -r id="${1:?button or window id required}"
-    if is::empty "${TUI_APP_BUTTONS["${id}"]:-}" && is::empty "${TUI_APP_WINDOWS["${id}"]:-}"; then
-        log::warn "tui::app::focus: unknown button or window \"${id}\", declare it with tui::app::window/tui::app::button first"
+    if is::empty "${TUI_APP_BUTTONS["${id}"]:-}" && is::empty "${TUI_APP_WINDOWS["${id}"]:-}" \
+        && [[ ! -v "TUI_APP_TABS[${id}]" ]]; then
+        log::warn "tui::app::focus: unknown button, window or tabs \"${id}\", declare it with tui::app::window/tui::app::button/tui::app::tabs first"
     fi
     TUI_APP_FOCUS="${id}"
     return "${E_SUCCESS:-0}"
+}
+
+# @description Declare a tab strip (a row of labels) at an absolute screen
+#   position. Tab strips join the focus order (after the buttons); redefining
+#   an id keeps its position. At least one label is required.
+# @description Объявить полосу вкладок (строку меток) на абсолютной позиции
+#   экрана. Полосы вкладок входят в порядок фокуса (после кнопок);
+#   переопределение id сохраняет позицию. Нужна хотя бы одна метка.
+# @param $1 id, $2 row, $3 col, $4.. tab labels
+tui::app::tabs() {
+    local -r id="${1:?tabs id required}" row="${2:?row required}" col="${3:?col required}"
+    shift 3
+    if (( $# == 0 )); then
+        log::warn "tui::app::tabs: at least one label required"
+        return "${E_INVALID:-1}"
+    fi
+    local labels=""
+    local -i i
+    for (( i = 1; i <= $#; i++ )); do
+        (( i > 1 )) && labels+=$'\x1f'
+        labels+="${!i}"
+    done
+    TUI_APP_TABS["${id}"]="${row}"$'\t'"${col}"$'\t'"${labels}"
+    TUI_APP_TAB_CURSOR["${id}"]=0
+    # Дедупликация: переопределение id не плодит дубликаты в порядке фокуса
+    # Dedup: redefining an id does not add duplicates to the focus order
+    local -i seen=0
+    local tid
+    for tid in "${TUI_APP_FOCUS_ORDER[@]}"; do
+        [[ "${tid}" == "${id}" ]] && { seen=1; break; }
+    done
+    (( seen )) || TUI_APP_FOCUS_ORDER+=("${id}")
+    return "${E_SUCCESS:-0}"
+}
+
+# @description Print the active tab label of a tab strip.
+# @description Напечатать метку активной вкладки полосы вкладок.
+# @param $1 tab strip id
+# @stdout active tab label
+tui::app::tabs::active() {
+    local -r id="${1:?tabs id required}"
+    if [[ ! -v "TUI_APP_TABS[${id}]" ]]; then
+        log::warn "tui::app::tabs::active: unknown tabs \"${id}\", declare it with tui::app::tabs first"
+        return "${E_INVALID:-1}"
+    fi
+    local data="${TUI_APP_TABS[${id}]}"
+    local row col labels
+    IFS=$'\t' read -r row col labels <<< "${data}"
+    local -a tl=()
+    IFS=$'\x1f' read -ra tl <<< "${labels}"
+    local -i cur="${TUI_APP_TAB_CURSOR[${id}]:-0}"
+    (( cur < 0 || cur >= ${#tl[@]} )) && cur=0
+    printf '%s' "${tl[cur]}"
+    return "${E_SUCCESS:-0}"
+}
+
+# @description Set the active tab of a tab strip by its label.
+# @description Задать активную вкладку полосы вкладок по её метке.
+# @param $1 tab strip id, $2 tab label
+tui::app::tabs::set() {
+    local -r id="${1:?tabs id required}" label="${2:?tab label required}"
+    if [[ ! -v "TUI_APP_TABS[${id}]" ]]; then
+        log::warn "tui::app::tabs::set: unknown tabs \"${id}\", declare it with tui::app::tabs first"
+        return "${E_INVALID:-1}"
+    fi
+    local data="${TUI_APP_TABS[${id}]}"
+    local row col labels
+    IFS=$'\t' read -r row col labels <<< "${data}"
+    local -a tl=()
+    IFS=$'\x1f' read -ra tl <<< "${labels}"
+    local -i i
+    for (( i = 0; i < ${#tl[@]}; i++ )); do
+        if [[ "${tl[i]}" == "${label}" ]]; then
+            TUI_APP_TAB_CURSOR["${id}"]="${i}"
+            return "${E_SUCCESS:-0}"
+        fi
+    done
+    log::warn "tui::app::tabs::set: unknown tab \"${label}\" in tabs \"${id}\""
+    return "${E_INVALID:-1}"
 }
 
 # @description Set the statusbar text.
@@ -849,6 +949,13 @@ tui::app::__draw() {
         fi
         tui::put "${abs_r}" "${abs_c}" "[ ${label} ]" "${st}"
     done
+
+    # Полосы вкладок — поверх всего, в порядке объявления
+    # Tab strips draw on top, in declaration order
+    local tid
+    for tid in "${TUI_APP_FOCUS_ORDER[@]}"; do
+        [[ -v "TUI_APP_TABS[${tid}]" ]] && tui::app::__draw_tabs "${tid}"
+    done
     return 0
 }
 
@@ -1041,10 +1148,12 @@ tui::app::__draw_modal() {
 
 # @private
 # @description Move focus to the next/previous focusable element: windows in
-# @description declaration order, then buttons (cyclic). With no focus yet
-# @description (or a vanished focus): next picks the first element, prev the last.
+# @description declaration order, then buttons and tab strips in the shared
+# @description focus order (cyclic). With no focus yet (or a vanished focus):
+# @description next picks the first element, prev the last.
 # @description Переместить фокус на следующий/предыдущий фокусируемый элемент:
-# @description окна в порядке объявления, затем кнопки (циклично). Без фокуса
+# @description окна в порядке объявления, затем кнопки и полосы вкладок в
+# @description общем порядке фокуса (циклично). Без фокуса
 # @description (или если фокус исчез): next — первый элемент, prev — последний.
 # @param $1 direction: next|prev
 tui::app::__focus_move() {
@@ -1822,6 +1931,97 @@ tui::app::__draw_table() {
     return 0
 }
 
+# @private
+# @description Handle one key in a focused tab strip: LEFT/h and RIGHT/l move
+#   the active tab (clamped at the ends; the callback fires only when it
+#   changes), digits 1-9 jump to a tab by number, ENTER re-fires the callback
+#   with the active tab label.
+# @description Обработать одну клавишу в полосе вкладок под фокусом: LEFT/h и
+#   RIGHT/l двигают активную вкладку (зажим по краям; колбэк срабатывает
+#   только при смене), цифры 1-9 прыгают к вкладке по номеру, ENTER повторно
+#   вызывает колбэк с меткой активной вкладки.
+# @param $1 key (same names as TUI_KEY)
+tui::app::__key_tabs() {
+    local -r key="${1:?}"
+    local -r id="${TUI_APP_FOCUS}"
+    local data="${TUI_APP_TABS[${id}]:-}"
+    [[ -n "${data}" ]] || return 0
+    local row col labels
+    IFS=$'\t' read -r row col labels <<< "${data}"
+    local -a tl=()
+    IFS=$'\x1f' read -ra tl <<< "${labels}"
+    (( ${#tl[@]} == 0 )) && return 0
+    local -i cur="${TUI_APP_TAB_CURSOR[${id}]:-0}"
+    local -i new="${cur}"
+    case "${key}" in
+        LEFT|h) new=$(( cur - 1 )) ;;
+        RIGHT|l) new=$(( cur + 1 )) ;;
+        ENTER) new="${cur}" ;;
+        [1-9])
+            if (( 10#${key} > ${#tl[@]} )); then return 0; fi
+            new=$(( 10#${key} - 1 ))
+            ;;
+        *) return 0 ;;
+    esac
+    (( new < 0 )) && new=0
+    (( new >= ${#tl[@]} )) && new=$(( ${#tl[@]} - 1 ))
+    if (( new == cur )); then
+        # На краях и на повторном ENTER метка не меняется — колбэк при
+        # LEFT/RIGHT не нужен; ENTER всегда зовёт колбэк.
+        # At the ends and on repeated ENTER the label is unchanged — the
+        # callback is not needed for LEFT/RIGHT; ENTER always calls it.
+        if [[ "${key}" != "ENTER" ]]; then
+            return 0
+        fi
+    else
+        TUI_APP_TAB_CURSOR["${id}"]="${new}"
+    fi
+    local cb="${TUI_APP_CALLBACKS[${id}]:-}"
+    is::not_empty "${cb}" && "${cb}" "${tl[new]}"
+    return 0
+}
+
+# @private
+# @description Draw one tab strip: labels separated by "│" in the dim style,
+#   the active tab in the sel style; when the strip has focus a "▌" marker in
+#   the accent style overwrites the leading space of the first label.
+# @description Нарисовать одну полосу вкладок: метки через «│» в стиле dim,
+#   активная вкладка в стиле sel; когда полоса под фокусом, маркер «▌» в
+#   стиле accent перекрывает начальный пробел первой метки.
+# @param $1 tab strip id
+tui::app::__draw_tabs() {
+    local -r id="${1:?}"
+    local data="${TUI_APP_TABS[${id}]:-}"
+    [[ -n "${data}" ]] || return 0
+    local row col labels
+    IFS=$'\t' read -r row col labels <<< "${data}"
+    local -a tl=()
+    IFS=$'\x1f' read -ra tl <<< "${labels}"
+    (( ${#tl[@]} == 0 )) && return 0
+    local -i cur="${TUI_APP_TAB_CURSOR[${id}]:-0}" x="${col}"
+    (( cur < 0 || cur >= ${#tl[@]} )) && cur=0
+    local st_active st_dim
+    tui::theme::out st_active sel
+    tui::theme::out st_dim dim
+    local -i i
+    for (( i = 0; i < ${#tl[@]}; i++ )); do
+        if (( i > 0 )); then
+            tui::put "${row}" "${x}" "│" "${st_dim}"
+            x=$(( x + 1 ))
+        fi
+        if (( i == cur )); then
+            tui::put "${row}" "${x}" " ${tl[i]} " "${st_active}"
+        else
+            tui::put "${row}" "${x}" " ${tl[i]} " "${st_dim}"
+        fi
+        x=$(( x + ${#tl[i]} + 2 ))
+    done
+    if [[ "${id}" == "${TUI_APP_FOCUS}" ]]; then
+        tui::put "${row}" "${col}" "▌" "$(tui::theme::get accent)"
+    fi
+    return 0
+}
+
 # @description Dispatch one key to the app (used by run; testable directly).
 # @description Передать одну клавишу приложению (используется run; можно
 # @description вызывать напрямую в тестах).
@@ -1898,6 +2098,17 @@ tui::app::key() {
     if [[ "${TUI_KEY}" == $'\x10' ]]; then
         tui::app::palette::open
         return 0
+    fi
+
+    # Клавиши полос вкладок перехватываются, когда фокус на вкладках
+    # Tab strip keys are intercepted while a tab strip has focus
+    if [[ -n "${TUI_APP_FOCUS:-}" ]] && [[ -v "TUI_APP_TABS[${TUI_APP_FOCUS}]" ]]; then
+        case "${TUI_KEY}" in
+            LEFT|RIGHT|h|l|ENTER|[1-9])
+                tui::app::__key_tabs "${TUI_KEY}"
+                return 0
+                ;;
+        esac
     fi
 
     # Клавиши таблицы перехватываются, когда фокус на таблице
