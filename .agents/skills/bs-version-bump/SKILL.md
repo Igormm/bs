@@ -1,8 +1,8 @@
 ---
 name: bs-version-bump
-description: Bump and verify the BS framework version — the single source core/version.sh, the CHANGELOG release heading, en/ru documentation examples and the hardcoded no-bash test output. Use when cutting a release, when the user asks to update/bump/check the version, or when a version string may be stale.
+description: Bump and verify the BS framework version — the single source core/version.sh, the CHANGELOG release heading, en/ru documentation examples and the hardcoded no-bash test output. Use when cutting a release, when the user asks to update/bump/check the version, when a version string may be stale, or whenever a push to GitHub is about to happen.
 type: prompt
-whenToUse: Before a release, when the user asks to bump or verify the framework version, or after changing BS_VERSION
+whenToUse: Before a release, when the user asks to bump or verify the framework version, after changing BS_VERSION, or when about to push to GitHub / open a PR
 tier: meta
 arguments:
   - version
@@ -51,6 +51,19 @@ as `DRIFT` with the expected and the actual value.
      as the expected `bs_version_codename` output (only when the code name changes)
 5. Run `version.sh check`, then the full `bs-validate` cycle.
 6. Commit as `chore(release): X.Y.Z "Codename"; <clarifiers>`.
+
+## Push trigger
+
+Whenever a push to GitHub is requested or triggered (`git push`, opening a PR,
+finishing a branch), **always offer to change the version and the code name** —
+even if the user did not ask for a bump:
+
+1. Look at the commits since the last release
+   (`git log --oneline <last-release-tag-or-heading>..HEAD`).
+2. Propose a SemVer from them (rules in §Bump above) and suggest a new code
+   name when the release deserves one.
+3. Wait for the user's answer; bump only after confirmation, then follow the
+   §Bump procedure and commit as `chore(release): X.Y.Z "Codename"`.
 
 ## Do not touch
 
