@@ -23,23 +23,23 @@ bs::source_relative "tui.sh"
 #       tui::app::window main "Hello" 2 2 30 9
 #       tui::app::button main greet "Say hello" 3 4
 #       tui::app::on greet app::say_hello
-#       tui::app::statusbar "Tab — next button, Enter — press, q — quit"
+#       tui::app::statusbar "Tab — next focus, Enter — press, q — quit"
 #       tui::app::run
 #   }
 #   main "$@"
 #
-# The app layer provides: windows (titled boxes), buttons with keyboard
-# focus, global key bindings, message/input/confirm modals, a statusbar
-# and the main loop. Explicit bindings always win over default keys.
+# The app layer provides: windows (titled boxes, focusable), buttons with
+# keyboard focus, global key bindings, message/input/confirm modals, a
+# statusbar and the main loop. Explicit bindings always win over default keys.
 #
 # Высокоуровневый слой поверх lib/tui. Позволяет новичкам собирать
 # небольшие TUI без ручного цикла, диспатча клавиш и модалок:
-# окна (рамки с заголовком), кнопки с фокусом, глобальные биндинги
+# окна (рамки с заголовком, фокусируемые), кнопки с фокусом, глобальные биндинги
 # клавиш, модалки сообщения/ввода/подтверждения, статус-бар и цикл.
 # Явные биндинги всегда имеют приоритет над клавишами по умолчанию.
 #
 # Default keys / Клавиши по умолчанию:
-#   TAB/стрелки — следующий/предыдущий фокус кнопки (если кнопки есть)
+#   TAB/стрелки — следующий/предыдущий фокус: окна и кнопки, циклично
 #   ENTER        — нажать кнопку под фокусом (если не забиндено)
 #   q            — выйти из приложения (если не забиндено)
 #   ESC          — закрыть открытую модалку
@@ -47,6 +47,9 @@ bs::source_relative "tui.sh"
 # @global TUI_APP_WINDOWS — Tui: window registry (category: state)
 # @global TUI_APP_WINDOWS — Tui: реестр окон (категория: state)
 declare -gA TUI_APP_WINDOWS=()
+# @global TUI_APP_WINDOW_ORDER — Tui: window declaration order (category: state)
+# @global TUI_APP_WINDOW_ORDER — Tui: порядок объявления окон (категория: state)
+declare -ga TUI_APP_WINDOW_ORDER=()
 # @global TUI_APP_BUTTONS — Tui: button registry (category: state)
 # @global TUI_APP_BUTTONS — Tui: реестр кнопок (категория: state)
 declare -gA TUI_APP_BUTTONS=()
@@ -62,8 +65,8 @@ declare -ga TUI_APP_DRAW_HOOKS=()
 # @global TUI_APP_FOCUS_ORDER — Tui: button focus order (category: state)
 # @global TUI_APP_FOCUS_ORDER — Tui: порядок фокуса кнопок (категория: state)
 declare -ga TUI_APP_FOCUS_ORDER=()
-# @global TUI_APP_FOCUS — Tui: focused button id (category: state)
-# @global TUI_APP_FOCUS — Tui: id кнопки под фокусом (категория: state)
+# @global TUI_APP_FOCUS — Tui: focused button or window id (category: state)
+# @global TUI_APP_FOCUS — Tui: id кнопки или окна под фокусом (категория: state)
 declare -g TUI_APP_FOCUS=""
 # @global TUI_APP_STOP — Tui: quit flag (category: state)
 # @global TUI_APP_STOP — Tui: флаг выхода (категория: state)
@@ -107,6 +110,7 @@ declare -g TUI_APP_STATUS=""
 # @description Сбросить всё состояние приложения (и перед run в тестах).
 tui::app::__reset() {
     TUI_APP_WINDOWS=()
+    TUI_APP_WINDOW_ORDER=()
     TUI_APP_BUTTONS=()
     TUI_APP_CALLBACKS=()
     TUI_APP_BINDINGS=()
@@ -128,20 +132,30 @@ tui::app::__reset() {
     return "${E_SUCCESS:-0}"
 }
 
-# @description Declare a titled window (box).
-# @description Объявить окно (рамку с заголовком).
+# @description Declare a titled window (box). Windows join the focus order
+# @description (before the buttons); redefining an id keeps its position.
+# @description Объявить окно (рамку с заголовком). Окна входят в порядок
+# @description фокуса (перед кнопками); переопределение id сохраняет позицию.
 # @param $1 id, $2 title, $3 row, $4 col, $5 width, $6 height, $7 [style]
 tui::app::window() {
     local -r id="${1:?window id required}" title="${2:-}"
     local -r row="${3:-2}" col="${4:-2}" w="${5:-40}" h="${6:-10}" style="${7-}"
     TUI_APP_WINDOWS["${id}"]="${title}"$'\t'"${row}"$'\t'"${col}"$'\t'"${w}"$'\t'"${h}"$'\t'"${style}"
+    local -i seen=0
+    local wid
+    for wid in "${TUI_APP_WINDOW_ORDER[@]}"; do
+        [[ "${wid}" == "${id}" ]] && { seen=1; break; }
+    done
+    (( seen )) || TUI_APP_WINDOW_ORDER+=("${id}")
     return "${E_SUCCESS:-0}"
 }
 
 # @description Declare a button inside a window. Row/col are relative to the
-# @description window's top-left corner (border excluded).
+# @description window's top-left corner (border excluded); redefining an id
+# @description keeps its position in the focus order.
 # @description Объявить кнопку внутри окна. row/col — относительно левого
-# @description верхнего угла окна (рамка не входит).
+# @description верхнего угла окна (рамка не входит); переопределение id
+# @description сохраняет позицию в порядке фокуса.
 # @param $1 window id, $2 button id, $3 label, $4 row, $5 col
 tui::app::button() {
     local -r win="${1:?window id required}" id="${2:?button id required}"
@@ -150,7 +164,14 @@ tui::app::button() {
         log::warn "tui::app::button: unknown window \"${win}\", declare it with tui::app::window first"
     fi
     TUI_APP_BUTTONS["${id}"]="${win}"$'\t'"${label}"$'\t'"${row}"$'\t'"${col}"
-    TUI_APP_FOCUS_ORDER+=("${id}")
+    # Дедупликация: переопределение id не плодит дубликаты в порядке фокуса
+    # Dedup: redefining an id does not add duplicates to the focus order
+    local -i seen=0
+    local bid
+    for bid in "${TUI_APP_FOCUS_ORDER[@]}"; do
+        [[ "${bid}" == "${id}" ]] && { seen=1; break; }
+    done
+    (( seen )) || TUI_APP_FOCUS_ORDER+=("${id}")
     return "${E_SUCCESS:-0}"
 }
 
@@ -191,13 +212,13 @@ tui::app::bind() {
     return "${E_SUCCESS:-0}"
 }
 
-# @description Set the initial button focus.
-# @description Установить начальный фокус кнопки.
-# @param $1 button id
+# @description Set the initial focus (button or window).
+# @description Установить начальный фокус (кнопку или окно).
+# @param $1 button or window id
 tui::app::focus() {
-    local -r id="${1:?button id required}"
-    if is::empty "${TUI_APP_BUTTONS["${id}"]:-}"; then
-        log::warn "tui::app::focus: unknown button \"${id}\", declare it with tui::app::button first"
+    local -r id="${1:?button or window id required}"
+    if is::empty "${TUI_APP_BUTTONS["${id}"]:-}" && is::empty "${TUI_APP_WINDOWS["${id}"]:-}"; then
+        log::warn "tui::app::focus: unknown button or window \"${id}\", declare it with tui::app::window/tui::app::button first"
     fi
     TUI_APP_FOCUS="${id}"
     return "${E_SUCCESS:-0}"
@@ -293,15 +314,32 @@ tui::app::quit() {
 # @description Draw all windows, buttons, statusbar and the active modal.
 # @description Нарисовать окна, кнопки, статус-бар и активную модалку.
 tui::app::__draw() {
-    local wid data title row col w h style
-    for wid in "${!TUI_APP_WINDOWS[@]}"; do
-        data="${TUI_APP_WINDOWS["${wid}"]}"
+    local wid data title row col w h style box_style label_style variant
+    # Порядок объявления — детерминированная отрисовка (перекрывающиеся окна)
+    # Declaration order — deterministic drawing (overlapping windows)
+    for wid in "${TUI_APP_WINDOW_ORDER[@]}"; do
+        data="${TUI_APP_WINDOWS["${wid}"]:-}"
+        is::empty "${data}" && continue
         IFS=$'\t' read -r title row col w h style <<< "${data}"
-        local box_style="${style}"
-        if is::empty "${box_style}"; then
+        # Сброс перед каждой итерацией: локалы объявления функции не
+        # обнуляются циклом / Reset per iteration: function-scope locals
+        # do not clear themselves between loop passes
+        box_style="${style}" label_style="" variant=""
+        if [[ "${wid}" == "${TUI_APP_FOCUS}" ]]; then
+            # Фокус: двойная рамка + лейбл в стиле темы label
+            # Focus: double frame + label in the theme label style
+            is::empty "${box_style}" && tui::theme::out box_style border focus
+            tui::theme::out label_style label
+            variant="double"
+        elif is::empty "${box_style}"; then
             tui::theme::out box_style border
         fi
-        tui::box "${row}" "${col}" "${w}" "${h}" "${title}" "${box_style}"
+        if is::not_empty "${variant}"; then
+            tui::box "${row}" "${col}" "${w}" "${h}" "${title}" "${box_style}" \
+                "" "${label_style}" "${variant}"
+        else
+            tui::box "${row}" "${col}" "${w}" "${h}" "${title}" "${box_style}"
+        fi
     done
 
     local id bdata win label brow bcol
@@ -358,28 +396,41 @@ tui::app::__draw_modal() {
 }
 
 # @private
-# @description Move focus to the next/previous button (cyclic).
-# @description Переместить фокус на следующую/предыдущую кнопку (циклично).
+# @description Move focus to the next/previous focusable element: windows in
+# @description declaration order, then buttons (cyclic). With no focus yet
+# @description (or a vanished focus): next picks the first element, prev the last.
+# @description Переместить фокус на следующий/предыдущий фокусируемый элемент:
+# @description окна в порядке объявления, затем кнопки (циклично). Без фокуса
+# @description (или если фокус исчез): next — первый элемент, prev — последний.
 # @param $1 direction: next|prev
 tui::app::__focus_move() {
     local -r dir="${1:-next}"
-    local -i n=${#TUI_APP_FOCUS_ORDER[@]}
+    local -i nw=${#TUI_APP_WINDOW_ORDER[@]} nb=${#TUI_APP_FOCUS_ORDER[@]}
+    local -i n=$(( nw + nb ))
     (( n == 0 )) && return 0
-    local -i cur=0 i
+    local -i cur=-1 i
     if is::not_empty "${TUI_APP_FOCUS}"; then
-        for (( i = 0; i < n; i++ )); do
-            if [[ "${TUI_APP_FOCUS_ORDER[${i}]}" == "${TUI_APP_FOCUS}" ]]; then
-                cur="${i}"
-                break
-            fi
+        for (( i = 0; i < nw; i++ )); do
+            [[ "${TUI_APP_WINDOW_ORDER[${i}]}" == "${TUI_APP_FOCUS}" ]] && { cur="${i}"; break; }
         done
+        if (( cur < 0 )); then
+            for (( i = 0; i < nb; i++ )); do
+                [[ "${TUI_APP_FOCUS_ORDER[${i}]}" == "${TUI_APP_FOCUS}" ]] && { cur=$(( nw + i )); break; }
+            done
+        fi
     fi
-    if [[ "${dir}" == "prev" ]]; then
+    if (( cur < 0 )); then
+        if [[ "${dir}" == "prev" ]]; then cur=$(( n - 1 )); else cur=0; fi
+    elif [[ "${dir}" == "prev" ]]; then
         cur=$(( (cur + n - 1) % n ))
     else
         cur=$(( (cur + 1) % n ))
     fi
-    TUI_APP_FOCUS="${TUI_APP_FOCUS_ORDER[${cur}]}"
+    if (( cur < nw )); then
+        TUI_APP_FOCUS="${TUI_APP_WINDOW_ORDER[${cur}]}"
+    else
+        TUI_APP_FOCUS="${TUI_APP_FOCUS_ORDER[cur - nw]}"
+    fi
     return 0
 }
 

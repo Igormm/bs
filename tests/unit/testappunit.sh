@@ -31,6 +31,7 @@ test_register() {
     tui::app::window main "Hello" 2 2 30 9
     testframework::assert_true '-n "${TUI_APP_WINDOWS[main]:-}"' "window registered"
     testframework::assert_equal "Hello" "${TUI_APP_WINDOWS[main]%%$'\t'*}" "window title stored"
+    testframework::assert_equal "main" "${TUI_APP_WINDOW_ORDER[0]}" "window in window order"
 
     tui::app::button main greet "Say hello" 3 4
     testframework::assert_true '-n "${TUI_APP_BUTTONS[greet]:-}"' "button registered"
@@ -61,7 +62,7 @@ test_unknown_ids_warn() {
     err="$(tui::app::on ghost test_cb 2>&1)"
     testframework::assert_true '"${err}" == *"unknown button"*' "on with unknown button warns"
     err="$(tui::app::focus ghost 2>&1)"
-    testframework::assert_true '"${err}" == *"unknown button"*' "focus with unknown button warns"
+    testframework::assert_true '"${err}" == *"unknown button"*' "focus with unknown id warns"
 }
 
 test_focus_navigation() {
@@ -79,13 +80,120 @@ test_focus_navigation() {
     testframework::assert_equal "three" "${TUI_APP_FOCUS}" "DOWN moves to next button"
 
     tui::app::key TAB
-    testframework::assert_equal "one" "${TUI_APP_FOCUS}" "TAB wraps around"
+    testframework::assert_equal "main" "${TUI_APP_FOCUS}" "TAB wraps to the first window"
 
     tui::app::key UP
     testframework::assert_equal "three" "${TUI_APP_FOCUS}" "UP moves to previous button"
 
     tui::app::key LEFT
     testframework::assert_equal "two" "${TUI_APP_FOCUS}" "LEFT moves to previous button"
+}
+
+test_window_focus() {
+    tui::app::__reset
+    tui::app::window main "Hello" 2 2 30 9
+    tui::app::window side "Side" 2 34 20 9
+    tui::app::button main one "One" 3 4
+
+    # focus() принимает id окна / focus() accepts a window id
+    tui::app::focus side
+    testframework::assert_equal "side" "${TUI_APP_FOCUS}" "focus accepts a window id"
+
+    # общий порядок фокуса: окна (порядок объявления), затем кнопки
+    # combined focus order: windows (declaration order), then buttons
+    tui::app::focus one
+    tui::app::key TAB
+    testframework::assert_equal "main" "${TUI_APP_FOCUS}" "TAB from the last button wraps to the first window"
+    tui::app::key TAB
+    testframework::assert_equal "side" "${TUI_APP_FOCUS}" "TAB moves between windows"
+    tui::app::key TAB
+    testframework::assert_equal "one" "${TUI_APP_FOCUS}" "TAB leaves the window group for buttons"
+    tui::app::key UP
+    testframework::assert_equal "side" "${TUI_APP_FOCUS}" "UP returns into the window group"
+}
+
+test_empty_focus_first_last() {
+    tui::app::__reset
+    tui::app::window main "Hello" 2 2 30 9
+    tui::app::button main one "One" 3 4
+    tui::app::button main two "Two" 5 4
+
+    # без фокуса: next — первый элемент, prev — последний
+    # no focus: next picks the first element, prev the last
+    tui::app::__focus_move next
+    testframework::assert_equal "main" "${TUI_APP_FOCUS}" "next with no focus picks the first element"
+
+    tui::app::__reset
+    tui::app::window main "Hello" 2 2 30 9
+    tui::app::button main one "One" 3 4
+    tui::app::button main two "Two" 5 4
+    tui::app::__focus_move prev
+    testframework::assert_equal "two" "${TUI_APP_FOCUS}" "prev with no focus picks the last element"
+}
+
+test_order_dedup() {
+    tui::app::__reset
+    tui::app::window a "A" 1 1 10 5
+    tui::app::window b "B" 1 12 10 5
+    tui::app::window a "A2" 3 3 12 6
+    testframework::assert_equal "2" "${#TUI_APP_WINDOW_ORDER[@]}" "window redefine does not duplicate the order"
+    testframework::assert_equal "a" "${TUI_APP_WINDOW_ORDER[0]}" "window order position kept (first)"
+    testframework::assert_equal "b" "${TUI_APP_WINDOW_ORDER[1]}" "window order position kept (second)"
+
+    tui::app::button a b1 "B1" 0 0
+    tui::app::button a b2 "B2" 1 0
+    tui::app::button a b1 "B1b" 0 0
+    testframework::assert_equal "2" "${#TUI_APP_FOCUS_ORDER[@]}" "button redefine does not duplicate the order"
+    testframework::assert_equal "b1" "${TUI_APP_FOCUS_ORDER[0]}" "button order position kept"
+
+    # __reset очищает оба порядка / __reset clears both orders
+    tui::app::__reset
+    testframework::assert_equal "0" "${#TUI_APP_WINDOW_ORDER[@]}" "__reset clears the window order"
+    testframework::assert_equal "0" "${#TUI_APP_FOCUS_ORDER[@]}" "__reset clears the button order"
+}
+
+# @description Детерминированная тема и рамка по умолчанию для тестов draw.
+# Deterministic theme and default border for draw tests.
+test_app_setup_draw() {
+    tui::app::__reset
+    tui::theme::reset
+    tui::theme::set border normal bold magenta
+    tui::theme::set border focus bold red
+    tui::theme::set label bold yellow
+    TUI_COLS=60
+    TUI_LINES=8
+    tui::border::set
+    tui::buf::clear
+}
+
+test_app_draw_focus() {
+    test_app_setup_draw
+    tui::app::window a "Aa" 1 1 20 5
+    tui::app::window b "Bb" 1 22 20 5
+    tui::app::focus a
+    tui::app::__draw
+
+    # фокус: двойная рамка / focus: double border
+    testframework::assert_equal "╔" "$(tui::cell 0 0)" "focused window: double TL"
+    testframework::assert_equal "╗" "$(tui::cell 0 19)" "focused window: double TR"
+    testframework::assert_equal "║" "$(tui::cell 1 0)" "focused window: double side"
+    # лейбл в стиле темы label, рамка — в стиле border,focus
+    # label in the theme label style, frame in the border,focus style
+    testframework::assert_equal "A" "$(tui::cell 0 3)" "focused window: title char"
+    testframework::assert_equal "$(tui::theme::get label)" "$(tui::cell_style 0 3)" \
+        "focused window: label gets the theme label style"
+    testframework::assert_equal "$(tui::theme::get border focus)" "$(tui::cell_style 0 1)" \
+        "focused window: frame gets the border focus style"
+
+    # без фокуса: rounded, лейбл наследует стиль рамки
+    # unfocused: rounded, label inherits the frame style
+    testframework::assert_equal "╭" "$(tui::cell 0 21)" "unfocused window: rounded TL"
+    testframework::assert_equal "B" "$(tui::cell 0 24)" "unfocused window: title char"
+    testframework::assert_equal "$(tui::theme::get border)" "$(tui::cell_style 0 24)" \
+        "unfocused window: label inherits the box style"
+
+    # глобалы рамки не мутируются / border globals are not mutated
+    testframework::assert_equal "╭" "${TUI_BORDER_TL}" "draw does not mutate border globals"
 }
 
 test_button_press() {
@@ -235,6 +343,14 @@ main() {
 
     testframework::section "Focus navigation / Навигация фокуса"
     test_focus_navigation
+    test_window_focus
+    test_empty_focus_first_last
+
+    testframework::section "Order dedup / Дедупликация порядка"
+    test_order_dedup
+
+    testframework::section "Draw focus / Отрисовка фокуса"
+    test_app_draw_focus
 
     testframework::section "Button press / Нажатие кнопки"
     test_button_press
