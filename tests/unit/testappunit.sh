@@ -29,6 +29,7 @@ test_cb_with_arg() {
 declare -g TEST_PICKER_ARGS=""
 
 test_picker_submit() {
+    local IFS=' '
     TEST_FIRED="yes"
     TEST_PICKER_ARGS="$*"
 }
@@ -344,7 +345,7 @@ test_picker_modal() {
     tui::app::key ' '
     testframework::assert_equal "1" "${TUI_APP_PICKER_SEL[1]:-}" "space selects the item under the cursor"
     tui::app::key ' '
-    testframework::assert_true '[[ -z "${TUI_APP_PICKER_SEL[1]:-}" ]]' "space toggles the selection off"
+    testframework::assert_true '-z "${TUI_APP_PICKER_SEL[1]:-}"' "space toggles the selection off"
 
     # Filter keeps the selection keyed by the original index
     # Фильтр хранит выбор по исходному индексу
@@ -355,10 +356,13 @@ test_picker_modal() {
     testframework::assert_equal "2" "${TUI_APP_PICKER_VIEW[0]}" "filtered view keeps original indices"
     tui::app::key UP
     testframework::assert_equal "0" "${TUI_APP_PICKER_CURSOR}" "cursor clamps into the narrowed view"
+    # В режиме фильтра пробел печатается, поэтому выходим через ENTER
+    # Space is typed in filter mode, so leave it with ENTER first
+    tui::app::key ENTER
     tui::app::key ' '
     testframework::assert_equal "1" "${TUI_APP_PICKER_SEL[2]:-}" "space selects gamma while filtered"
-    tui::app::key BACKSPACE
-    tui::app::key BACKSPACE
+    tui::app::key /
+    tui::app::key ESC
     testframework::assert_equal "3" "${#TUI_APP_PICKER_VIEW[@]}" "clearing the filter restores the view"
     testframework::assert_equal "1" "${TUI_APP_PICKER_SEL[2]:-}" "selection survives filtering"
 
@@ -464,6 +468,11 @@ main() {
 
     testframework::section "Message modal / Модалка сообщения"
     test_message_modal
+
+    testframework::section "Picker modal / Модалка мультивыбора"
+    test_picker_modal
+    test_picker_modal_empty_and_cancel
+    test_picker_filter_mode_keys
 
     testframework::section "Quit / Выход"
     test_quit
