@@ -968,7 +968,9 @@ tui::app::__key_input() {
             case "${TUI_KEY}" in
                 ENTER|ESC|BACKSPACE|LEFT|RIGHT|UP|DOWN|TAB|UNKNOWN) return 0 ;;
             esac
-            [[ "${#TUI_KEY}" -eq 1 ]] || return 0
+            # Только печатаемые символы; управляющие (Ctrl-…) игнорируются
+            # Printable characters only; control chars (Ctrl-…) are ignored
+            [[ "${TUI_KEY}" == [[:print:]] ]] || return 0
             TUI_APP_INPUT="${TUI_APP_INPUT:0:${TUI_APP_INPUT_CURSOR}}${TUI_KEY}${TUI_APP_INPUT:${TUI_APP_INPUT_CURSOR}}"
             TUI_APP_INPUT_CURSOR=$(( TUI_APP_INPUT_CURSOR + 1 ))
             ;;
@@ -1026,7 +1028,9 @@ tui::app::__key_picker() {
                 ;;
             UP|DOWN|LEFT|RIGHT|TAB|BTAB) return 0 ;;
             *)
-                [[ "${#TUI_KEY}" -eq 1 ]] || return 0
+                # Только печатаемые символы; управляющие (Ctrl-…) игнорируются
+                # Printable characters only; control chars (Ctrl-…) are ignored
+                [[ "${TUI_KEY}" == [[:print:]] ]] || return 0
                 TUI_APP_PICKER_FILTER+="${TUI_KEY}"
                 tui::app::__picker_rebuild
                 ;;
@@ -1220,10 +1224,12 @@ tui::app::__key_form() {
             is::not_empty "${TUI_APP_MODAL_CANCEL}" && "${TUI_APP_MODAL_CANCEL}"
             ;;
         *)
-            # Печатаемый символ — в текст или пароль
-            # Printable character — into a text or password field
+            # Печатаемый символ — в текст или пароль; управляющие (Ctrl-…)
+            # игнорируются
+            # Printable character — into a text or password field; control
+            # chars (Ctrl-…) are ignored
             if [[ "${ftype}" == "text" || "${ftype}" == "password" ]] \
-                && (( ${#TUI_KEY} == 1 )); then
+                && [[ "${TUI_KEY}" == [[:print:]] ]]; then
                 val="${val:0:TUI_APP_FORM_ICOL}${TUI_KEY}${val:TUI_APP_FORM_ICOL}"
                 TUI_APP_FORM_VALUES["${fname}"]="${val}"
                 TUI_APP_FORM_ICOL=$(( TUI_APP_FORM_ICOL + 1 ))

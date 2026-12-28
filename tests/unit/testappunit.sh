@@ -535,6 +535,13 @@ test_form_text_editing() {
     # The caret never passes the value length
     tui::app::key RIGHT
     testframework::assert_equal "3" "${TUI_APP_FORM_ICOL}" "RIGHT clamps at the value end"
+
+    # Управляющие символы в текст не вставляются
+    # Control characters are never inserted into text
+    tui::app::key $'\x01'
+    tui::app::key $'\x10'
+    testframework::assert_equal "aXb" "${TUI_APP_FORM_VALUES[t]}" "control chars are ignored"
+    testframework::assert_equal "3" "${TUI_APP_FORM_ICOL}" "caret stays put after control chars"
 }
 
 test_form_select_and_checkbox() {
