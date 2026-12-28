@@ -157,7 +157,7 @@ redefining a window/button overwrites the data without duplicating the entry.
 Callbacks (`tui::app::on`, `tui::app::bind`, modal close callbacks) are run
 as a command — pass a function name, not multi-line text.
 
-## Widgets: picker, table, form
+## Widgets: picker, table, form, palette, tabs
 
 ### Picker — `tui::app::picker_modal`
 
@@ -212,6 +212,40 @@ character is typed into text instead of quitting. `ESC` closes the form;
 field values stay readable later via `tui::app::form::value` (until the next
 `form` call). `tui::app::form::set name value` sets a field value
 (unknown field — a warning and `E_BAD_ARG`).
+
+### Command palette — `Ctrl-P`
+
+```bash
+tui::app::palette::add new-file "Create a new file" my_new_file
+tui::app::palette::add build    "Build the project" my_build
+```
+
+`Ctrl-P` opens the palette modal listing the registered commands; typing
+always goes into the filter (there is no separate filter mode). The filter
+is a case-insensitive subsequence; results rank by an earlier first match,
+ties broken by declaration order. `UP`/`DOWN`/`PGUP`/`PGDN`/`HOME`/`END`
+navigate the list, `BACKSPACE` deletes a character, `ENTER` runs the command
+under the cursor (the callback receives the command name as an argument),
+`ESC` closes. The command registry survives closing; redefining a name keeps
+its list position. Explicit bindings on `Ctrl-P` win over the palette.
+
+### Tabs — `tui::app::tabs`
+
+```bash
+tui::app::tabs main 1 1 "Files" "Edit" "Help"       # row, col, labels
+tui::app::on main tab_changed                       # tab switch and ENTER
+```
+
+A tab strip is declared at an absolute screen position and joins the shared
+focus order with buttons (`TAB`/`BTAB`); redefining an id keeps its position
+without duplicating the entry. The active tab draws in the `sel` style, the
+others in `dim`, separator `│`; when focused, a `▌` marker in the `accent`
+style stands before the first label. While the strip has focus, `LEFT`/
+`RIGHT` (`h`/`l`) move the active tab clamped at the ends (the callback fires
+only on change, with the tab label as the argument), digits `1-9` jump to a
+tab by number, and `ENTER` re-fires the callback with the active tab's label.
+The current label reads via `tui::app::tabs::active id` and is set via
+`tui::app::tabs::set id label` (unknown label — a warning and `E_INVALID`).
 
 ## Tests
 
