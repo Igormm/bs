@@ -57,6 +57,12 @@ Beginner-friendly high-level layer ([app.sh](../../../lib/tui/app.sh)): declarat
 
 Key functions: `tui::app::window`, `tui::app::button`, `tui::app::bind`, `tui::app::run`, `tui::app::input_modal`, `tui::app::confirm_modal`, `tui::init`, `tui::box`, `tui::list`, `tui::key_read`, `tui::render`, `tui::quit`.
 
+Since 0.33.0: the `tui::theme::*` theme system (semantic slots/states, light preset), the integer layout math in [layout.sh](../../../lib/tui/layout.sh) (`tui::layout::clamp/inner/anchor/split/pane/fit`), `tui::box` labels and border variants (`labelpos`, `label_style`, `variant`), the focusable panels in [panel.sh](../../../lib/tui/panel.sh) (`tui::panel::define/content/focus/next/prev/state/draw`) and window/button focus in `tui::app` (the combined `[windows…, buttons…]` order, TAB/arrows, double focus frame). The layer is verified end-to-end through a real pty: [tests/tui_pty.sh](../../../tests/tui_pty.sh) + [tests/e2e/](../../../tests/e2e/) + the [examples/tui_showcase.sh](../../../examples/tui_showcase.sh) showcase. Details: [tui.md](tui.md).
+
+## util — `lib/util/`
+
+Everyday utilities: [editor.sh](../../../lib/util/editor.sh) (editor), [pager.sh](../../../lib/util/pager.sh) (paged viewing), [journal.sh](../../../lib/util/journal.sh) — the NDJSON journal of tool actions in XDG-state (`journal::log/path/dir/tail`, append-only). Details: [util-journal.md](util-journal.md).
+
 ## platform — `lib/platform/`
 
 Capability vector with cache ([facts.sh](../../../lib/platform/facts.sh)): kernel, distro, userland, libc, `/proc`/`/sys`, tool probes (`grep -P`, `sed -z`, sha chain). Feature-detect, do not branch on `uname`. Example: [pulse.sh](../../../examples/pulse.sh).

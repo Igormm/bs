@@ -57,6 +57,12 @@ load "lib/data/dataprocessor"
 
 Ключевые функции: `tui::app::window`, `tui::app::button`, `tui::app::bind`, `tui::app::run`, `tui::app::input_modal`, `tui::app::confirm_modal`, `tui::init`, `tui::box`, `tui::list`, `tui::key_read`, `tui::render`, `tui::quit`.
 
+С 0.33.0: тематическая система `tui::theme::*` (семантические слоты/состояния, пресет light), целочисленная математика раскладки [layout.sh](../../../lib/tui/layout.sh) (`tui::layout::clamp/inner/anchor/split/pane/fit`), лейблы и варианты рамок у `tui::box` (`labelpos`, `label_style`, `variant`), фокусируемые панели [panel.sh](../../../lib/tui/panel.sh) (`tui::panel::define/content/focus/next/prev/state/draw`) и фокус окон/кнопок в `tui::app` (общий порядок `[окна…, кнопки…]`, TAB/стрелки, двойная рамка фокуса). E2E-проверки слоя — через настоящий pty: [tests/tui_pty.sh](../../../tests/tui_pty.sh) + [tests/e2e/](../../../tests/e2e/) + витрина [examples/tui_showcase.sh](../../../examples/tui_showcase.sh). Подробнее: [tui.md](tui.md).
+
+## util — `lib/util/`
+
+Утилиты повседневного использования: [editor.sh](../../../lib/util/editor.sh) (редактор), [pager.sh](../../../lib/util/pager.sh) (постраничный просмотр), [journal.sh](../../../lib/util/journal.sh) — NDJSON-журнал действий инструментов в XDG-state (`journal::log/path/dir/tail`, только дозапись). Подробнее: [util-journal.md](util-journal.md).
+
 ## platform — `lib/platform/`
 
 Вектор возможностей с кэшем ([facts.sh](../../../lib/platform/facts.sh)): kernel, distro, userland, libc, `/proc`/`/sys`, пробы утилит (`grep -P`, `sed -z`, SHA-цепочка). Feature-detect, не ветвиться по `uname`. Пример: [pulse.sh](../../../examples/pulse.sh).
