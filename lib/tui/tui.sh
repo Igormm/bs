@@ -554,7 +554,10 @@ tui::theme::out() {
   local -n __tui_to_out="$1"
   local slot="${2:?tui::theme::out needs a slot}" state="${3:-normal}"
   local words key="theme_${TUI_THEME_EPOCH}_${slot}_${state}"
-  tui::theme::__words words "${slot}" "${state}"
+  # Локальные имена не должны совпадать с возможными целями nameref.
+  # Local names must not collide with possible nameref targets.
+  local __tui_to_words
+  tui::theme::__words __tui_to_words "${slot}" "${state}"
   if [[ -z "${TUI_STYLES[${key}]+computed}" ]]; then
     # Локальный IFS: окружение (bs run, testframework) может не содержать
     # пробела; word splitting слов темы не должен зависеть от него.
@@ -562,7 +565,7 @@ tui::theme::out() {
     # the theme word splitting must not depend on it.
     local IFS=' '
     # shellcheck disable=SC2086
-    TUI_STYLES["${key}"]="$(tui::style ${words})"
+    TUI_STYLES["${key}"]="$(tui::style ${__tui_to_words})"
   fi
   __tui_to_out="${TUI_STYLES[${key}]}"
   return 0
