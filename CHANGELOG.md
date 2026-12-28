@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.31.0] - 2026-12-28 "ярус"
 
 ### Added
 - feat(bootstrap): early `@shell`-tier validation with `[ERROR]` before sourcing — a file for another shell no longer dies with a bash syntax error. `bs run script` and the shebang mode (`bs_cli_maybe_exec_script`, bootstrap/cli.sh) and `load` in the full kernel (`bs_load_full_tier_check`, bootstrap/loader.sh) refuse a file whose `# @shell` tier does not fit the runtime shell (for example, `@shell nu` in bash) with a bilingual `BS: [ERROR] …` message (exit 2 for `bs run`, return 1 for `load`). Files without `# @shell` (default bash4) and `@shell posix` files are unaffected; in POSIX mode `bs_load_posix_check` keeps doing that job. Tests: `tests/unit/testtiercheckunit.sh` (29 checks).
