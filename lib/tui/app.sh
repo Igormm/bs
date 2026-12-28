@@ -297,7 +297,10 @@ tui::app::__draw() {
     for wid in "${!TUI_APP_WINDOWS[@]}"; do
         data="${TUI_APP_WINDOWS["${wid}"]}"
         IFS=$'\t' read -r title row col w h style <<< "${data}"
-        local box_style="${style:-$(tui::style bold magenta)}"
+        local box_style="${style}"
+        if is::empty "${box_style}"; then
+            tui::theme::out box_style border
+        fi
         tui::box "${row}" "${col}" "${w}" "${h}" "${title}" "${box_style}"
     done
 
@@ -312,9 +315,9 @@ tui::app::__draw() {
         local abs_r=$(( row + brow )) abs_c=$(( col + bcol ))
         local st
         if [[ "${id}" == "${TUI_APP_FOCUS}" ]]; then
-            st="$(tui::style bold reverse cyan)"
+            tui::theme::out st button focus
         else
-            st="$(tui::style cyan)"
+            tui::theme::out st button
         fi
         tui::put "${abs_r}" "${abs_c}" "[ ${label} ]" "${st}"
     done
@@ -327,7 +330,7 @@ tui::app::__draw() {
 tui::app::__draw_modal() {
     local -i w=56 h=7
     local st
-    st="$(tui::style bold cyan)"
+    tui::theme::out st modal
     case "${TUI_APP_MODAL}" in
         message)
             tui::center "${w}" "${h}"
@@ -336,7 +339,7 @@ tui::app::__draw_modal() {
             tui::put $(( TUI_CENTER_Y + 2 )) $(( TUI_CENTER_X + 2 )) \
                 "${TUI_APP_MODAL_TEXT:0:$(( w - 4 ))}"
             tui::put $(( TUI_CENTER_Y + 4 )) $(( TUI_CENTER_X + w / 2 - 3 )) \
-                "[ OK ]" "$(tui::style reverse green)"
+                "[ OK ]" "$(tui::theme::get ok sel)"
             ;;
         input)
             tui::center "${w}" 5

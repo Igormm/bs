@@ -455,6 +455,182 @@ tui::__style_cached() {
   return 0
 }
 
+# Theme / Тема: реестр семантических слотов и состояний
+# Theme: registry of semantic slots and states
+
+# @global TUI_THEME — Tui: semantic style registry, key "slot,state" → style words (category: state)
+# @global TUI_THEME — Tui: реестр семантических стилей, ключ «slot,state» → слова стиля (категория: state)
+#
+# Слот — роль (border, title, sel, ok, warn, err, …), состояние — норм/focus/disabled.
+# A slot is a role (border, title, sel, ok, warn, err, …), a state is normal/focus/disabled.
+# Чтение без форка: tui::theme::out VAR SLOT [STATE] кладёт SGR в nameref-переменную
+# (кеш в TUI_STYLES, сбрасывается счётчиком TUI_THEME_EPOCH при смене темы).
+# Fork-free read: tui::theme::out VAR SLOT [STATE] puts the SGR into a nameref
+# variable (cached in TUI_STYLES, invalidated via TUI_THEME_EPOCH on theme change).
+declare -gA TUI_THEME=()
+
+# @global TUI_THEME_EPOCH — Tui: theme change counter, invalidates cached SGR (category: state)
+# @global TUI_THEME_EPOCH — Tui: счётчик смен темы, инвалидирует кеш SGR (категория: state)
+declare -g TUI_THEME_EPOCH=0
+
+# @description Reset the theme to framework defaults (the styles that were
+# @description Сбросить тему к значениям фреймворка (стили, которые были
+#   hardcoded в виджетах до появления темы / зашиты в виджетах до темы).
+#   Increments TUI_THEME_EPOCH so cached SGR strings are recomputed.
+# @exit 0 always
+tui::theme::reset() {
+  TUI_THEME=(
+    [border,normal]="bold magenta"
+    [border,focus]="bold cyan"
+    [border,disabled]="gray"
+    [title,normal]="bold"
+    [label,normal]="bold cyan"
+    [sel,normal]="bold reverse cyan"
+    [menu,normal]="bold magenta"
+    [menu_sel,normal]="reverse"
+    [modal,normal]="bold cyan"
+    [cursor,normal]="reverse"
+    [button,normal]="cyan"
+    [button,focus]="bold reverse cyan"
+    [button,disabled]="gray"
+    [ok,normal]="green"
+    [ok,sel]="reverse green"
+    [warn,normal]="yellow"
+    [err,normal]="red"
+    [err,sel]="reverse red"
+    [accent,normal]="cyan"
+    [dim,normal]="gray"
+    [bar,normal]="green"
+    [thumb,normal]="cyan"
+  )
+  TUI_THEME_EPOCH=$(( TUI_THEME_EPOCH + 1 ))
+  return 0
+}
+
+# @description Set a theme slot. $2 is a state (normal|focus|disabled) only when
+# @description Установить слот темы. $2 — состояние (normal|focus|disabled) только если
+#   it is exactly one of those words; otherwise the state is normal.
+# @param $1 slot, $2 [state], $3.. style words / слова стиля
+# @exit 0 always; invalidates the SGR cache via TUI_THEME_EPOCH
+tui::theme::set() {
+  local slot="${1:?tui::theme::set needs a slot}" state="normal"
+  shift
+  case "${1-}" in
+    normal|focus|disabled) state="$1"; shift ;;
+  esac
+  # "$*" нельзя: в некоторых окружениях IFS начинается с '\n' и слова
+  # склеивались бы переводом строки. Собираем через пробел вручную.
+  # Can't use "$*": in some environments IFS starts with '\n' and words
+  # would be joined with newlines. Join with spaces manually.
+  local words="" w
+  for w in "$@"; do
+    words+="${words:+ }${w}"
+  done
+  if [[ -z "${words}" ]]; then
+    unset 'TUI_THEME[${slot},${state}]'
+  else
+    TUI_THEME["${slot},${state}"]="${words}"
+  fi
+  TUI_THEME_EPOCH=$(( TUI_THEME_EPOCH + 1 ))
+  return 0
+}
+
+# @description Resolve a theme slot+state to style words (fallback: slot,normal).
+# @description Разрешить слот+состояние темы в слова стиля (fallback: slot,normal).
+# @param $1 output variable, $2 slot, $3 [state]
+tui::theme::__words() {
+  local -n __tui_tw_out="$1"
+  local slot="${2:?tui::theme::__words needs a slot}" state="${3:-normal}"
+  __tui_tw_out="${TUI_THEME[${slot},${state}]:-${TUI_THEME[${slot},normal]:-}}"
+  return 0
+}
+
+# @description Fork-free style lookup for draw loops: stores the SGR string of
+# @description Поиск стиля без форка для циклов отрисовки: кладёт SGR-строку
+#   slot+state into a nameref variable, cached per theme epoch.
+# @param $1 output variable, $2 slot, $3 [state]
+# @example tui::theme::out st sel
+tui::theme::out() {
+  local -n __tui_to_out="$1"
+  local slot="${2:?tui::theme::out needs a slot}" state="${3:-normal}"
+  local words key="theme_${TUI_THEME_EPOCH}_${slot}_${state}"
+  tui::theme::__words words "${slot}" "${state}"
+  if [[ -z "${TUI_STYLES[${key}]+computed}" ]]; then
+    # Локальный IFS: окружение (bs run, testframework) может не содержать
+    # пробела; word splitting слов темы не должен зависеть от него.
+    # Local IFS: environments (bs run, testframework) may lack a space;
+    # the theme word splitting must not depend on it.
+    local IFS=' '
+    # shellcheck disable=SC2086
+    TUI_STYLES["${key}"]="$(tui::style ${words})"
+  fi
+  __tui_to_out="${TUI_STYLES[${key}]}"
+  return 0
+}
+
+# @description Print the SGR string of a theme slot+state (subshell; for
+# @description Напечатать SGR-строку слота+состояния темы (субшелл; для
+#   setup code, not draw loops — use tui::theme::out there).
+# @param $1 slot, $2 [state]
+# @stdout SGR sequence without \e[0m
+tui::theme::get() {
+  local words
+  tui::theme::__words words "${1:?}" "${2:-normal}"
+  # Локальный IFS — см. tui::theme::out. / Local IFS — see tui::theme::out.
+  local IFS=' '
+  # shellcheck disable=SC2086
+  tui::style ${words}
+  return 0
+}
+
+# @description Light-theme preset: darker accents for light terminals.
+# @description Пресет светлой темы: тёмные акценты для светлых терминалов.
+#   Экспериментально / Experimental.
+# @exit 0 always
+tui::theme::use::light() {
+  TUI_THEME=(
+    [border,normal]="blue"
+    [border,focus]="bold blue"
+    [border,disabled]="gray"
+    [title,normal]="bold"
+    [label,normal]="bold blue"
+    [sel,normal]="bold reverse blue"
+    [menu,normal]="bold blue"
+    [menu_sel,normal]="reverse"
+    [modal,normal]="bold blue"
+    [cursor,normal]="reverse"
+    [button,normal]="blue"
+    [button,focus]="bold reverse blue"
+    [button,disabled]="gray"
+    [ok,normal]="green"
+    [ok,sel]="reverse green"
+    [warn,normal]="orange"
+    [err,normal]="red"
+    [err,sel]="reverse red"
+    [accent,normal]="blue"
+    [dim,normal]="gray"
+    [bar,normal]="green"
+    [thumb,normal]="blue"
+  )
+  TUI_THEME_EPOCH=$(( TUI_THEME_EPOCH + 1 ))
+  return 0
+}
+
+# @description Switch theme preset: default (framework) or light.
+# @description Переключить пресет темы: default (фреймворк) или light.
+# @param $1 preset name
+# @return 0 ok, 1 unknown preset
+tui::theme::use() {
+  case "${1:-default}" in
+    default) tui::theme::reset ;;
+    light)   tui::theme::use::light ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
+tui::theme::reset
+
 # Screen buffer / Буфер экрана (double-buffer)
 
 tui::buf::clear() {
@@ -1173,7 +1349,7 @@ tui::scrollbar() {
   local -i thumb_start=$(( offset * (h - thumb_h) / max_off ))
   local -i i
   local st
-  tui::__style_cached st cyan
+  tui::theme::out st thumb
   for (( i = 0; i < h; i++ )); do
     if (( i >= thumb_start && i < thumb_start + thumb_h )); then
       tui::put "$(( r + i ))" "${TUI_COLS}" "█" "${st}"
@@ -1205,7 +1381,7 @@ tui::list() {
   fi
   local -i i idx
   local sel_style norm_style
-  tui::__style_cached sel_style bold reverse cyan
+  tui::theme::out sel_style sel
   norm_style="${style}"
   for (( i = 0; i < h; i++ )); do
     idx=$(( offset + i ))
@@ -1245,7 +1421,7 @@ tui::input() {
   local ch=""
   tui::cell_to ch "$(( r - 1 ))" "$(( cur_x - 1 ))"
   local __tui_input_cur_style=""
-  tui::__style_cached __tui_input_cur_style reverse
+  tui::theme::out __tui_input_cur_style cursor
   tui::put "${r}" "$(( cur_x ))" "${ch}" "${__tui_input_cur_style}"
 }
 
@@ -1258,16 +1434,16 @@ tui::confirm() {
   local -i bx=$(( (TUI_COLS - w) / 2 ))
   local -i by=$(( (TUI_LINES - h) / 2 ))
   local box_style
-  tui::__style_cached box_style bold cyan
+  tui::theme::out box_style modal
   tui::box "${by}" "${bx}" "${w}" "${h}" "${title}" "${box_style}"
   tui::put "$(( by + 2 ))" "$(( bx + 2 ))" "${message:0:$(( w - 4 ))}"
   local yes_st no_st
   if (( sel == 0 )); then
-    tui::__style_cached yes_st reverse green
+    tui::theme::out yes_st ok sel
     no_st=""
   else
     yes_st=""
-    tui::__style_cached no_st reverse red
+    tui::theme::out no_st err sel
   fi
   tui::put "$(( by + 4 ))" "$(( bx + 4 ))" "[ Yes ]" "${yes_st}"
   tui::put "$(( by + 4 ))" "$(( bx + 14 ))" "[ No ]" "${no_st}"
@@ -1279,7 +1455,7 @@ tui::progress() {
   local -r r="$1" c="$2" w="$3" pct="$4"
   local -i filled=$(( pct * (w - 8) / 100 ))
   local bar_style
-  tui::__style_cached bar_style green
+  tui::theme::out bar_style bar
   local __bar_a __bar_b
   tui::__repeat "█" "${filled}" __bar_a
   tui::__repeat "░" "$(( w - 8 - filled ))" __bar_b
@@ -1309,13 +1485,13 @@ tui::menu() {
   local -i bx cw ch
   bx="${c}"; cw=$(( w + 4 )); ch=$(( h + 2 ))
   local box_style
-  tui::__style_cached box_style bold magenta
+  tui::theme::out box_style menu
   tui::box "${r}" "${c}" "${cw}" "${ch}" "${title}" "${box_style}"
   local -i i
   for (( i = 0; i < h; i++ )); do
     if (( i == sel )); then
       local __tui_menu_sel_style=""
-      tui::__style_cached __tui_menu_sel_style reverse
+      tui::theme::out __tui_menu_sel_style menu_sel
       tui::put "$(( r + 1 + i ))" "$(( c + 2 ))" "▸ ${arr[${i}]}" "${__tui_menu_sel_style}"
     else
       tui::put "$(( r + 1 + i ))" "$(( c + 2 ))" "  ${arr[${i}]}" ""
