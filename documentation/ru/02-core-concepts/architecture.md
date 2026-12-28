@@ -78,6 +78,59 @@ BS — тонкий слой времени выполнения **поверх 
                                        exit → EXIT-trap → cleanup::__run_all (LIFO)
 ```
 
+### Тот же поток — UML-диаграмма последовательностей
+
+ASCII-схема выше статична; UML-диаграмма последовательностей показывает
+динамику — где поток переключается между оболочками: проверка пролога
+(`bs_shell_host_ok`), выбор трамплина (остаться в текущей оболочке или
+`exec` в bash) и ранняя проверка tier `@shell`, отказывающая файлу,
+написанному для другой оболочки.
+
+```mermaid
+sequenceDiagram
+    actor U as пользователь
+    participant S as любая оболочка<br/>bash 3.2 · zsh · dash · ash · ksh · fish · nu
+    participant E as точка входа<br/>bs / boot.sh<br/>POSIX-пролог · bootstrap/shell.sh
+    participant T as трамплин<br/>bootstrap/trampoline.sh
+    participant B as найденный bash 4.2+<br/>на машине
+    participant K as ядро<br/>init.sh → kernel.sh → core/ (19 модулей)
+    participant L as путь запуска / загрузки<br/>bs_cli_maybe_exec_script · bs_load
+
+    U->>S: bs run script.sh · bs команда · #!/usr/bin/env bs
+    S->>E: запуск точки входа — оболочка пользователя неважна
+    E->>E: . bootstrap/shell.sh · bs_shell_host_ok?<br/>семейство bash · не POSIX-режим · версия ≥ 4.2
+    alt bash 4.2+ в обычном режиме
+        E->>K: идём дальше на месте — ничего не платим
+    else другая оболочка или bash в POSIX-режиме
+        E->>T: . bootstrap/trampoline.sh (защита от цикла __BS_TRAMPOLINE)
+        alt POSIX-команда — bs_shell_posix_command, её обслуживает cli.sh
+            T->>K: BS_POSIX_MODE=1 · return 0 —<br/>точка входа остаётся в этой оболочке (POSIX-часть ядра)
+        else bash-команда (или bash старше 4.2)
+            T->>T: bs_shell_host_find —<br/>BS_HOST_BASH → PATH → /usr/local/bin, /opt/homebrew/bin, …
+            alt bash 4.2+ найден
+                T->>B: exec bash — тот же файл, те же аргументы<br/>BS_ORIGIN_SHELL = исходная оболочка
+                B->>K: пролог проходит — ядро в полном режиме
+            else не найден
+                alt точка входа умеет без bash (BS_POSIX_ENTRY)
+                    T->>K: return 0 — продолжаем в этой оболочке (POSIX-часть)
+                else нет — объясняем вместо «Bad substitution»
+                    T-->>U: двуязычное сообщение «что установить» · exit 1
+                end
+            end
+        end
+    end
+    K->>K: kernel.sh — загрузчик + 19 модулей core/ + конфигурация<br/>BS_INITIALIZED=1
+    opt подключение скрипта или модуля — ранняя проверка tier @shell
+        L->>L: метка @shell файла vs runtime-оболочка<br/>bs_cli_maybe_exec_script (bs run, shebang — до exec)<br/>bs_load_full_tier_check (load — полное ядро)
+        alt tier подходит
+            L-->>U: скрипт выполняется в новом bash · модуль загружен
+        else tier не подходит (например, @shell nu в bash)
+            L-->>U: BS: [ERROR] … двуязычно —<br/>bs run: exit 2 · load: return 1
+        end
+    end
+    note over U,B: fish и nu не умеют подключать POSIX-код —<br/>к функциям ядра их ведёт мост: bs call ФУНКЦИЯ АРГУМЕНТЫ
+```
+
 ### Ядро: что делает `bootstrap/init.sh`
 
 ```

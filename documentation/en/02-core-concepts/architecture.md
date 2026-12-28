@@ -78,6 +78,59 @@ Read top to bottom. Three layers: the **POSIX prologue** (runs in any shell),
                                          exit → EXIT trap → cleanup::__run_all (LIFO)
 ```
 
+### The same flow as a UML sequence diagram
+
+The ASCII map above is static; this UML sequence diagram shows the dynamic
+part — where the flow switches between shells: the prologue check
+(`bs_shell_host_ok`), the trampoline's choice (stay in the current shell or
+`exec` into bash) and the early `@shell` tier check that refuses a file
+written for another shell.
+
+```mermaid
+sequenceDiagram
+    actor U as user
+    participant S as any shell<br/>bash 3.2 · zsh · dash · ash · ksh · fish · nu
+    participant E as entry point<br/>bs / boot.sh<br/>POSIX prologue · bootstrap/shell.sh
+    participant T as trampoline<br/>bootstrap/trampoline.sh
+    participant B as bash 4.2+ found<br/>on the machine
+    participant K as kernel<br/>init.sh → kernel.sh → core/ (19 modules)
+    participant L as run / load path<br/>bs_cli_maybe_exec_script · bs_load
+
+    U->>S: bs run script.sh · bs cmd · #!/usr/bin/env bs
+    S->>E: start the entry point — the user's shell does not matter
+    E->>E: . bootstrap/shell.sh · bs_shell_host_ok?<br/>bash family · not POSIX mode · version ≥ 4.2
+    alt bash 4.2+ in normal mode
+        E->>K: go on in place — costs nothing
+    else another shell, or bash in POSIX mode
+        E->>T: . bootstrap/trampoline.sh (loop guard __BS_TRAMPOLINE)
+        alt POSIX command — bs_shell_posix_command, cli.sh serves it
+            T->>K: BS_POSIX_MODE=1 · return 0 —<br/>the entry point stays in this shell (POSIX part of the kernel)
+        else bash command (or bash older than 4.2)
+            T->>T: bs_shell_host_find —<br/>BS_HOST_BASH → PATH → /usr/local/bin, /opt/homebrew/bin, …
+            alt bash 4.2+ found
+                T->>B: exec bash — the same file, the same arguments<br/>BS_ORIGIN_SHELL = the original shell
+                B->>K: the prologue passes — kernel in full mode
+            else nothing found
+                alt the entry point runs without bash (BS_POSIX_ENTRY)
+                    T->>K: return 0 — carry on in this shell (POSIX part)
+                else no — explain instead of "Bad substitution"
+                    T-->>U: bilingual "what to install" message · exit 1
+                end
+            end
+        end
+    end
+    K->>K: kernel.sh — loader + 19 core/ modules + config<br/>BS_INITIALIZED=1
+    opt sourcing a script or a module — early @shell tier check
+        L->>L: the file's @shell label vs the runtime shell<br/>bs_cli_maybe_exec_script (bs run, shebang — before exec)<br/>bs_load_full_tier_check (load — full kernel)
+        alt the tier fits
+            L-->>U: the script runs in a new bash · the module is loaded
+        else the tier does not fit (e.g. @shell nu in bash)
+            L-->>U: BS: [ERROR] … bilingual —<br/>bs run: exit 2 · load: return 1
+        end
+    end
+    note over U,B: fish and nu cannot source POSIX code —<br/>they reach kernel functions through the bridge: bs call FUNCTION ARGS
+```
+
 ### The kernel: what `bootstrap/init.sh` does
 
 ```
