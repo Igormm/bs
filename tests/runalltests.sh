@@ -254,6 +254,7 @@ main() {
 
   run_test_dir "unit" "Unit Tests / Модульные тесты"
   run_test_dir "integration" "Integration Tests / Интеграционные тесты"
+  run_test_dir "e2e" "E2E Tests / E2E-тесты"
   run_test_dir "data" "Data Tests / Тесты данных"
   run_test_dir "frameworks" "Frameworks Tests / Тесты фреймворков"
   run_test_dir "network" "Network Tests / Сетевые тесты"
