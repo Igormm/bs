@@ -11,6 +11,7 @@
 #   bash tests/runalltests.sh --jobs 8           # параллельно / parallel
 #   BS_TEST_JOBS=8 bash tests/runalltests.sh      # через окружение / via env
 #   bash tests/runalltests.sh --with-root        # + деструктивные тесты (только под root)
+#   bash tests/runalltests.sh --filter gpu       # только тесты с «gpu» в пути / only tests with «gpu» in the path
 
 set -euo pipefail
 
@@ -49,6 +50,9 @@ trap cleanup EXIT
 # Разбор аргументов
 with_root=0
 TEST_JOBS="${BS_TEST_JOBS:-1}"
+# Фильтры имён тестов (OR-логика); пустой массив = запускать всё
+# Test name filters (OR logic); empty array = run everything
+declare -a TEST_FILTERS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --with-root) with_root=1; shift ;;
@@ -56,12 +60,23 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { echo "--jobs requires a number / --jobs требует число" >&2; exit 2; }
       TEST_JOBS="$2"; shift 2 ;;
     --jobs=*) TEST_JOBS="${1#--jobs=}"; shift ;;
+    --filter)
+      [[ $# -ge 2 ]] || { echo "--filter requires a pattern / --filter требует шаблон" >&2; exit 2; }
+      [[ -n "$2" ]] || { echo "--filter: empty pattern / пустой шаблон" >&2; exit 2; }
+      TEST_FILTERS+=("$2"); shift 2 ;;
+    --filter=*)
+      [[ -n "${1#--filter=}" ]] || { echo "--filter: empty pattern / пустой шаблон" >&2; exit 2; }
+      TEST_FILTERS+=("${1#--filter=}"); shift ;;
     -h|--help)
-      echo "Usage: bash tests/runalltests.sh [--with-root] [--jobs N]"
+      echo "Usage: bash tests/runalltests.sh [--with-root] [--jobs N] [--filter PATTERN]..."
       echo "  --with-root  Также запустить root-требующие/деструктивные тесты (нужен root)"
       echo "               Also run root-requiring/destructive tests (requires root)"
       echo "  --jobs N     Параллельных тестов (default 1; env BS_TEST_JOBS)"
       echo "               Parallel tests (default 1; env BS_TEST_JOBS)"
+      echo "  --filter P   Запускать только тесты, чей путь (относительно tests/) содержит P"
+      echo "               (можно несколько; OR; регистр не важен; нет совпадений — код 2)"
+      echo "               Run only tests whose path (relative to tests/) contains P"
+      echo "               (repeatable; OR; case-insensitive; no match exits 2)"
       exit 0 ;;
     *)
       echo "Unknown option: ${1}" >&2
@@ -109,6 +124,25 @@ queue_run() {
   TEST_SKIPS+=("")
 }
 
+# Фильтр --filter: регистронезависимое подстрочное совпадение пути теста
+# относительно tests/ (например, unit/testgpuunit.sh). Несколько фильтров —
+# OR; пустой список фильтров = запускать всё.
+# --filter: case-insensitive substring match of the test path relative to
+# tests/ (e.g. unit/testgpuunit.sh). Multiple filters are OR-ed; an empty
+# filter list runs everything.
+matches_filter() {
+  local rel="$1" f
+  if (( ${#TEST_FILTERS[@]} == 0 )); then
+    return 0
+  fi
+  for f in "${TEST_FILTERS[@]}"; do
+    if [[ "${rel,,}" == *"${f,,}"* ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Запуск тестов каталога
 # @description Run all tests from a directory (skips root tests unless allowed)
 # @param $1 Directory / Каталог
@@ -122,6 +156,8 @@ run_test_dir() {
   local test_file test_name
   for test_file in "${dir}"/*.sh; do
     [[ -f "${test_file}" ]] || continue
+    # --filter сужает очередь уже на этапе постановки / --filter narrows the queue at enqueue time
+    matches_filter "${test_file}" || continue
     test_name=$(basename "${test_file}" .sh)
     if is_root_test "${test_file}"; then
       if [[ "${with_root}" -eq 1 ]] && [[ "${EUID}" -eq 0 ]]; then
@@ -261,6 +297,17 @@ main() {
   run_test_dir "status" "Status Tests / Тесты статуса"
   run_test_dir "audit" "Audit Tests / Тесты аудита"
   run_test_dir "demos" "Demo Tests / Демонстрационные тесты"
+
+  # Честность: опечатка в фильтре не должна тихо «провести» весь набор
+  # Honesty: a typo in the filter must not silently «pass» the whole suite
+  if (( ${#TEST_FILTERS[@]} > 0 )); then
+    if (( ${#TEST_LABELS[@]} == 0 )); then
+      echo "No tests match filter(s): ${TEST_FILTERS[*]} / Нет тестов под фильтр(ы): ${TEST_FILTERS[*]}" >&2
+      exit 2
+    fi
+    echo -e "${YELLOW}Filter / Фильтр:${NC} ${TEST_FILTERS[*]}"
+    echo
+  fi
 
   if (( TEST_JOBS > 1 )); then
     run_parallel
