@@ -232,7 +232,7 @@ esac
 # первый аргумент — путь к существующему скрипту, а не команда.
 if [ $# -ge 1 ] && [ -f "$1" ]; then
   case "$1" in
-    help|-h|--help|version|env|list|clean|lang-doc|lsp|chat|sync|rfc|api|ts|audit|doctor|run|build|repl|calc|cache|init-shell|shebang|call|update|uninstall|where) : ;;
+    help|-h|--help|version|env|list|clean|lang-doc|lsp|chat|sync|rfc|api|ts|attrs|audit|doctor|run|build|repl|calc|cache|init-shell|shebang|call|update|uninstall|where) : ;;
     *) BS_SHEBANG=1 ;;
   esac
 fi
@@ -267,6 +267,7 @@ case "${1:-help}" in
   api)            shift; bs_cli_delegate api bs::cli::api_cmd "$@" ;;
   ts)             shift; bs_cli_delegate ts bs::cli::ts_cmd "$@" ;;
   audit)          shift; bs_cli_delegate audit bs::cli::audit_cmd "$@" ;;
+  attrs)          shift; bs_cli_delegate attrs bs::cli::attrs_cmd "$@" ;;
   doctor)         shift; bs_cli_doctor_cmd "$@" ;;
   run)            shift; bs_cli_delegate run bs::cli::run_cmd "$@" ;;
   build)          shift; bs_cli_delegate build bs::cli::build_cmd "$@" ;;

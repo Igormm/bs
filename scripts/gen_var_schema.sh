@@ -29,6 +29,18 @@
 
 set -eu
 
+# Канонический реестр @-ключей: allowlist 14 ключей спеки @var живёт в core/attrs.sh
+# (bs_attrs_var_key_ok), а не здесь. Порядок — как у загрузчика: shell.sh, prereq.sh, attrs.sh.
+# The canonical @-key registry: the 14-key @var spec allowlist lives in core/attrs.sh
+# (bs_attrs_var_key_ok), not here. Order — as in the loader: shell.sh, prereq.sh, attrs.sh.
+__gs_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# shellcheck disable=SC1090,SC1091
+. "${__gs_root}/bootstrap/shell.sh"
+# shellcheck disable=SC1090,SC1091
+. "${__gs_root}/core/prereq.sh"
+# shellcheck disable=SC1090,SC1091
+. "${__gs_root}/core/attrs.sh"
+
 out=core/var-schema.sh
 check=0
 list=0
@@ -113,12 +125,10 @@ scan_file() {
           __gs_key=${__gs_body%% *}
           __gs_val=${__gs_body#* }
           [ "$__gs_val" = "$__gs_body" ] && __gs_val=
-          case $__gs_key in
-            type|ops|scope|visibility|default|range|unit|on_invalid|on_change|secret|since|deprecated|owner|description) ;;
-            *)
-              printf 'gen_var_schema: %s:%s: unknown key @%s\n' "$__gs_f" "$__gs_ln" "$__gs_key" >&2
-              exit 2 ;;
-          esac
+          if ! bs_attrs_var_key_ok "$__gs_key"; then
+            printf 'gen_var_schema: %s:%s: unknown key @%s\n' "$__gs_f" "$__gs_ln" "$__gs_key" >&2
+            exit 2
+          fi
           case $__gs_val in
             *';'*)
               printf 'gen_var_schema: %s:%s: @%s value must not contain ";"\n' "$__gs_f" "$__gs_ln" "$__gs_key" >&2

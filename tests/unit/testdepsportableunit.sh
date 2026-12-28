@@ -24,7 +24,7 @@ probe() {
     local -r sh_bin="$1" snippet="$2"
     local f
     : > "${T}/probe.sh"
-    for f in bootstrap/shell.sh core/prereq.sh core/const.sh core/logger.sh core/quiet.sh core/data.sh core/utils.sh core/deps.sh; do
+    for f in bootstrap/shell.sh core/prereq.sh core/attrs.sh core/const.sh core/logger.sh core/quiet.sh core/data.sh core/utils.sh core/deps.sh; do
         printf 'BS_CURRENT_FILE="%s/%s"\n. "%s/%s"\n' "${BS_PROJECT_ROOT}" "${f}" "${BS_PROJECT_ROOT}" "${f}" >> "${T}/probe.sh"
     done
     printf '%s\n' "${snippet}" >> "${T}/probe.sh"

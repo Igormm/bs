@@ -62,6 +62,8 @@
 # Примечание: строгий режим (set -euo pipefail) и IFS задаются только в точках входа
 # Note: strict mode (set -euo pipefail) and IFS are set only in entry points
 
+# @depends core/attrs
+
 bs_guard VAR || return 0
 
 # Реестр объявленных имён (через пробел); схемы — в __bs_vm_spec_<имя>.
@@ -242,11 +244,10 @@ bs_var_has_schema() {
 # @description Допустимый ли ключ спецификации / Whether a spec key is allowed
 # @param $1 key / ключ
 # @returns 0 allowed / 1 not
+# Allowlist living in the canonical registry core/attrs.sh (@depends core/attrs).
+# Allowlist живёт в каноническом реестре core/attrs.sh (@depends core/attrs).
 bs_var_spec_key_ok() {
-  case "${1-}" in
-    type|ops|scope|visibility|default|range|unit|on_invalid|on_change|secret|since|deprecated|owner|description) return 0 ;;
-  esac
-  return 1
+  bs_attrs_var_key_ok "${1-}"
 }
 
 # @private

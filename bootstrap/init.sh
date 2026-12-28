@@ -8,15 +8,17 @@
 # Назначение: определить корень проекта, экспортировать BS_ROOT и загрузить ядро через loader.
 #
 # Режимы ядра / Kernel modes (BS_KERNEL_MODE)
-#   full  — bash 4.2+: 17 модулей core/ (prereq, lang, const, var, str, num, msg, logger, quiet, fmt,
-#           data, errorhandler, version, utils, config, deps, args; их грузит bootstrap/kernel.sh) и
-#           мосты lib/compat/deps, lib/compat/lang, lib/compat/args; calc — по запросу;
-#   posix — dash, ash, ksh, mksh, zsh: те же 17 модулей core/, без мостов; calc — по запросу,
+#   full  — bash 4.2+: 20 модулей core/ (prereq, lang, const, var, store, str, num, msg, logger, quiet,
+#           fmt, data, errorhandler, strict, version, utils, config, attrs, deps, args; их грузит
+#           bootstrap/kernel.sh) и мосты lib/compat/deps, lib/compat/lang, lib/compat/args;
+#           calc — по запросу;
+#   posix — dash, ash, ksh, mksh, zsh: те же 20 модулей core/, без мостов; calc — по запросу,
 #           всё lib/ — только в режиме full (bash ниже 4.2 отклоняется).
-#   full  — bash 4.2+: 17 core/ modules (prereq, lang, const, var, str, num, msg, logger, quiet, fmt,
-#           data, errorhandler, version, utils, config, deps, args; bootstrap/kernel.sh loads them) and
-#           the bridges lib/compat/deps, lib/compat/lang, lib/compat/args; calc is loaded on demand;
-#   posix — dash, ash, ksh, mksh and zsh: the same 17 core/ modules, no bridges; calc is loaded on
+#   full  — bash 4.2+: 20 core/ modules (prereq, lang, const, var, store, str, num, msg, logger, quiet,
+#           fmt, data, errorhandler, strict, version, utils, config, attrs, deps, args;
+#           bootstrap/kernel.sh loads them) and the bridges lib/compat/deps, lib/compat/lang,
+#           lib/compat/args; calc is loaded on demand;
+#   posix — dash, ash, ksh, mksh and zsh: the same 20 core/ modules, no bridges; calc is loaded on
 #           demand, all of lib/ is in the full mode only (a bash older than 4.2 is refused).
 #
 # Каталог bootstrap/ / The bootstrap/ directory
@@ -148,9 +150,9 @@ export BS_KERNEL_MODE
 # Add local bin to PATH
 bs_append_local_bin_to_path
 
-# Ядро (core/*) загружает bootstrap/kernel.sh: загрузчик, 17 модулей и конфигурацию; BS_HOME по
+# Ядро (core/*) загружает bootstrap/kernel.sh: загрузчик, 20 модулей и конфигурацию; BS_HOME по
 # умолчанию равен BS_ROOT. Тот же POSIX-файл подключают dash, ash, ksh, mksh и zsh напрямую.
-# The kernel (core/*) is loaded by bootstrap/kernel.sh: the loader, 17 modules and the configuration;
+# The kernel (core/*) is loaded by bootstrap/kernel.sh: the loader, 20 modules and the configuration;
 # BS_HOME defaults to BS_ROOT. The same POSIX file is sourced directly by dash, ash, ksh, mksh and zsh.
 if [ ! -f "${BS_ROOT}/bootstrap/kernel.sh" ]; then
   printf 'BS: error: kernel.sh not found in %s/bootstrap/\n' "${BS_ROOT}" >&2

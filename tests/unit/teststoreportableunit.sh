@@ -15,7 +15,7 @@ readonly BS_PROJECT_ROOT="$(cd "${TEST_SCRIPT_DIR}/../.." && pwd)"
 readonly MODULE_SH="${BS_PROJECT_ROOT}/core/store.sh"
 readonly BUILD="${BS_PROJECT_ROOT}/scripts/build_store_helper.sh"
 # the files the probe sources, in dependency order / файлы, которые подключает проба, по порядку зависимостей
-readonly PROBE_FILES=(bootstrap/shell.sh core/prereq.sh core/var.sh core/store.sh)
+readonly PROBE_FILES=(bootstrap/shell.sh core/prereq.sh core/attrs.sh core/var.sh core/store.sh)
 
 source "${TEST_SCRIPT_DIR}/../testframework.sh"
 

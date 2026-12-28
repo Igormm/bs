@@ -23,12 +23,12 @@
 #   Настоящие функции — bs_deps_*; в bash и zsh — ещё и прежние deps::*. Прежняя
 #   deps::missing_tools (результат — НАСТОЯЩИЙ массив bash) — в lib/compat/deps.sh.
 #
-# @depends core/const, core/logger, core/utils
+# @depends core/const, core/logger, core/utils, core/attrs
 
 bs_guard "CORE_DEPS" || return 0
 
 # Зависимости / Dependencies
-bs_source_relative "const.sh" "logger.sh" "utils.sh"
+bs_source_relative "const.sh" "logger.sh" "utils.sh" "attrs.sh"
 
 # @global CORE_DEPS_VERSION — Module version (category: module-flag)
 # @global CORE_DEPS_VERSION — Версия модуля (категория: module-flag)
@@ -47,11 +47,12 @@ bs_deps_parse_optdeps() {
   if [ -z "${1:-}" ] || [ ! -f "$__bs_dp_file" ]; then
     return 0
   fi
-  __bs_dp_line=$(grep -m1 "^[[:space:]]*#.*@optdeps" "$__bs_dp_file" 2>/dev/null || true)
-  if [ -z "$__bs_dp_line" ]; then
-    return 0
-  fi
-  printf '%s\n' "$__bs_dp_line" | sed 's/.*@optdeps[[:space:]]*//; s/[[:space:]]*$//; s/,[[:space:]]*/ /g; s/[[:space:]]\{1,\}/ /g'
+  # Чтение — через канонический реестр core/attrs.sh; здесь только нормализация
+  # списка: «sh,  NOPE   ls» → «sh NOPE ls» (запятая и беглые пробелы → один).
+  # Reading goes through the canonical registry core/attrs.sh; all that stays
+  # here is list normalization: «sh,  NOPE   ls» → «sh NOPE ls».
+  __bs_dp_val=$(bs_attrs_file_attr "$__bs_dp_file" optdeps) || return 0
+  printf '%s\n' "$__bs_dp_val" | sed 's/,[[:space:]]*/ /g; s/[[:space:]]\{1,\}/ /g; s/[[:space:]]*$//'
 }
 
 # Public API / Публичный API

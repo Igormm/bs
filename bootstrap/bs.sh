@@ -624,6 +624,65 @@ bs::cli::api_cmd() {
   esac
 }
 
+# @description Команда `bs attrs`: реестр @-ключей core/attrs.sh (dump/scan/check/func/var).
+# @description The `bs attrs` command: the @-key registry of core/attrs.sh (dump/scan/check/func/var).
+# @param $* subcommand / субкоманда
+# @stdout результат субкоманды / the subcommand result
+# @returns 0 ok; 2 у check найдены неизвестные ключи / check found unknown keys
+bs::cli::attrs_cmd() {
+  local sub="${1:-}"
+  shift || true
+
+  local f rc bad=0
+  case "${sub}" in
+    scan|check|func|var)
+      [[ $# -ge 1 ]] || bs::cli::die "attrs ${sub}: requires FILE (e.g. bs attrs ${sub} core/attrs.sh)"
+      ;;
+    -h|--help|"") ;;
+    *) bs::cli::die "attrs: unknown subcommand: ${sub} (see: bs attrs --help)" ;;
+  esac
+
+  case "${sub}" in
+    scan)
+      for f in "$@"; do
+        bs_attrs_scan "$f" || bs::cli::die "attrs scan: file not found: $f"
+      done ;;
+    check)
+      for f in "$@"; do
+        rc=0
+        bs_attrs_check "$f" || rc=$?
+        case "${rc}" in
+          0) ;;
+          1) bs::cli::die "attrs check: file not found: $f" ;;
+          *) bad=2 ;;
+        esac
+      done
+      return "${bad}" ;;
+    func)
+      for f in "$@"; do
+        bs_attrs_func "$f" || bs::cli::die "attrs func: file not found: $f"
+      done ;;
+    var)
+      for f in "$@"; do
+        bs_attrs_var_block "$f" || bs::cli::die "attrs var: file not found: $f"
+      done ;;
+    -h|--help)
+      printf 'Usage: bs attrs [subcommand] [FILE...]\n\n'
+      printf 'The attribute registry of core/attrs.sh: @-keys of files, @var blocks and DocBlock tags.\n'
+      printf 'Реестр атрибутов core/attrs.sh: @-ключи файлов, @var-блоки и теги DocBlock.\n\n'
+      printf '  (no subcommand)  dump the registry: LEVEL<TAB>KEY / выгрузить реестр\n'
+      printf '  scan FILE...     attribute lines: LINE<TAB>KEY<TAB>VALUE / строки-атрибуты файла\n'
+      printf '  check FILE...    unknown @-keys, rc 2 = found / неизвестные @-ключи\n'
+      printf '  func FILE        DocBlock tags per function: FUNC<TAB>TAG<TAB>VALUE\n'
+      printf '  var FILE         @var blocks: NAME<TAB>KEY=VALUE;...\n'
+      printf '  -h, --help       this help / эта справка\n'
+      ;;
+    *)
+      bs_attrs_dump ;;
+  esac
+  return 0
+}
+
 bs::cli::audit_cmd() {
   local -r audit_gnu_tools='grep[[:space:]]+-P|sed[[:space:]]+-z|sha256sum|stat[[:space:]]+-c|date[[:space:]]+\+%N|readlink[[:space:]]+-f|head[[:space:]]+-c'
   local audit_roots_str="${1:-core lib}"
@@ -635,7 +694,9 @@ bs::cli::audit_cmd() {
     n="$(grep -cE "${audit_gnu_tools}" "${file}" 2>/dev/null || true)"
     if (( n > 0 )); then
       local tier
-      tier="$(grep -m1 '^# @tier' "${file}" | awk '{print $3}' || true)"
+      # Чтение @tier — через канонический реестр core/attrs.sh
+      # The @tier read goes through the canonical registry core/attrs.sh
+      tier="$(bs_attrs_file_attr "${file}" tier || true)"
       printf '  %-40s GNU-only: %-3d tier: %s\n' "${file}" "${n}" "${tier:-unspecified}"
       bad=1
     fi

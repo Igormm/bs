@@ -39,7 +39,7 @@ source "${SCRIPT_DIR}/testframework.sh"
 
 # Модули, автозагружаемые точкой входа (bootstrap/init.sh)
 # Modules auto-loaded by the entry point (bootstrap/init.sh)
-readonly AUTO_LOADED=(core/prereq core/lang core/const core/logger core/errorhandler core/version core/utils core/config core/deps)
+readonly AUTO_LOADED=(core/prereq core/lang core/const core/logger core/errorhandler core/version core/utils core/config core/attrs core/deps)
 
 declare -gA KNOWN_FUNCS=()
 declare -gA FULL_FUNCS=()

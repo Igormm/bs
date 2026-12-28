@@ -17,6 +17,7 @@ def docmeta:
       | .cur = $m.t
       | if $m.t == "description" then .description = $m.v
         elif $m.t == "return" then .returns = $m.v
+        elif $m.t == "returns" then .returns = $m.v
         elif $m.t == "stdout" then .stdout = $m.v
         elif $m.t == "example" then .example = $m.v
         elif $m.t == "tier" then .tier = $m.v

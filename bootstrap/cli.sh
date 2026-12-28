@@ -107,7 +107,7 @@ bs_cli_maybe_exec_script() {
     '') ;;
     *)
       case "$1" in
-        help|-h|--help|version|env|list|clean|lang-doc|lsp|chat|sync|rfc|api|ts|audit|doctor|build|repl|calc|cache|init-shell|shebang|call|update|uninstall|where) ;;
+        help|-h|--help|version|env|list|clean|lang-doc|lsp|chat|sync|rfc|api|ts|attrs|audit|doctor|build|repl|calc|cache|init-shell|shebang|call|update|uninstall|where) ;;
         *)
           if [ -f "$1" ]; then
             __bs_cli_es_script=$1
@@ -174,6 +174,7 @@ bs_cli_help() {
   bs_cli_help_row 'api <sub> [args]' 'OpenAPI 3.x client / OpenAPI-клиент'
   bs_cli_help_row 'ts <command>' 'TypeScript toolchain / TS-тулчейн'
   bs_cli_help_row 'audit [roots]' 'GNU-only tool audit / аудит GNU-зависимостей'
+  bs_cli_help_row 'attrs [sub] [FILE]' 'Attribute registry: dump/scan/check @-keys / реестр @-ключей'
   bs_cli_help_row 'chat [opts]' 'Interactive LLM chat / чат с LLM'
   bs_cli_help_row 'clean [opts] [file]' 'Clean pasted text: window or filter / очистка вставленного текста'
 
@@ -231,6 +232,7 @@ bs_cli_help_cmd() {
     api)            bs_cli_delegate api bs::cli::api_cmd --help ;;
     ts)             bs_cli_delegate ts bs::cli::ts_cmd --help ;;
     audit)          bs_cli_delegate audit bs::cli::audit_cmd --help ;;
+    attrs)          bs_cli_delegate attrs bs::cli::attrs_cmd --help ;;
     doctor)         bs_cli_doctor_cmd --help ;;
     run)            printf 'Usage: bs run <script> [args...]\n\nExecute a script inside the BS environment.\n' ;;
     build)          bs_cli_delegate build bs::cli::build_cmd --help ;;
