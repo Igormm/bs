@@ -12,6 +12,7 @@
 tests/
 ├── runalltests.sh                 # Основной запуск тестов
 ├── testframework.sh               # Функции-проверки для написания тестов
+├── tui_pty.sh                     # pty-хрнесс для e2e-тестов (script(1))
 ├── validatesyntax.sh              # Проверка синтаксиса через bash -n
 ├── validateshellcheck.sh          # Проверка ShellCheck
 ├── unit/                          # Модульные тесты core и lib
@@ -28,6 +29,11 @@ tests/
 │   ├── testvkapi.sh               # lib/integration/vkapi (мок curl)
 │   ├── testvkmusic.sh             # lib/integration/vkmusic (моки curl/vkapi, изолированный HOME)
 │   └── testwireguard.sh           # lib/integration/wireguard — требует root, см. ниже
+├── e2e/                           # E2E-тесты: TUI через настоящий pty и CLI-поверхности
+│   │                              # визардов; pty-кейсы пропускаются без script(1)/timeout(1)
+│   ├── testtuiptye2e.sh           # examples/tui_showcase.sh — TUI-слой
+│   ├── testwidgetsptye2e.sh       # examples/widgets_showcase.sh — виджеты 0.34
+│   └── testwizardclie2e.sh        # CLI-поверхности визардов sshd/fail2ban/bootloader/locale
 ├── data/
 │   └── testdataprocessor.sh       # lib/data/dataprocessor (jq/xmllint/pyyaml)
 ├── frameworks/
@@ -52,7 +58,7 @@ BS_TEST_JOBS=8 bash tests/runalltests.sh  # то же через окружен�
 bash tests/runalltests.sh --filter gpu   # только тесты с «gpu» в пути (OR, регистр не важен)
 ```
 
-Пути вычисляются от расположения скрипта, поэтому прогон работает из любого каталога. Раннер обходит каталоги в порядке: `unit`, `integration`, `data`, `frameworks`, `network`, `status`, `audit`, `demos`, затем выводит сводку (всего / пройдено / провалено / пропущено) и завершается с кодом `0`, если провалов нет, иначе `1`. Неизвестная опция — код выхода `2`. По умолчанию последовательный режим; `--jobs N` / `BS_TEST_JOBS=N` включает изолированные параллельные воркеры со сбором результатов в родителе. `--filter PATTERN` (повторяемо, OR) ограничивает прогон тестами, чей путь относительно `tests/` содержит шаблон (регистр не важен); если совпадений нет — код выхода `2`.
+Пути вычисляются от расположения скрипта, поэтому прогон работает из любого каталога. Раннер обходит каталоги в порядке: `unit`, `integration`, `e2e`, `data`, `frameworks`, `network`, `status`, `audit`, `demos`, затем выводит сводку (всего / пройдено / провалено / пропущено) и завершается с кодом `0`, если провалов нет, иначе `1`. Неизвестная опция — код выхода `2`. По умолчанию последовательный режим; `--jobs N` / `BS_TEST_JOBS=N` включает изолированные параллельные воркеры со сбором результатов в родителе. `--filter PATTERN` (повторяемо, OR) ограничивает прогон тестами, чей путь относительно `tests/` содержит шаблон (регистр не важен); если совпадений нет — код выхода `2`.
 
 Обычный прогон не требует root и ничего не пишет в `/etc` или реальный `~/.config`: модули, работающие с домашним каталогом, тестируются в изолированном временном `HOME`.
 

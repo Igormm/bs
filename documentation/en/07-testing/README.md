@@ -12,6 +12,7 @@ All tests live in `tests/`, grouped by type:
 tests/
 ├── runalltests.sh                 # Main test runner
 ├── testframework.sh               # Assertion helpers for writing tests
+├── tui_pty.sh                     # pty harness for e2e tests (script(1))
 ├── validatesyntax.sh              # bash -n syntax validation
 ├── validateshellcheck.sh          # ShellCheck validation
 ├── unit/                          # Unit tests for core and lib modules
@@ -28,6 +29,11 @@ tests/
 │   ├── testvkapi.sh               # lib/integration/vkapi (curl mock)
 │   ├── testvkmusic.sh             # lib/integration/vkmusic (curl/vkapi mocks, isolated HOME)
 │   └── testwireguard.sh           # lib/integration/wireguard — requires root, see below
+├── e2e/                           # E2E tests: TUI through a real pty and wizard CLI
+│   │                              # surfaces; pty cases skip without script(1)/timeout(1)
+│   ├── testtuiptye2e.sh           # examples/tui_showcase.sh — the TUI layer
+│   ├── testwidgetsptye2e.sh       # examples/widgets_showcase.sh — 0.34 widgets
+│   └── testwizardclie2e.sh        # CLI surfaces of the sshd/fail2ban/bootloader/locale wizards
 ├── data/
 │   └── testdataprocessor.sh       # lib/data/dataprocessor (jq/xmllint/pyyaml)
 ├── frameworks/
@@ -52,7 +58,7 @@ BS_TEST_JOBS=8 bash tests/runalltests.sh  # same, via environment
 bash tests/runalltests.sh --filter gpu   # only tests with «gpu» in the path (OR, case-insensitive)
 ```
 
-Paths are resolved from the script location, so the run works from any directory. The runner walks the directories in this order: `unit`, `integration`, `data`, `frameworks`, `network`, `status`, `audit`, `demos`, then prints a summary (total / passed / failed / skipped) and exits `0` if nothing failed, `1` otherwise. An unknown option exits with code `2`. Serial is the default; `--jobs N` / `BS_TEST_JOBS=N` enables isolated parallel workers with parent-side result aggregation. `--filter PATTERN` (repeatable, OR) restricts the run to tests whose path relative to `tests/` contains the pattern (case-insensitive); if nothing matches, the exit code is `2`.
+Paths are resolved from the script location, so the run works from any directory. The runner walks the directories in this order: `unit`, `integration`, `e2e`, `data`, `frameworks`, `network`, `status`, `audit`, `demos`, then prints a summary (total / passed / failed / skipped) and exits `0` if nothing failed, `1` otherwise. An unknown option exits with code `2`. Serial is the default; `--jobs N` / `BS_TEST_JOBS=N` enables isolated parallel workers with parent-side result aggregation. `--filter PATTERN` (repeatable, OR) restricts the run to tests whose path relative to `tests/` contains the pattern (case-insensitive); if nothing matches, the exit code is `2`.
 
 The default run needs no root and writes nothing to `/etc` or the real `~/.config`: modules that touch the home directory are tested in an isolated temporary `HOME`.
 
