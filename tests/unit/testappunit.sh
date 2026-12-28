@@ -424,6 +424,77 @@ test_picker_filter_mode_keys() {
     testframework::assert_equal "" "${TUI_APP_PICKER_FILTER}" "ENTER is not typed into the filter"
 }
 
+test_picker_scroll_and_page_keys() {
+    TUI_COLS=60
+    TUI_LINES=8
+    tui::app::__reset
+    tui::app::picker_modal "Pick" test_picker_submit test_cb alpha beta gamma delta epsilon
+    # Экран задан 8 строками: видимая ёмкость пикера = TUI_LINES-6 = 2
+    # The screen is set to 8 rows: picker visible capacity = TUI_LINES-6 = 2
+    testframework::assert_equal "2" "$(( TUI_LINES - 6 ))" "picker visible capacity is 2 rows"
+
+    tui::app::key DOWN
+    tui::app::key DOWN
+    testframework::assert_equal "2" "${TUI_APP_PICKER_CURSOR}" "DOWN twice moves to row 2"
+    testframework::assert_equal "1" "${TUI_APP_PICKER_SCROLL}" "scroll follows the cursor past the window"
+
+    tui::app::key PGDN
+    testframework::assert_equal "4" "${TUI_APP_PICKER_CURSOR}" "PGDN jumps a page"
+    testframework::assert_equal "3" "${TUI_APP_PICKER_SCROLL}" "scroll follows PGDN"
+
+    tui::app::key PGUP
+    testframework::assert_equal "2" "${TUI_APP_PICKER_CURSOR}" "PGUP jumps back a page"
+    testframework::assert_equal "2" "${TUI_APP_PICKER_SCROLL}" "scroll follows PGUP"
+
+    tui::app::key END
+    testframework::assert_equal "4" "${TUI_APP_PICKER_CURSOR}" "END jumps to the last item"
+    testframework::assert_equal "3" "${TUI_APP_PICKER_SCROLL}" "scroll follows END"
+
+    tui::app::key HOME
+    testframework::assert_equal "0" "${TUI_APP_PICKER_CURSOR}" "HOME jumps to the first item"
+    testframework::assert_equal "0" "${TUI_APP_PICKER_SCROLL}" "scroll resets on HOME"
+
+    # На коротком списке PGDN/END не уходят за конец
+    # On a short list PGDN/END never pass the end
+    tui::app::__reset
+    tui::app::picker_modal "Pick" test_picker_submit test_cb a b
+    tui::app::key PGDN
+    testframework::assert_equal "1" "${TUI_APP_PICKER_CURSOR}" "PGDN clamps on a short list"
+    tui::app::key END
+    testframework::assert_equal "1" "${TUI_APP_PICKER_CURSOR}" "END clamps on a short list"
+
+    # Фильтр, сужающий список, зажимает прокрутку
+    # A filter that narrows the list clamps the scroll
+    tui::app::__reset
+    tui::app::picker_modal "Pick" test_picker_submit test_cb alpha beta gamma delta epsilon
+    tui::app::key END
+    testframework::assert_equal "3" "${TUI_APP_PICKER_SCROLL}" "END scrolls deep first"
+    tui::app::key /
+    tui::app::key e
+    tui::app::key p
+    tui::app::key s
+    testframework::assert_equal "1" "${#TUI_APP_PICKER_VIEW[@]}" "filter narrows to one item"
+    testframework::assert_equal "0" "${TUI_APP_PICKER_SCROLL}" "scroll clamps when the list narrows"
+}
+
+test_picker_draw_scroll() {
+    test_app_setup_draw
+    tui::app::picker_modal "Pick" test_picker_submit test_cb alpha beta gamma delta epsilon
+    tui::app::key END
+    testframework::assert_equal "3" "${TUI_APP_PICKER_SCROLL}" "END scrolls the window"
+    tui::app::__draw_modal
+
+    # ph=6, CENTER_Y=1, CENTER_X=2; элемент i на put-строке 4+i-scroll,
+    # т.е. delta (i=3, scroll=3) — cell-строка 3, epsilon (i=4) — cell-
+    # строка 4; метка «[ ] » занитает cell-колонки 4–7, текст — с колонки 8
+    # ph=6, CENTER_Y=1, CENTER_X=2; item i sits on put row 4+i-scroll, i.e.
+    # delta (i=3, scroll=3) on cell row 3, epsilon (i=4) on cell row 4; the
+    # «[ ] » mark takes cell columns 4–7, text starts at column 8
+    testframework::assert_equal "d" "$(tui::cell 3 8)" "first visible row shows delta, not alpha"
+    testframework::assert_equal "e" "$(tui::cell 4 8)" "last item drawn above the bottom border"
+    testframework::assert_equal "[" "$(tui::cell 3 4)" "item mark drawn at the scrolled position"
+}
+
 declare -g TEST_FORM_ARGS=""
 
 test_form_submit() {
@@ -933,6 +1004,8 @@ main() {
     test_picker_modal
     test_picker_modal_empty_and_cancel
     test_picker_filter_mode_keys
+    test_picker_scroll_and_page_keys
+    test_picker_draw_scroll
 
     testframework::section "Form modal / Модалка формы"
     test_form_register

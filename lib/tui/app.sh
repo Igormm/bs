@@ -120,6 +120,10 @@ declare -gi TUI_APP_PICKER_FILTER_MODE=0
 # @global TUI_APP_PICKER_CURSOR — Tui: cursor row inside the filtered view (category: state)
 # @global TUI_APP_PICKER_CURSOR — строка курсора внутри отфильтрованного вида (категория: state)
 declare -gi TUI_APP_PICKER_CURSOR=0
+# @global TUI_APP_PICKER_SCROLL — Tui: first visible row of the picker view
+#   (category: state)
+# @global TUI_APP_PICKER_SCROLL — первая видимая строка вида пикера (категория: state)
+declare -gi TUI_APP_PICKER_SCROLL=0
 # @global TUI_APP_FORM_FIELDS — Tui: form field definitions, \x1f-joined
 #   entries "type\x1fname\x1flabel\x1fextra" (category: state)
 # @global TUI_APP_FORM_FIELDS — Tui: определения полей формы, записи
@@ -221,6 +225,7 @@ tui::app::__reset() {
     TUI_APP_PICKER_FILTER=""
     TUI_APP_PICKER_FILTER_MODE=0
     TUI_APP_PICKER_CURSOR=0
+    TUI_APP_PICKER_SCROLL=0
     TUI_APP_FORM_FIELDS=()
     TUI_APP_FORM_VALUES=()
     TUI_APP_FORM_CURSOR=0
@@ -406,15 +411,17 @@ tui::app::confirm_modal() {
 # @description Open a multi-select picker modal. Items keep their original
 # @description order; the selection is keyed by original index, so it survives
 # @description filtering. `/` enters filter mode (case-insensitive substring);
-# @description space toggles the item under the cursor; ENTER submits (the
-# @description callback receives the selected values as arguments, in original
-# @description order); ESC/q cancels.
+# @description space toggles the item under the cursor; UP/DOWN/PGUP/PGDN/
+# @description HOME/END navigate the list (long lists scroll); ENTER submits
+# @description (the callback receives the selected values as arguments, in
+# @description original order); ESC/q cancels.
 # @description Открыть модалку мультивыбора. Элементы сохраняют исходный порядок;
 # @description выбор привязан к исходному индексу и переживает фильтрацию.
 # @description `/` включает режим фильтра (подстрока без учёта регистра);
-# @description space переключает элемент под курсором; ENTER подтверждает
-# @description (колбэк получает выбранные значения аргументами в исходном
-# @description порядке); ESC/q отменяет.
+# @description space переключает элемент под курсором; UP/DOWN/PGUP/PGDN/
+# @description HOME/END ходят по списку (длинный список прокручивается);
+# @description ENTER подтверждает (колбэк получает выбранные значения аргументами
+# @description в исходном порядке); ESC/q отменяет.
 # @param $1 title, $2 submit callback, $3 [cancel callback, only if it names an
 # @param existing function], $4.. items
 tui::app::picker_modal() {
@@ -688,6 +695,7 @@ tui::app::close_modal() {
     TUI_APP_PICKER_FILTER=""
     TUI_APP_PICKER_FILTER_MODE=0
     TUI_APP_PICKER_CURSOR=0
+    TUI_APP_PICKER_SCROLL=0
     TUI_APP_FORM_ERR=""
     return "${E_SUCCESS:-0}"
 }
@@ -787,12 +795,19 @@ tui::app::__draw_modal() {
             ;;
         picker)
             # Height: top border + filter line + one row per visible item +
-            #   bottom border, clamped to the screen.
+            #   bottom border, clamped to the screen. Rows outside the scroll
+            #   window are skipped.
             # Высота: верхняя рамка + строка фильтра + по строке на видимый
-            #   элемент + нижняя рамка, с зажимом по экрану.
-            local -i i r ph=$(( ${#TUI_APP_PICKER_VIEW[@]} + 4 ))
+            #   элемент + нижняя рамка, с зажимом по экрану. Строки вне окна
+            #   прокрутки пропускаются.
+            local -i i r ph vis scroll
             local mark text rst
+            ph=$(( ${#TUI_APP_PICKER_VIEW[@]} + 4 ))
             (( ph > TUI_LINES - 2 )) && ph=$(( TUI_LINES - 2 ))
+            vis=$(( ph - 4 ))
+            (( vis < 0 )) && vis=0
+            scroll="${TUI_APP_PICKER_SCROLL}"
+            (( scroll < 0 )) && scroll=0
             tui::center "${w}" "${ph}"
             tui::box "${TUI_CENTER_Y}" "${TUI_CENTER_X}" "${w}" "${ph}" \
                 "${TUI_APP_MODAL_TITLE}" "${st}"
@@ -803,9 +818,9 @@ tui::app::__draw_modal() {
                 tui::put $(( TUI_CENTER_Y + 2 )) $(( TUI_CENTER_X + 2 )) \
                     "/ ${TUI_APP_PICKER_FILTER}" "$(tui::theme::get accent)"
             fi
-            for (( i = 0; i < ${#TUI_APP_PICKER_VIEW[@]}; i++ )); do
-                r=$(( TUI_CENTER_Y + 3 + i ))
-                (( r >= TUI_CENTER_Y + ph - 1 )) && break
+            for (( i = scroll; i < ${#TUI_APP_PICKER_VIEW[@]}; i++ )); do
+                (( i - scroll >= vis )) && break
+                r=$(( TUI_CENTER_Y + 3 + i - scroll ))
                 if (( i == TUI_APP_PICKER_CURSOR )); then
                     rst="$(tui::theme::get sel)"
                 else
@@ -981,10 +996,10 @@ tui::app::__key_input() {
 # @private
 # @description Rebuild the picker view: original indices whose item matches
 # @description the filter as a case-insensitive substring (empty filter keeps
-# @description everything). Clamps the cursor into the new view.
+# @description everything). Clamps the cursor and scroll into the new view.
 # @description Перестроить вид пикера: исходные индексы, у которых элемент
 # @description содержит фильтр как подстроку без учёта регистра (пустой фильтр
-# @description оставляет всё). Курсор зажимается в новый вид.
+# @description оставляет всё). Курсор и прокрутка зажимаются в новый вид.
 tui::app::__picker_rebuild() {
     TUI_APP_PICKER_VIEW=()
     local -i i
@@ -1003,6 +1018,13 @@ tui::app::__picker_rebuild() {
     elif (( TUI_APP_PICKER_CURSOR >= n )); then
         TUI_APP_PICKER_CURSOR=$(( n - 1 ))
     fi
+    # Прокрутка не глубине списка / Scroll never deeper than the list
+    local -i maxvis=$(( TUI_LINES - 6 ))
+    (( maxvis < 1 )) && maxvis=1
+    local -i maxscroll=$(( n - maxvis ))
+    (( maxscroll < 0 )) && maxscroll=0
+    (( TUI_APP_PICKER_SCROLL < 0 )) && TUI_APP_PICKER_SCROLL=0
+    (( TUI_APP_PICKER_SCROLL > maxscroll )) && TUI_APP_PICKER_SCROLL=${maxscroll}
     return 0
 }
 
@@ -1046,6 +1068,20 @@ tui::app::__key_picker() {
             (( TUI_APP_PICKER_CURSOR + 1 < ${#TUI_APP_PICKER_VIEW[@]} )) && \
                 TUI_APP_PICKER_CURSOR=$(( TUI_APP_PICKER_CURSOR + 1 ))
             ;;
+        PGUP|PGDN|HOME|END)
+            local -i n=${#TUI_APP_PICKER_VIEW[@]}
+            local -i vis=$(( TUI_LINES - 6 ))
+            (( vis < 1 )) && vis=1
+            (( n < vis )) && vis=${n}
+            case "${TUI_KEY}" in
+                PGUP) TUI_APP_PICKER_CURSOR=$(( TUI_APP_PICKER_CURSOR - vis )) ;;
+                PGDN) TUI_APP_PICKER_CURSOR=$(( TUI_APP_PICKER_CURSOR + vis )) ;;
+                HOME) TUI_APP_PICKER_CURSOR=0 ;;
+                END)  TUI_APP_PICKER_CURSOR=$(( n - 1 )) ;;
+            esac
+            (( TUI_APP_PICKER_CURSOR < 0 )) && TUI_APP_PICKER_CURSOR=0
+            (( TUI_APP_PICKER_CURSOR >= n )) && TUI_APP_PICKER_CURSOR=$(( n - 1 ))
+            ;;
         ' ')
             local -i idx=-1
             (( ${#TUI_APP_PICKER_VIEW[@]} > 0 )) && \
@@ -1077,6 +1113,16 @@ tui::app::__key_picker() {
             is::not_empty "${TUI_APP_MODAL_CANCEL}" && "${TUI_APP_MODAL_CANCEL}"
             ;;
     esac
+    # Прокрутка следует за курсором / Scroll follows the cursor
+    local -i vn=${#TUI_APP_PICKER_VIEW[@]}
+    local -i vvis=$(( TUI_LINES - 6 ))
+    (( vvis < 1 )) && vvis=1
+    (( vn < vvis )) && vvis=${vn}
+    if (( TUI_APP_PICKER_CURSOR < TUI_APP_PICKER_SCROLL )); then
+        TUI_APP_PICKER_SCROLL="${TUI_APP_PICKER_CURSOR}"
+    elif (( TUI_APP_PICKER_CURSOR >= TUI_APP_PICKER_SCROLL + vvis )); then
+        TUI_APP_PICKER_SCROLL=$(( TUI_APP_PICKER_CURSOR - vvis + 1 ))
+    fi
     return 0
 }
 
