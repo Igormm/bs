@@ -25,55 +25,73 @@ readonly SSHD_MARK_END="# END bs-sshd"
 # @global SSHD_SECTIONS — Sshd: ordered section names (category: constant)
 # @global SSHD_SECTIONS — Sshd: упорядоченные имена секций (категория: constant)
 declare -ga SSHD_SECTIONS=("Network" "Authentication" "Access Control" \
-    "Forwarding" "Logging" "Cryptography" "SFTP" "Match")
+    "Forwarding" "Logging" "Display" "Cryptography" "SFTP" "Match")
 
 # @global SSHD_PARAM_ORDER — Sshd: ordered catalog keys (category: constant)
 # @global SSHD_PARAM_ORDER — Sshd: упорядоченные ключи каталога (категория: constant)
 declare -ga SSHD_PARAM_ORDER=(Port ListenAddress AddressFamily LoginGraceTime \
+    MaxStartups TCPKeepAlive ClientAliveInterval ClientAliveCountMax Compression \
     PermitRootLogin PasswordAuthentication PubkeyAuthentication \
-    PermitEmptyPasswords KbdInteractiveAuthentication AuthenticationMethods \
+    PermitEmptyPasswords KbdInteractiveAuthentication \
+    ChallengeResponseAuthentication UseDNS AuthenticationMethods \
     MaxAuthTries MaxSessions AllowUsers AllowGroups DenyUsers DenyGroups \
     X11Forwarding AllowTcpForwarding AllowAgentForwarding GatewayPorts \
-    PermitTunnel SyslogFacility LogLevel Ciphers MACs KexAlgorithms \
-    HostKeyAlgorithms UsePAM Subsystem ChrootDirectory ForceCommand PermitTTY)
+    PermitTunnel PermitOpen PermitListen DisableForwarding \
+    SyslogFacility LogLevel Banner PrintMotd \
+    Ciphers MACs KexAlgorithms HostKeyAlgorithms UsePAM \
+    Subsystem ChrootDirectory ForceCommand PermitTTY)
 
-# @global SSHD_PARAMS — Sshd: section|type|default|recommended per param (category: constant)
-# @global SSHD_PARAMS — Sshd: section|type|default|recommended на параметр (категория: constant)
+# @global SSHD_PARAMS — Sshd: section|type|default|recommended|presets per param (category: constant)
+# @global SSHD_PARAMS — Sshd: section|type|default|recommended|presets на параметр (категория: constant)
+#   The 5th pipe-separated field is "name1:hint1|name2:hint2|..." and is used
+#   by the wizard to show common values inline in input modals (presets row).
 declare -gA SSHD_PARAMS=(
-    [Port]='Network|port|22|22'
-    [ListenAddress]='Network|addr|0.0.0.0|0.0.0.0'
+    [Port]='Network|port|22|22|2222:custom / 8022:web / 443:tls'
+    [ListenAddress]='Network|addr|0.0.0.0|0.0.0.0|*:all / 127.0.0.1:loopback / 0.0.0.0:any'
     [AddressFamily]='Network|enum:any,inet,inet6|any|inet'
-    [LoginGraceTime]='Network|time|120|30'
-    [PermitRootLogin]='Authentication|enum:yes,no,prohibit-password,forced-commands-only|prohibit-password|no'
-    [PasswordAuthentication]='Authentication|bool|yes|no'
+    [LoginGraceTime]='Network|time|120|30|60:medium / 15:strict'
+    [MaxStartups]='Network|colon-ints|10:30:100|10:30:60|10:30:60:moderate / 5:10:30:strict'
+    [PermitRootLogin]='Authentication|enum:yes,no,prohibit-password,forced-commands-only|prohibit-password|no|prohibit-password:recommended / no:strictest / forced-commands-only:scripts only'
+    [PasswordAuthentication]='Authentication|bool|yes|no|no:keys only / yes:legacy OK'
     [PubkeyAuthentication]='Authentication|bool|yes|yes'
-    [PermitEmptyPasswords]='Authentication|bool|no|no'
-    [KbdInteractiveAuthentication]='Authentication|bool|yes|no'
-    [AuthenticationMethods]='Authentication|csv||publickey'
+    [PermitEmptyPasswords]='Authentication|bool|no|no|no:never'
+    [KbdInteractiveAuthentication]='Authentication|bool|yes|no|no:PAM off'
+    [AuthenticationMethods]='Authentication|csv||publickey|publickey:keys only / publickey,password:keys + fallback / password:legacy only'
     [MaxAuthTries]='Authentication|int|6|3'
     [MaxSessions]='Authentication|int|10|5'
-    [AllowUsers]='Access Control|userlist||'
-    [AllowGroups]='Access Control|grouplist||sshusers'
-    [DenyUsers]='Access Control|userlist||'
-    [DenyGroups]='Access Control|grouplist||'
+    [AllowUsers]='Access Control|userlist|||alice:example / @admins:NIS group'
+    [AllowGroups]='Access Control|grouplist|||sshusers:NIS / wheel:admin'
     [X11Forwarding]='Forwarding|bool|no|no'
     [AllowTcpForwarding]='Forwarding|enum:yes,no,all,local,remote|yes|no'
+    [Compression]='Network|enum:no,yes,delayed|delayed|no|delayed:on-demand / no:less CPU'
+    [Banner]='Display|path|/etc/issue.net|/etc/issue.net|/etc/issue.net:default / /etc/banner:traditional / none:disabled'
+    [LogLevel]='Logging|enum:QUIET,FATAL,ERROR,INFO,VERBOSE,DEBUG1,DEBUG2,DEBUG3|INFO|VERBOSE'
+    [SyslogFacility]='Logging|enum:AUTH,DAEMON,USER,AUTHPRIV,LOCAL0,LOCAL1,LOCAL2,LOCAL3,LOCAL4,LOCAL5,LOCAL6,LOCAL7|AUTH|AUTH'
+    [Ciphers]='Cryptography|csv||chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr'
+    [MACs]='Cryptography|csv||hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-64-etm@openssh.com'
+    [ChrootDirectory]='Match|string||%h|%h:user home / /home/%u:per user / /var/sftp:jailed chroot'
+    [ForceCommand]='Match|string||internal-sftp|internal-sftp:SFTP-only / /bin/false:no shell / accept-and-lock:debug'
+
+    [DenyUsers]='Access Control|userlist||'
+    [DenyGroups]='Access Control|grouplist||'
     [AllowAgentForwarding]='Forwarding|bool|yes|no'
     [GatewayPorts]='Forwarding|bool|no|no'
     [PermitTunnel]='Forwarding|enum:yes,no,point-to-point,ethernet|no|no'
-    [SyslogFacility]='Logging|enum:AUTH,DAEMON,USER,AUTHPRIV,LOCAL0,LOCAL1,LOCAL2,LOCAL3,LOCAL4,LOCAL5,LOCAL6,LOCAL7|AUTH|AUTH'
-    [LogLevel]='Logging|enum:QUIET,FATAL,ERROR,INFO,VERBOSE,DEBUG1,DEBUG2,DEBUG3|INFO|VERBOSE'
-    [Ciphers]='Cryptography|csv||chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr'
-    [MACs]='Cryptography|csv||hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-64-etm@openssh.com'
     [KexAlgorithms]='Cryptography|csv||curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group-exchange-sha256'
     [HostKeyAlgorithms]='Cryptography|csv||'
     [UsePAM]='Cryptography|bool|yes|yes'
     [Subsystem]='SFTP|path|internal-sftp|internal-sftp'
-    [ChrootDirectory]='Match|string||%h'
-    [ForceCommand]='Match|string||internal-sftp'
     [PermitTTY]='Match|bool|yes|no'
+    [ClientAliveInterval]='Network|time|0|0'
+    [ClientAliveCountMax]='Network|int|3|2'
+    [TCPKeepAlive]='Network|bool|yes|no|no:no probe / yes:probe by default'
+    [ChallengeResponseAuthentication]='Authentication|bool|yes|no'
+    [UseDNS]='Authentication|bool|yes|no'
+    [PermitOpen]='Forwarding|enum:any,none|any|none'
+    [PermitListen]='Forwarding|enum:any,none|any|none'
+    [DisableForwarding]='Forwarding|bool|no|no'
+    [PrintMotd]='Display|bool|yes|no'
 )
-
 # @global SSHD_TIPS — Sshd: two-line Russian tip per param (category: constant)
 # @global SSHD_TIPS — Sshd: двухстрочная русская подсказка на параметр (категория: constant)
 declare -gA SSHD_TIPS=(
@@ -109,6 +127,18 @@ declare -gA SSHD_TIPS=(
     [ChrootDirectory]=$'Каталог-тюрьма внутри Match-блока.\n%h — домашний каталог; требует владельца root и прав 755.'
     [ForceCommand]=$'Принудительная команда внутри Match.\ninternal-sftp превращает доступ в чистый SFTP-доступ.'
     [PermitTTY]=$'Выдавать ли псевдотерминал внутри Match.\nno для SFTP-тюрьмы: терминал не нужен.'
+    [MaxStartups]=$'Старт:рейт:фул — лимиты неаутентифицированных соединений.\n10:30:60 — мягче дефолта, защищает от переполнения на пиках.'
+    [TCPKeepAlive]=$'Отправлять TCP-пакеты для проверки «жив ли клиент».\nno экономит трафик и сразу отлавливает мёртвые сессии.'
+    [ClientAliveInterval]=$'Интервал секунд бездействия, после которого sshd спрашивает клиента «ты тут?».\n0 (по умолчанию) — не проверять; 300 — разумно.'
+    [ClientAliveCountMax]=$'Сколько «ты тут?» подряд без ответа — потом разрыв.\n2-3 для большинства, 0 — отключает проверки вообще.'
+    [Compression]=$'Включить ли сжатие SSH-сессии.\ndelayed ждёт запроса клиента; no часто безопаснее по CPU.'
+    [ChallengeResponseAuthentication]=$'PAM-вызовы (kbd-interactive).\nno для серверов с ключами — лишний путь атаки.'
+    [UseDNS]=$'Резолвить имя клиента при подключении.\nno отключает обратный DNS — экономит секунды и не светит имя.'
+    [PermitOpen]=$'Какие tcp-порты клиент может пробрасывать через -L/-R.\nnone жёстко запрещает туннель; any снимает ограничения.'
+    [PermitListen]=$'Какие серверные порты клиент может экспортировать через -R.\nnone жёстко запрещает; any разрешает -R на любом порту.'
+    [DisableForwarding]=$'Отключить все виды проброса одной директивой.\nno обходит AllowTcpForwarding и подобные, удобно для SFTP-тюрьмы.'
+    [Banner]=$'Файл-баннер перед запросом пароля или ключа.\n/etc/issue.net — стандартное место; пустое значение убирает строку из конфига.'
+    [PrintMotd]=$'Печатать /etc/motd после входа.\nno отключает лишний вывод; motd удобнее делать отдельным механизмом.'
 )
 
 # @description List catalog entries as TSV; optional section filter.
@@ -166,7 +196,28 @@ sshd::param_recommended() {
     local -r name="${1:?param name required}"
     local -r meta="${SSHD_PARAMS[$name]:-}"
     is::empty "${meta}" && return "${LIB_ERROR_INVALID_ARGS}"
-    printf '%s\n' "${meta##*|}"
+    # Strip section|type| then strip default| to leave recommended (4th field).
+    local rest="${meta#*|*|}"
+    rest="${rest#*|}"
+    printf '%s\n' "${rest%%|*}"
+}
+
+# @description Preset hints for input modals ("name:hint|name:hint|...").
+#   5th pipe-separated field in SSHD_PARAMS. May be empty if no presets
+#   were registered for this key. Returned verbatim, no parsing.
+# @description Подсказки пресетов для модалки ввода ("name:hint|...").
+#   5-е pipe-разделённое поле в SSHD_PARAMS. Пустая строка, если пресетов
+#   нет. Отдаётся как есть, без разбора.
+# @param $1 Param name / Имя параметра
+# @stdout presets / пресеты
+sshd::param_presets() {
+    local -r name="${1:?param name required}"
+    local -r meta="${SSHD_PARAMS[$name]:-}"
+    is::empty "${meta}" && return 0
+    local rest="${meta#*|*|}"
+    rest="${rest#*|}"
+    rest="${rest#*|}"
+    printf '%s\n' "${rest}"
 }
 
 # @description Validate a value for a catalog parameter by its type.
@@ -253,6 +304,11 @@ sshd::validate() {
             ;;
         time)
             [[ "${value}" =~ ^[0-9]+[smhd]?$ ]] || return "${LIB_ERROR_INVALID_INPUT}"
+            ;;
+        colon-ints)
+            # Двоеточие-разделённые положительные целые (до 4-х частей):
+            # 10:30:100 — формат MaxStartups и подобных / 10:30:100.
+            [[ "${value}" =~ ^[0-9]+(:[0-9]+){0,3}$ ]] || return "${LIB_ERROR_INVALID_INPUT}"
             ;;
         *)
             return "${LIB_ERROR_INVALID_ARGS}"
@@ -442,6 +498,121 @@ sshd::reload() {
     fi
     is::command systemctl || return "${LIB_ERROR_DEPENDENCY_MISSING}"
     systemctl reload "${BS_SSHD_SERVICE}" >/dev/null 2>&1
+}
+
+# @description Save a rendered config to a user-selected path. No
+#   reload, no sshd -t validation: the path is arbitrary so the caller
+#   accepted whatever they asked for. Existing target gets a backup.
+# @description Сохранить отрендеренный конфиг в указанный пользователем
+#   путь. Без reload, без sshd -t: путь произвольный, вызывающий
+#   принимает то, что попросил. Существующий файл — backup.
+# @param $1 Source file / Файл-источник
+# @param $2 Target file / Целевой файл
+# @stdout Backup path if a backup was made / Путь копии, если backup создан
+# @return E_SUCCESS / LIB_ERROR_*
+sshd::save_to_file() {
+    local -r src="${1:?source file required}"
+    local -r target="${2:?target file required}"
+    is::file "${src}" || return "${LIB_ERROR_FILE_NOT_FOUND}"
+    if (( BS_SSHD_DRY_RUN == 1 )); then
+        printf 'dry-run: save %s -> %s\n' "${src}" "${target}" >&2
+        return "${E_SUCCESS}"
+    fi
+    local -r dir="$(dirname -- "${target}")"
+    if ! is::dir "${dir}"; then
+        mkdir -p -- "${dir}" 2>/dev/null || return "${LIB_ERROR_PERMISSION_DENIED}"
+    fi
+    is::writable "${dir}" || return "${LIB_ERROR_PERMISSION_DENIED}"
+    local backup=""
+    if is::file "${target}"; then
+        backup="$(sshd::backup "${target}")" || return $?
+    fi
+    cp -a -- "${src}" "${target}" || return "${LIB_ERROR_FILE_OPERATION}"
+    [[ -n "${backup}" ]] && printf '%s\n' "${backup}"
+    return "${E_SUCCESS}"
+}
+
+# @description Print the path the next backup of <target> would land at,
+#   or stay silent if no backup would happen (target missing). Used by
+#   the wizard UI to reveal the backup chain before applying.
+# @description Напечатать путь, который получит backup при save/install
+#   целевого файла. Тишина, если backup не будет (файл не существует).
+# @param $1 Target file / Целевой файл
+# @stdout Backup path / Путь копии
+sshd::next_backup() {
+    local -r target="${1:?target file required}"
+    is::file "${target}" || return 0
+    printf '%s\n' "${target}.bak.$(date +%Y%m%d%H%M%S)"
+}
+
+# @description List backups of <target> — every file in the same directory
+#   whose name starts with <target>.bak. May be empty if there are none.
+#   Output is one path per line, newest first (lexicographic; the timestamp
+#   in the suffix sorts correctly because it's YYYYMMDDHHMMSS).
+# @description Перечислить backup'ы <target> — файлы <target>.bak.* в том
+#   же каталоге. Вывод — путь в строку, новейшие первыми.
+# @param $1 Target file / Целевой файл
+# @stdout Backup paths / Пути
+sshd::list_backups() {
+    local -r target="${1:?target file required}"
+    local -r dir="$(dirname -- "${target}")"
+    is::dir "${dir}" || return 0
+    local -a files=()
+    local f
+    # Use globbing; the .bak.* suffix is predictable and avoids parsing
+    # awk for ls output.
+    for f in "${dir}/$(basename -- "${target}")".bak.* "${dir}/$(basename -- "${target}")".bak.*.*; do
+        [[ -f "${f}" ]] && files+=("${f}")
+    done
+    if (( ${#files[@]} == 0 )); then return 0; fi
+    # Sort reverse: newest first (timestamp at end of name).
+    printf '%s\n' "$(
+        for f in "${files[@]}"; do
+            printf '%s\n' "${f}"
+        done | sort -r
+    )"
+    return 0
+}
+
+# @description Restore a specific backup over <target>. Validates the
+#   backup file exists, that <target>'s directory is writable, and that
+#   sshd -t accepts the restored content. On sshd -t failure, rolls back:
+#   either the pre-restore state if the file existed, or removes the new
+#   file if it didn't.
+# @description Восстановить указанный backup в <target>. Проверяет, что
+#   backup существует, каталог <target> доступен на запись, и что sshd -t
+#   принимает содержимое после восстановления. При ошибке валидации — откат.
+# @param $1 Target file / Целевой файл
+# @param $2 Backup file / Файл backup
+# @return E_SUCCESS / LIB_ERROR_*
+sshd::restore_backup() {
+    local -r target="${1:?target file required}"
+    local -r backup="${2:?backup file required}"
+    is::file "${backup}" || return "${LIB_ERROR_FILE_NOT_FOUND}"
+    local -r dir="$(dirname -- "${target}")"
+    if ! is::dir "${dir}"; then mkdir -p -- "${dir}" 2>/dev/null || return "${LIB_ERROR_PERMISSION_DENIED}"; fi
+    is::writable "${dir}" || return "${LIB_ERROR_PERMISSION_DENIED}"
+    # Снимок pre-restore target so we can roll back if sshd -t rejects.
+    local pre_restore=""
+    if is::file "${target}"; then
+        pre_restore="$(mktemp "${dir}/.sshd-restore-pre.XXXXXX")" || return "${LIB_ERROR_FILE_OPERATION}"
+        cp -a -- "${target}" "${pre_restore}" || return "${LIB_ERROR_FILE_OPERATION}"
+    fi
+    cp -a -- "${backup}" "${target}" || {
+        [[ -n "${pre_restore}" ]] && cp -a -- "${pre_restore}" "${target}" && rm -f -- "${pre_restore}"
+        return "${LIB_ERROR_FILE_OPERATION}"
+    }
+    if is::command "${BS_SSHD_BIN}" && ! "${BS_SSHD_BIN}" -t -f "${target}" >/dev/null 2>&1; then
+        if [[ -n "${pre_restore}" ]]; then
+            cp -a -- "${pre_restore}" "${target}" && rm -f -- "${pre_restore}"
+        else
+            rm -f -- "${target}"
+        fi
+        printf 'sshd -t отклонил / rejected restored: %s\n' "${target}" >&2
+        return "${LIB_ERROR_INVALID_INPUT}"
+    fi
+    [[ -n "${pre_restore}" ]] && rm -f -- "${pre_restore}"
+    return "${E_SUCCESS}"
 }
 
 # @description Install a rendered config as a drop-in: ensure dir, back up an

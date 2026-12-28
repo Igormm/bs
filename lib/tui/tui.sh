@@ -15,12 +15,21 @@ bs::source_relative "../../core/lang.sh" "../../core/utils.sh"
 
 # TUI framework / TUI-фреймворк
 #
-# Pure bash terminal UI: double-buffered diff renderer, truecolor styles,
+# Pure bash terminal UI: row-buffered diff renderer, truecolor styles,
 # full key parser (arrows/F-keys/Ctrl/Alt/mouse), widgets (list, input,
 # confirm, menu, progress, spinner, scrollbar), modal stack.
-# Чистый bash TUI: двойной буфер с diff-рендером, truecolor-стили,
+# Чистый bash TUI: построчный буфер с diff-рендером, truecolor-стили,
 # полный парсер клавиш (стрелки/F/Ctrl/Alt/мышь), виджеты (list, input,
 # confirm, menu, progress, spinner, scrollbar), стек модальных окон.
+#
+# Frames live in TUI_ROW_TEXT/TUI_ROW_STY (one entry per terminal row) and are
+# diffed against TUI_LAST_TEXT/TUI_LAST_STY; a changed row is re-emitted whole.
+# Cells are read through tui::cell / tui::cell_style, never through the retired
+# per-cell maps / Кадры живут в TUI_ROW_TEXT/TUI_ROW_STY (по записи на строку
+# терминала) и сравниваются с TUI_LAST_TEXT/TUI_LAST_STY; изменённая строка
+# выводится целиком. Ячейки читаются через tui::cell / tui::cell_style, а не
+# через упразднённые посимвольные map'ы. Multibyte text needs a UTF-8 LC_CTYPE /
+# Многобайтный текст требует UTF-8 LC_CTYPE
 #
 # Usage / Использование:
 #   load "lib/tui"
@@ -33,7 +42,7 @@ bs::source_relative "../../core/lang.sh" "../../core/utils.sh"
 #   tui::quit
 #
 # Globals / Глобалы: TUI_KEY, TUI_KEY_CHAR, TUI_MOUSE_{X,Y,BUTTON},
-#                   TUI_COLS, TUI_LINES, TUI_BUF, TUI_LAST, TUI_MODAL_STACK
+#                   TUI_COLS, TUI_LINES, TUI_ROW_TEXT, TUI_MODAL_TOP
 
 # Terminal state / Состояние терминала
 
@@ -74,24 +83,104 @@ declare -g TUI_MOUSE_BUTTON=0
 # @global TUI_RESIZED — Tui: флаг изменения размера (0/1) (категория: state)
 declare -g TUI_RESIZED=0
 
-# @global TUI_BUF — Tui: screen buffer map (category: state)
-# @global TUI_BUF — Tui: буфер экрана (категория: state)
+# Row buffers / Построчные буферы.
+#
+# The frame used to live in cell maps (TUI_BUF["r,c"]): one put() wrote one map
+# entry per character and render() walked thousands of keys per frame, which is
+# what made the wizards feel sluggish. Rows are plain strings now, so a put() is
+# two substring splices (C-level) and render() compares whole rows / Кадр раньше
+# жил в посимвольных map'ах (TUI_BUF["r,c"]): put() писал по записи на символ, а
+# render() обходил тысячи ключей за кадр — именно это делало визарды медленными.
+# Теперь строки — обычные строки bash: put() — два сращивания подстрок (на
+# уровне C), а render() сравнивает строки целиком.
+#
+# TUI_ROW_TEXT[r]  — текст строки (0-based), без правого дополнения
+# TUI_ROW_STY[r]   — посимвольная палитра стилей той же длины (' ' = без стиля)
+# TUI_LAST_TEXT/STY — снимок предыдущего кадра для diff
+# TUI_ROW_DIRTY[r] — строка записана с прошлого кадра
+# @global TUI_ROW_TEXT — Tui: row text buffer, 0-based (category: state)
+# @global TUI_ROW_TEXT — Tui: построчный текстовый буфер (категория: state)
+declare -ga TUI_ROW_TEXT=()
+# @global TUI_ROW_STY — Tui: per-cell style palette chars (category: state)
+# @global TUI_ROW_STY — Tui: посимвольные стили строк (категория: state)
+declare -ga TUI_ROW_STY=()
+# @global TUI_LAST_TEXT — Tui: previous frame rows (category: state)
+# @global TUI_LAST_TEXT — Tui: строки предыдущего кадра (категория: state)
+declare -ga TUI_LAST_TEXT=()
+# @global TUI_LAST_STY — Tui: previous frame style rows (category: state)
+# @global TUI_LAST_STY — Tui: стили строк предыдущего кадра (категория: state)
+declare -ga TUI_LAST_STY=()
+# @global TUI_ROW_DIRTY — Tui: rows written since last render (category: state)
+# @global TUI_ROW_DIRTY — Tui: строки, записанные с прошлого рендера (категория: state)
+declare -ga TUI_ROW_DIRTY=()
+# Style palette: one shell-safe char per distinct SGR string. The chars must be
+# glob-safe because render() finds a run with ${row%%[!$ch]*} / Палитра стилей:
+# один безопасный символ на уникальную SGR-строку. Символы обязаны быть
+# безопасными для glob, потому что render() ищет серию через ${row%%[!$ch]*}
+declare -g TUI_PAL_CHARS='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+# @global TUI_PAL_ID — Tui: SGR string to palette char (category: state)
+# @global TUI_PAL_ID — Tui: соответствие SGR-строки символу палитры (категория: state)
+declare -gA TUI_PAL_ID=()
+# @global TUI_PAL — Tui: palette char to SGR string (category: state)
+# @global TUI_PAL — Tui: соответствие символа палитры SGR-строке (категория: state)
+declare -gA TUI_PAL=()
+# Kept for source compatibility with older callers; no longer written by the
+# engine. Use tui::cell / tui::cell_style to read cells / Оставлено для
+# совместимости со старыми вызовами; движок больше сюда не пишет. Для чтения
+# ячеек — tui::cell / tui::cell_style
 declare -gA TUI_BUF=()
-# @global TUI_BUF_STYLE — Tui: screen buffer styles map (category: state)
-# @global TUI_BUF_STYLE — Tui: стили буфера экрана (категория: state)
+# @global TUI_STYLES — Tui: named-style map (built by tui::style_get) (category: state)
+# @global TUI_STYLES — Tui: карта именованных стилей (заполняется tui::style_get) (категория: state)
+#   Wizard-side pattern: the caller invokes tui::style_get once per
+#   state-key change to populate TUI_STYLES[name] = SGR-string, then reads
+#   TUI_STYLES[name] in tui::put with no per-frame subshell fork. This is
+#   exactly the cache-the-strings-not-the-function pattern locale_wizard
+#   uses (WIZ_STYLES[name]); centralising it here lets every wizard share
+#   the same key/value namespace and the same hot path.
+declare -gA TUI_STYLES=()
+# @global TUI_BUF_STYLE — Tui: legacy cell styles map, filled by tui::cells_snapshot
+# @global TUI_BUF_STYLE — Tui: старая map стилей, заполняется tui::cells_snapshot
 declare -gA TUI_BUF_STYLE=()
-# @global TUI_LAST — Tui: last frame map (category: state)
-# @global TUI_LAST — Tui: последний кадр (категория: state)
+# @global TUI_LAST — Tui: legacy last-frame map, unused by the engine
+# @global TUI_LAST — Tui: старая map прошлого кадра, движком не используется
 declare -gA TUI_LAST=()
-# @global TUI_LAST_STYLE — Tui: last frame styles map (category: state)
-# @global TUI_LAST_STYLE — Tui: стили последнего кадра (категория: state)
+# @global TUI_LAST_STYLE — Tui: legacy last-frame styles, unused by the engine
+# @global TUI_LAST_STYLE — Tui: старые стили прошлого кадра, не используются
 declare -gA TUI_LAST_STYLE=()
-# @global TUI_DIRTY — Tui: cells written since last render (category: state)
-# @global TUI_DIRTY — Tui: клетки, записанные с прошлого рендера (категория: state)
+# @global TUI_DIRTY — Tui: legacy dirty-cell map, unused by the engine
+# @global TUI_DIRTY — Tui: старая map грязных ячеек, не используется
 declare -gA TUI_DIRTY=()
 # @global TUI_FULL — Tui: 1 = next render scans the whole buffer (category: state)
 # @global TUI_FULL — Tui: 1 = следующий рендер сканирует весь буфер (категория: state)
 declare -gi TUI_FULL=1
+# @global TUI_TRACE — Tui: 1 = write frame/key/modal trace (category: config)
+# @global TUI_TRACE — Tui: 1 = писать трейс кадров/клавиш/модалок (категория: config)
+declare -g TUI_TRACE="${TUI_TRACE:-0}"
+# @global TUI_TRACE_LOG — Tui: file for TUI_TRACE lines (empty = stderr) (category: config)
+# @global TUI_TRACE_LOG — Tui: файл для строк TUI_TRACE (пусто = stderr) (категория: config)
+declare -g TUI_TRACE_LOG="${TUI_TRACE_LOG:-}"
+
+# @private
+# @description Emit one trace line when TUI_TRACE=1.
+#   With TUI_TRACE_LOG set the line goes to that file; otherwise to stderr.
+#   A TUI app owns the terminal, so tracing to stderr corrupts the screen —
+#   callers that want a readable trace point TUI_TRACE_LOG at a file.
+# @description Вывести строку трейса при TUI_TRACE=1.
+#   Если задан TUI_TRACE_LOG — в файл, иначе в stderr. TUI владеет
+#   терминалом, поэтому трейс в stderr ломает экран; для читаемого трейса
+#   вызывающий направляет TUI_TRACE_LOG в файл.
+tui::__trace() {
+  [[ "${TUI_TRACE:-0}" = "1" ]] || return 0
+  local line
+  printf -v line '%s[%s] %s\n' \
+      "$(date +%H:%M:%S.%3N 2>/dev/null || date +%H:%M:%S)" "$$" "$*"
+  if [[ -n "${TUI_TRACE_LOG:-}" ]]; then
+    printf '%s' "${line}" >> "${TUI_TRACE_LOG}" 2>/dev/null || true
+  else
+    printf '%s' "${line}" >&2
+  fi
+  return 0
+}
 
 # @global TUI_MODAL_DRAW — Tui: modal draw map (category: state)
 # @global TUI_MODAL_DRAW — Tui: карта отрисовки модалок (категория: state)
@@ -99,6 +188,12 @@ declare -gA TUI_MODAL_DRAW=()
 # @global TUI_MODAL_STACK — Tui: modal stack (category: state)
 # @global TUI_MODAL_STACK — Tui: стек модальных окон (категория: state)
 declare -ga TUI_MODAL_STACK=()
+# @global TUI_MODAL_TOP — Tui: topmost modal name, "" when none (category: state)
+# @global TUI_MODAL_TOP — Tui: имя верхней модалки, "" если нет (категория: state)
+#   Read this instead of $(tui::modal::top) in a key loop: the command
+#   substitution costs one fork per keypress / Читайте это вместо
+#   $(tui::modal::top) в цикле клавиш: подстановка команды стоит форк на нажатие
+declare -g TUI_MODAL_TOP=""
 
 # @global TUI_CENTER_X — Tui: centered box column result (category: state)
 # @global TUI_CENTER_X — Tui: колонка центрированного блока (категория: state)
@@ -158,11 +253,30 @@ tui::init() {
   TUI_STTY_SAVE="$(stty -g 2>/dev/null || true)"
   stty -icanon -echo 2>/dev/null || true
   tui::enter_alt
+  # Drop modes a previously-run external editor may have enabled.
+  # Сбрасываем режимы, которые мог включить внешний редактор.
+  printf '\e[?1004l\e[?2004l\e[<u' 2>/dev/null || true
   tui::hide_cursor
   tui::mouse_on
   tui::detect_color
   tui::size
+  # The size was just re-read, so an old resize signal is already handled.
+  # Размер только что перечитан — старый сигнал resize уже неактуален.
+  TUI_RESIZED=0
   tui::buf::clear
+  # Fresh alt-screen is blank, so throw away the previous frame snapshot too.
+  # Otherwise the diff renderer thinks the screen still holds the pre-exit
+  # frame (e.g. right after an external editor/pager took over the terminal)
+  # and emits almost nothing — the wizard comes back as a black screen with
+  # only the few cells that happened to change.
+  # Свежий alt-screen пуст, поэтому выбрасываем и прошлый снимок кадра. Иначе
+  # diff-рендер считает, что экран всё ещё содержит кадр до выхода (после
+  # внешнего редактора/пейджера), и почти ничего не выводит — визард
+  # возвращается чёрным экраном с парой изменившихся клеток.
+  TUI_LAST=()
+  TUI_LAST_STYLE=()
+  TUI_LAST_TEXT=()
+  TUI_LAST_STY=()
   # Chain the caller's EXIT trap instead of replacing it (and do not chain ourselves twice)
   # Дополнить EXIT-обработчик вызывающего, а не заменять его (и не цеплять себя дважды)
   local __tui_prev_trap=""
@@ -195,15 +309,25 @@ tui::quit() {
 # @description Обработать изменение размера: перечитать, очистить буферы.
 tui::handle_resize() {
   if (( TUI_RESIZED == 1 )); then
+    local -i _old_cols="${TUI_COLS}" _old_lines="${TUI_LINES}"
+    tui::__trace "tui::handle_resize before cols=${TUI_COLS} lines=${TUI_LINES}"
     tui::size
-    TUI_BUF=()
-    TUI_BUF_STYLE=()
-    TUI_LAST=()
-    TUI_LAST_STYLE=()
-    TUI_DIRTY=()
-    TUI_FULL=1
     TUI_RESIZED=0
+    # If dimensions did not actually change, don't wipe buffers.
+    # Если размер не изменился — не сбрасываем буферы.
+    if (( TUI_COLS == _old_cols && TUI_LINES == _old_lines )); then
+      tui::__trace "tui::handle_resize: size unchanged, skip"
+      return 0
+    fi
+    TUI_ROW_TEXT=()
+    TUI_ROW_STY=()
+    TUI_LAST_TEXT=()
+    TUI_LAST_STY=()
+    TUI_ROW_DIRTY=()
+    TUI_FULL=1
+    tui::__trace "tui::handle_resize after cols=${TUI_COLS} lines=${TUI_LINES} (new buf, full=1)"
   fi
+  return 0
 }
 
 # Styles / Стили
@@ -292,38 +416,300 @@ tui::style() {
   fi
 }
 
+# @description Build an SGR string and store it under a named slot in
+#   TUI_STYLES[NAME] for use in tui::put. Use this in the wizards'
+#   draw_refresh: once per state-key change, not once per frame.
+# @description Построить SGR-строку и положить её в именованный слот
+#   TUI_STYLES[NAME] для последующего tui::put. Используйте в
+#   draw_refresh визарда — один раз на смену ключа состояния, а не каждый
+#   кадр; tui::put затем читает TUI_STYLES[NAME] без subshell'а.
+# @param $1 slot name under TUI_STYLES; $2..style args / имя слота; аргументы стиля
+# @exit 0 always; populates TUI_STYLES[NAME]
+# @example
+#   tui::style_get sel_cyan bold reverse cyan
+#   tui::put 1 1 "selected" "${TUI_STYLES[sel_cyan]}"
+tui::style_get() {
+  # The assignment below is what locale_wizard's WIZ_STYLES[name] does
+  # manually. Doing it here means wizards can rely on the framework's
+  # key/value namespace and the same hole-punch-though-tui::style behaviour
+  # without forking in their draw loops.
+  local name="${1:?tui::style_get needs a slot name}"
+  shift
+  TUI_STYLES["${name}"]="$(tui::style "$@")"
+}
+
+# @private Cached tui::style for hot widgets / Кешированный tui::style для
+# горячих виджетов. The first call for a given argument set forks once, later
+# calls only read TUI_STYLES / Первый вызов с данными аргументами форкается один
+# раз, дальше — только чтение TUI_STYLES
+# @param $1 output variable name, $@ style words
+# @example tui::__style_cached sel_style bold reverse cyan
+tui::__style_cached() {
+  local -n __tui_cs_out="$1"
+  shift
+  local __tui_cs_key="__cache_$*"
+  if [[ -z "${TUI_STYLES[${__tui_cs_key}]+computed}" ]]; then
+    TUI_STYLES["${__tui_cs_key}"]="$(tui::style "$@")"
+  fi
+  __tui_cs_out="${TUI_STYLES[${__tui_cs_key}]}"
+  return 0
+}
+
 # Screen buffer / Буфер экрана (double-buffer)
 
 tui::buf::clear() {
-  # Пустой буфер: отсутствующие ячейки рендер трактует как пробелы
-  # (${TUI_BUF[${key}]:- }), поэтому нет смысла заполнять сетку 1920
-  # ячейками — это была основная стоимость кадра.
-  # Empty buffer: the render treats missing cells as spaces
-  # (${TUI_BUF[${key}]:- }), so filling the whole grid is pure overhead.
-  TUI_BUF=()
-  TUI_BUF_STYLE=()
-  TUI_DIRTY=()
+  # Empty rows: render pads a row to TUI_COLS before emitting it, so there is
+  # no need to allocate a full grid of spaces / Пустые строки: render дополняет
+  # строку до TUI_COLS перед выводом, поэтому выделять сетку пробелов не нужно
+  TUI_ROW_TEXT=()
+  TUI_ROW_STY=()
+  TUI_ROW_DIRTY=()
   # полный кадр: рендер обязан стереть старые клетки, которых нет в буфере
   # full frame: the render must erase old cells missing from the buffer
+  TUI_FULL=1
+}
+
+# @description Read one cell of the frame (0-based row/col) / Прочитать одну
+# ячейку кадра (строка и колонка с нуля). Replaces direct TUI_BUF["r,c"] reads /
+# Замена прямого чтения TUI_BUF["r,c"]
+# @param $1 row (0-based), $2 col (0-based)
+# @stdout The character, or a space when the cell was never written
+tui::cell_to() {
+  local -n __tui_cell_out="$1"
+  local -r rr="$2" cc="$3"
+  local row="${TUI_ROW_TEXT[${rr}]:-}"
+  if (( cc < 0 || cc >= ${#row} )); then
+    __tui_cell_out=' '
+  else
+    __tui_cell_out="${row:${cc}:1}"
+  fi
+  return 0
+}
+
+tui::cell() {
+  local __tui_cell_ch=""
+  tui::cell_to __tui_cell_ch "$1" "$2"
+  printf '%s' "${__tui_cell_ch}"
+  return 0
+}
+
+# @description Read the SGR style of one cell (0-based) / Прочитать SGR-стиль
+# ячейки (с нуля). Replaces TUI_BUF_STYLE["r,c"] / Замена TUI_BUF_STYLE["r,c"]
+# @param $1 row (0-based), $2 col (0-based)
+# @stdout SGR sequence, empty for an unstyled cell
+tui::cell_style() {
+  local -r rr="$1" cc="$2"
+  local srow="${TUI_ROW_STY[${rr}]:-}"
+  local ch=' '
+  (( cc >= 0 && cc < ${#srow} )) && ch="${srow:${cc}:1}"
+  [[ "${ch}" == ' ' ]] && return 0
+  printf '%s' "${TUI_PAL[${ch}]:-}"
+  return 0
+}
+
+# @description Fill the legacy cell maps TUI_BUF/TUI_BUF_STYLE from the row
+# buffers / Заполнить старые посимвольные map TUI_BUF/TUI_BUF_STYLE из построчных
+# буферов. Only for legacy callers and tests; costs one pass over the cells, so
+# never call it in a draw loop / Только для старых вызовов и тестов; стоит один
+# проход по ячейкам, поэтому в цикле отрисовки не вызывать
+# @description List populated cells as "row,col" lines (0-based) / Вывести
+# заполненные ячейки строками "строка,колонка" (с нуля). Replacement for
+# iterating ${!TUI_BUF[@]} in legacy callers and tests / Замена обхода
+# ${!TUI_BUF[@]} в старых вызовах и тестах. Not for draw loops / Не для циклов
+# отрисовки
+tui::cell_keys() {
+  local -i rr cc
+  local row
+  for rr in "${!TUI_ROW_TEXT[@]}"; do
+    row="${TUI_ROW_TEXT[${rr}]}"
+    for (( cc = 0; cc < ${#row}; cc++ )); do
+      printf '%s,%s\n' "${rr}" "${cc}"
+    done
+  done
+  return 0
+}
+
+tui::cells_snapshot() {
+  TUI_BUF=()
+  TUI_BUF_STYLE=()
+  local -i rr cc n
+  local row srow ch
+  for rr in "${!TUI_ROW_TEXT[@]}"; do
+    row="${TUI_ROW_TEXT[${rr}]}"
+    srow="${TUI_ROW_STY[${rr}]:-}"
+    n=${#row}
+    for (( cc = 0; cc < n; cc++ )); do
+      TUI_BUF["${rr},${cc}"]="${row:${cc}:1}"
+      (( cc < ${#srow} )) || continue
+      ch="${srow:${cc}:1}"
+      [[ "${ch}" == ' ' ]] || TUI_BUF_STYLE["${rr},${cc}"]="${TUI_PAL[${ch}]:-}"
+    done
+  done
+  return 0
+}
+
+# @description Blank the physical screen and drop every frame snapshot.
+#   Use for a screen that fully replaces the previous one (a full-screen
+#   modal, a wizard repaint after an external editor, a resize): erasing
+#   the old frame costs one terminal clear instead of one cursor move per
+#   stale cell, and no stale style can survive into the new frame.
+# @description Очистить физический экран и сбросить все снимки кадра.
+#   Для экрана, который полностью заменяет предыдущий (полноэкранная
+#   модалка, перерисовка визарда после внешнего редактора, resize):
+#   стирание старого кадра стоит одну очистку терминала вместо
+#   перемещения курсора на каждую старую клетку, и старые стили не
+#   переживают смену кадра.
+tui::screen_reset() {
+  tui::clear_screen
+  TUI_ROW_TEXT=()
+  TUI_ROW_STY=()
+  TUI_ROW_DIRTY=()
+  TUI_LAST_TEXT=()
+  TUI_LAST_STY=()
   TUI_FULL=1
 }
 
 # @description Put a styled string at (r,c).
 # @description Положить строку со стилем в (r,c).
 # @param $1 row (1-based), $2 col, $3 text, $4 [style]
+# @private Map an SGR string to its palette char without forking / Сопоставить
+# SGR-строку символу палитры без форка. Space means "no style" / Пробел = «без
+# стиля»
+# @param $1 SGR string (possibly empty), $2 output variable name
+tui::__style_char() {
+  local -n __tui_sc_out="$2"
+  local -r __tui_sc_st="$1"
+  if [[ -z "${__tui_sc_st}" ]]; then
+    __tui_sc_out=' '
+    return 0
+  fi
+  if [[ -n "${TUI_PAL_ID[${__tui_sc_st}]:-}" ]]; then
+    __tui_sc_out="${TUI_PAL_ID[${__tui_sc_st}]}"
+    return 0
+  fi
+  local -i __tui_sc_n=${#TUI_PAL_ID[@]}
+  if (( __tui_sc_n >= ${#TUI_PAL_CHARS} )); then
+    # More distinct styles than palette chars: fall back to no style rather
+    # than corrupting the row. A wizard uses about a dozen / Статистик стилей
+    # больше, чем символов палитры: показываем без стиля, а не портим строку.
+    # Визард использует около десятка
+    __tui_sc_out=' '
+    return 0
+  fi
+  __tui_sc_out="${TUI_PAL_CHARS:${__tui_sc_n}:1}"
+  TUI_PAL_ID["${__tui_sc_st}"]="${__tui_sc_out}"
+  TUI_PAL["${__tui_sc_out}"]="${__tui_sc_st}"
+  return 0
+}
+
+# @description Put a styled string at (r,c).
+# @description Положить строку со стилем в (r,c).
+#   Hot path, row edition: two substring splices per call instead of one
+#   associative-array write per character. The unstyled case (most puts in a
+#   wizard) needs no palette lookup at all / Горячий путь, построчный вариант:
+#   два сращивания подстрок на вызов вместо записи в ассоциативный массив на
+#   каждый символ. Нестилизованный случай (большинство вызовов) вообще не
+#   трогает палитру
+# @param $1 row (1-based), $2 col, $3 text, $4 [style]
+# Hot-path scratch variables, declared once at module level. `local` costs one
+# statement per variable per call, and on the reference box a statement is
+# ~8 µs while a function call is ~75 µs, so the per-character widgets avoid both
+# / Рабочие переменные горячего пути, объявлены один раз на модуль. `local` —
+# это оператор на переменную за вызов, а на эталонной машине оператор стоит
+# ~8 мкс, вызов функции — ~75 мкс, поэтому посимвольные виджеты избегают и того,
+# и другого. Not recursive: tui::put never calls itself or a helper that uses
+# these names / Нерекурсивно: tui::put не вызывает себя и помощники с этими именами
+declare -g __tui_put_text __tui_put_row __tui_put_srow __tui_put_st __tui_put_ch
+declare -gi __tui_put_rr __tui_put_cc __tui_put_len
+# Reusable run of spaces: padding and unstyled style-rows slice it instead of
+# calling printf / Запас пробелов: дополнение и нестилизованные строки стилей
+# режут его вместо вызова printf
+declare -g TUI_SPACES=""
+printf -v TUI_SPACES '%*s' 512 ''
+
 tui::put() {
-  local -r r="$1" c="$2" text="$3" style="${4-}"
-  local -i i rr=$(( r - 1 )) cc=$(( c - 1 ))
-  local ch key
-  for (( i = 0; i < ${#text}; i++ )); do
-    (( cc >= TUI_COLS )) && break
-    ch="${text:i:1}"
-    key="${rr},${cc}"
-    TUI_BUF["${key}"]="${ch}"
-    TUI_BUF_STYLE["${key}"]="${style}"
-    TUI_DIRTY["${key}"]=1
-    cc=$(( cc + 1 ))
-  done
+  __tui_put_rr=$(( $1 - 1 ))
+  __tui_put_cc=$(( $2 - 1 ))
+  (( __tui_put_rr < 0 || __tui_put_rr >= TUI_LINES )) && return 0
+  if (( __tui_put_cc < 0 )); then
+    # Clip text starting left of the screen instead of dropping the whole put:
+    # widgets centre short labels on narrow terminals / Обрезаем текст,
+    # начинающийся левее экрана, а не выбрасываем весь вызов: виджеты центрируют
+    # короткие подписи на узких терминалах
+    __tui_put_text="${3:$(( -__tui_put_cc ))}"
+    __tui_put_cc=0
+  else
+    __tui_put_text="$3"
+  fi
+  __tui_put_len=${#__tui_put_text}
+  (( __tui_put_cc + __tui_put_len > TUI_COLS )) && __tui_put_len=$(( TUI_COLS - __tui_put_cc ))
+  (( __tui_put_len <= 0 )) && return 0
+  __tui_put_text="${3:0:${__tui_put_len}}"
+
+  __tui_put_row="${TUI_ROW_TEXT[__tui_put_rr]:-}"
+  __tui_put_srow="${TUI_ROW_STY[__tui_put_rr]:-}"
+
+  # Style run first: the fresh-row fast path needs it too / Серию стиля считаем
+  # заранее: быстрый путь пустой строки тоже её использует
+  __tui_put_st="${TUI_SPACES:0:${__tui_put_len}}"
+  if [[ -n "${4-}" ]]; then
+    # Inline palette lookup: a helper call would cost ~75 µs per put /
+    # Палитра инлайн: вызов помощника стоил бы ~75 мкс за put
+    __tui_put_ch="${TUI_PAL_ID[$4]:-}"
+    if [[ -z "${__tui_put_ch}" ]]; then
+      if (( ${#TUI_PAL_ID[@]} < ${#TUI_PAL_CHARS} )); then
+        __tui_put_ch="${TUI_PAL_CHARS:${#TUI_PAL_ID[@]}:1}"
+        TUI_PAL_ID["$4"]="${__tui_put_ch}"
+        TUI_PAL["${__tui_put_ch}"]="$4"
+      else
+        __tui_put_ch=' '
+      fi
+    fi
+    [[ "${__tui_put_ch}" == ' ' ]] || __tui_put_st="${__tui_put_st// /${__tui_put_ch}}"
+  fi
+
+  if [[ -z "${__tui_put_row}" ]]; then
+    # Fresh row (the common case right after buf::clear): two concatenations,
+    # no substring splicing / Новая строка (обычный случай после buf::clear):
+    # две конкатенации, никаких сращиваний подстрок
+    TUI_ROW_TEXT[__tui_put_rr]="${TUI_SPACES:0:${__tui_put_cc}}${__tui_put_text}"
+    TUI_ROW_STY[__tui_put_rr]="${TUI_SPACES:0:${__tui_put_cc}}${__tui_put_st}"
+    TUI_ROW_DIRTY[__tui_put_rr]=1
+    return 0
+  fi
+
+  if (( ${#__tui_put_row} < __tui_put_cc )); then
+    # Pad up to the target column; a space means "no style" in both rows /
+    # Дополняем до нужной колонки; пробел означает «без стиля» в обеих строках
+    __tui_put_row+="${TUI_SPACES:0:$(( __tui_put_cc - ${#__tui_put_row} ))}"
+    __tui_put_srow+="${TUI_SPACES:0:$(( __tui_put_cc - ${#__tui_put_srow} ))}"
+  fi
+  TUI_ROW_TEXT[__tui_put_rr]="${__tui_put_row:0:${__tui_put_cc}}${__tui_put_text}${__tui_put_row:$(( __tui_put_cc + __tui_put_len ))}"
+
+  # Unstyled text clears any previous style: the run computed above is plain
+  # spaces / Нестилизованный текст снимает прошлый стиль: серия, посчитанная
+  # выше, — просто пробелы
+  TUI_ROW_STY[__tui_put_rr]="${__tui_put_srow:0:${__tui_put_cc}}${__tui_put_st}${__tui_put_srow:$(( __tui_put_cc + __tui_put_len ))}"
+  TUI_ROW_DIRTY[__tui_put_rr]=1
+  return 0
+}
+
+# @private Repeat a character into a variable WITHOUT a subshell: printf -v pads
+# with spaces, then each space becomes the character. $(str::repeat …) forks a
+# process per call, which dominated TUI frame time / Повторить символ в переменную
+# БЕЗ подоболочки: printf -v набивает пробелы, затем каждый пробел заменяется
+# символом. $(str::repeat …) порождает процесс на каждый вызов и съедал время кадра
+# @param $1 char, $2 count, $3 output variable name
+tui::__repeat() {
+  local -n __tui_rep_out="$3"
+  local -i __tui_rep_n="$2"
+  if (( __tui_rep_n <= 0 )); then
+    __tui_rep_out=""
+    return 0
+  fi
+  printf -v __tui_rep_out '%*s' "${__tui_rep_n}" ''
+  __tui_rep_out="${__tui_rep_out// /$1}"
+  return 0
 }
 
 # @description Fill a rectangle / Залить прямоугольник.
@@ -331,80 +717,135 @@ tui::put() {
 tui::fill() {
   local -r r="$1" c="$2" w="$3" h="$4" ch="${5:- }" style="${6-}"
   local -i i j
+  local __fill_line
+  tui::__repeat "${ch}" "${w}" __fill_line
   for (( j = 0; j < h; j++ )); do
-    tui::put "$(( r + j ))" "${c}" "$(str::repeat "${ch}" "${w}")" "${style}"
+    tui::put "$(( r + j ))" "${c}" "${__fill_line}" "${style}"
   done
 }
 
 # @description Diff-render: emit only changed cells.
 # @description Diff-рендер: выводить только изменившиеся клетки.
 tui::render() {
-  # Выводим только изменённое. После tui::buf::clear (TUI_FULL=1) — обход
-  # объединения прошлого и текущего буфера (нужно стереть исчезнувшие клетки).
-  # Иначе — обход только TUI_DIRTY (клеток, записанных с прошлого рендера),
-  # что делает кадр damage-redraw дешёвым.
-  # Emit only changes. After tui::buf::clear (TUI_FULL=1) — scan the union of
-  # the previous and current buffers (erasing vanished cells). Otherwise scan
-  # only TUI_DIRTY (cells written since the last render), making a damage
-  # redraw frame cheap.
-  local key new old newst oldst out="" cur_style=""
-  local -i rr cc
-  if (( TUI_FULL == 1 )); then
-    local -A keys=()
-    for key in "${!TUI_BUF[@]}"; do keys["${key}"]=1; done
-    for key in "${!TUI_LAST[@]}"; do keys["${key}"]=1; done
-    for key in "${!keys[@]}"; do
-      new="${TUI_BUF[$key]:- }"
-      old="${TUI_LAST[$key]:- }"
-      newst="${TUI_BUF_STYLE[$key]:-}"
-      oldst="${TUI_LAST_STYLE[$key]:-}"
-      [[ "${new}" == "${old}" && "${newst}" == "${oldst}" ]] && continue
-      rr=$(( ${key%,*} + 1 )); cc=$(( ${key#*,} + 1 ))
-      out+=$'\e['"${rr};${cc}H"
-      if [[ "${newst}" != "${cur_style}" ]]; then
-        out+=$'\e[0m'"${newst}"
-        cur_style="${newst}"
+  # Выводим только изменённое. После tui::buf::clear (TUI_FULL=1) — два прохода:
+  # (A) клетки, которые были в TUI_LAST, но исчезли из TUI_BUF (выводим пробел),
+  # (B) клетки TUI_BUF, отличные от TUI_LAST. Так избегаем третьего map'а-объединения
+  # 'keys=' (по 4800 ячейкам аллокация занимает заметное время в bash 4.2).
+  # Иначе (TUI_FULL=0) — обход только TUI_DIRTY, что делает кадр damage-redraw дешёвым.
+  # Emit only changes. After tui::buf::clear (TUI_FULL=1) two passes: (A) cells
+  # in TUI_LAST that vanished from TUI_BUF (emit space); (B) cells in TUI_BUF
+  # different from TUI_LAST. We avoid a third union map (the cost of
+  # `local -A keys=()` and 9600 writes on a 4800-cell screen dominates render
+  # latency in bash 4.2). Otherwise (TUI_FULL=0) — walk TUI_DIRTY only,
+  # keeping the damage-redraw frame cheap.
+  tui::__trace "tui::render full=${TUI_FULL} rows=${#TUI_ROW_TEXT[@]} last=${#TUI_LAST_TEXT[@]} dirty=${#TUI_ROW_DIRTY[@]} modals=${#TUI_MODAL_STACK[@]}"
+  # Output is accumulated in an array and printed once. Appending to a
+  # string with += in a 6000-cell frame re-copies the whole prefix each
+  # time (O(n²)); the array keeps each write O(1). Same bytes, ~2-3x less
+  # time on a full-screen repaint.
+  # Вывод копится в массиве и печатается один раз: `out+=` на кадре из
+  # 6000 клеток каждый раз копирует весь префикс (O(n²)); массив даёт O(1)
+  # на запись. Байты те же, полный кадр в 2-3 раза быстрее.
+  local new old newst oldst cur_style=""
+  local -a out=()
+  local -i rr rr1
+  for (( rr = 0; rr < TUI_LINES; rr++ )); do
+    rr1=$(( rr + 1 ))
+    # Damage redraw: only rows written since the previous frame / Только строки,
+    # записанные с прошлого кадра
+    if (( TUI_FULL == 0 )) && [[ -z "${TUI_ROW_DIRTY[${rr}]:-}" ]]; then
+      continue
+    fi
+    new="${TUI_ROW_TEXT[${rr}]:-}"
+    newst="${TUI_ROW_STY[${rr}]:-}"
+    old="${TUI_LAST_TEXT[${rr}]:-}"
+    oldst="${TUI_LAST_STY[${rr}]:-}"
+    # Compare before touching the snapshot: unchanged rows cost two string
+    # comparisons, not two array writes / Сначала сравниваем, потом пишем снимок:
+    # неизменная строка стоит два сравнения, а не две записи в массив
+    [[ "${new}" == "${old}" && "${newst}" == "${oldst}" ]] && continue
+    TUI_LAST_TEXT[${rr}]="${new}"
+    TUI_LAST_STY[${rr}]="${newst}"
+
+    # Pad to the full width: this is also what erases cells that disappeared
+    # from the previous frame / Дополняем до полной ширины: заодно стираются
+    # клетки, исчезнувшие из прошлого кадра
+    if (( ${#new} < TUI_COLS )); then
+      local pad=""
+      printf -v pad '%*s' $(( TUI_COLS - ${#new} )) ''
+      new="${new}${pad}"
+      newst="${newst}${pad}"
+    fi
+    out+=($'\e['"${rr1};1H")
+    if [[ -z "${newst// }" ]]; then
+      # Fast path: the whole row is unstyled / Быстрый путь: строка без стилей
+      if [[ -n "${cur_style}" ]]; then
+        out+=($'\e[0m')
+        cur_style=""
       fi
-      out+="${new}"
-    done
-    TUI_LAST=()
-    TUI_LAST_STYLE=()
-    for key in "${!TUI_BUF[@]}"; do
-      TUI_LAST["${key}"]="${TUI_BUF[$key]}"
-      TUI_LAST_STYLE["${key}"]="${TUI_BUF_STYLE[$key]:-}"
-    done
-    TUI_DIRTY=()
-    TUI_FULL=0
-  else
-    for key in "${!TUI_DIRTY[@]}"; do
-      new="${TUI_BUF[$key]:- }"
-      old="${TUI_LAST[$key]:- }"
-      newst="${TUI_BUF_STYLE[$key]:-}"
-      oldst="${TUI_LAST_STYLE[$key]:-}"
-      TUI_LAST["${key}"]="${new}"
-      TUI_LAST_STYLE["${key}"]="${newst}"
-      [[ "${new}" == "${old}" && "${newst}" == "${oldst}" ]] && continue
-      rr=$(( ${key%,*} + 1 )); cc=$(( ${key#*,} + 1 ))
-      out+=$'\e['"${rr};${cc}H"
-      if [[ "${newst}" != "${cur_style}" ]]; then
-        out+=$'\e[0m'"${newst}"
-        cur_style="${newst}"
+      out+=("${new}")
+      continue
+    fi
+    # Walk style runs, not cells: ${row%%[!$ch]*} is the leading run of one
+    # palette char, so a row with three spans costs three iterations / Идём по
+    # сериям стиля, а не по клеткам: ${row%%[!$ch]*} — ведущая серия одного
+    # символа палитры, поэтому строка с тремя участками стоит три итерации
+    local rest_st="${newst}" rest_tx="${new}" ch run seg st
+    local -i sl
+    while [[ -n "${rest_st}" ]]; do
+      ch="${rest_st:0:1}"
+      run="${rest_st%%[!${ch}]*}"
+      [[ -n "${run}" ]] || run="${ch}"
+      sl=${#run}
+      seg="${rest_tx:0:${sl}}"
+      if [[ "${ch}" == ' ' ]]; then
+        st=""
+      else
+        st="${TUI_PAL[${ch}]:-}"
       fi
-      out+="${new}"
+      if [[ "${st}" != "${cur_style}" ]]; then
+        out+=($'\e[0m'"${st}")
+        cur_style="${st}"
+      fi
+      out+=("${seg}")
+      rest_st="${rest_st:${sl}}"
+      rest_tx="${rest_tx:${sl}}"
     done
-    TUI_DIRTY=()
-  fi
+  done
+  TUI_ROW_DIRTY=()
+  TUI_FULL=0
   # Кадр заканчивается сбросом стиля: следующий рендер начинает с cur_style="",
   # и без сброса клетки без стиля унаследовали бы, например, инверсию курсора.
   # The frame ends with a style reset: the next render starts with cur_style="",
   # and without it unstyled cells would inherit, say, the cursor's reverse video.
   if [[ -n "${cur_style}" ]]; then
-    out+=$'\e[0m'
+    out+=($'\e[0m')
   fi
-  printf '%s' "${out}"
+  printf '%s' "${out[@]}"
 }
 
 # Key parsing / Парсер клавиш
+
+# @private
+# @description Trace one parsed key when TUI_TRACE=1.
+# @description Записать разобранную клавишу при TUI_TRACE=1.
+# @param $1 raw byte
+tui::__trace_key() {
+  local byte="${1:-<eof>}" quoted
+  printf -v quoted '%q' "${byte}"
+  tui::__trace "tui::key_read byte=${quoted} -> TUI_KEY=${TUI_KEY:-} TUI_KEY_CHAR=${TUI_KEY_CHAR:-}"
+}
+
+# @description Discard keys already queued in the tty (e.g. key auto-repeat
+#   that arrived while a modal was closing).
+# @description Отбросить клавиши, уже накопленные в tty (например, автоповтор
+#   клавиши, пришедший, пока закрывалась модалка).
+# @param $1 [per-byte timeout, default 0.01]
+tui::drain_input() {
+  local _b
+  while IFS= read -r -s -n1 -t "${1:-0.01}" _b; do :; done
+  return 0
+}
 
 # @description Read one key (raw mode), fill TUI_KEY/TUI_KEY_CHAR.
 # @description Прочитать клавишу (raw-режим), заполнить TUI_KEY.
@@ -412,9 +853,39 @@ tui::key_read() {
   TUI_KEY=""
   TUI_KEY_CHAR=""
   local k seq
-  IFS= read -r -s -n1 k || k=""
+  local -i rc=0 tries=0
+  # A failed read is NOT Enter. After an external editor the tty can return
+  # a transient error (EINTR / a pending signal); the empty string then
+  # matched the Enter branch and opened an edit modal the operator never
+  # asked for — the "after :q the wizard breaks" report. Retry a few times,
+  # then report a real EOF so the caller can leave cleanly.
+  # Неудачный read — не Enter. После внешнего редактора tty может вернуть
+  # транзиентную ошибку (EINTR/сигнал); пустая строка попадала в ветку
+  # Enter и открывала окно правки, которого оператор не просил — тот самый
+  # «после :q визард ломается». Повторяем несколько раз, затем отдаём EOF.
+  while :; do
+    IFS= read -r -s -n1 k
+    rc=$?
+    if (( rc == 0 )); then
+      break
+    fi
+    # rc!=0: read error or real EOF. Do NOT turn this into Enter — a
+    # transient error after an external editor used to produce a phantom
+    # Enter that opened the edit modal ("after :q the wizard breaks").
+    # rc!=0: ошибка чтения или настоящий EOF. Не превращаем в Enter —
+    # транзиентная ошибка после внешнего редактора давала фантомный Enter.
+    tries=$(( tries + 1 ))
+    if (( tries < 5 )); then
+      sleep 0.02 2>/dev/null || true
+      continue
+    fi
+    TUI_KEY="EOF"
+    tui::__trace_key ""
+    return 0
+  done
   case "${k}" in
-    $'\n'|"") TUI_KEY="ENTER" ;;
+    # '' with rc==0 is the newline delimiter consumed by read -n1 (Enter).
+    $'\n'|$'\r'|'') TUI_KEY="ENTER" ;;
     $'\t')    TUI_KEY="TAB" ;;
     $'\x7f'|$'\b') TUI_KEY="BACKSPACE" ;;
     $'\e')
@@ -422,6 +893,7 @@ tui::key_read() {
       IFS= read -r -s -n1 -t 0.05 k2 || k2=""
       if [[ -z "${k2}" ]]; then
         TUI_KEY="ESC"
+        tui::__trace_key "${k}"
         return 0
       fi
       case "${k2}" in
@@ -435,8 +907,8 @@ tui::key_read() {
             'H') TUI_KEY="HOME" ;;
             'F') TUI_KEY="END" ;;
             'Z') TUI_KEY="BTAB" ;;
-            'M') tui::__mouse_sgr; return 0 ;;
-            '<') tui::__mouse_sgr; return 0 ;;
+            'M') tui::__mouse_sgr; tui::__trace_key "${k}"; return 0 ;;
+            '<') tui::__mouse_sgr; tui::__trace_key "${k}"; return 0 ;;
             '1'|'2'|'3'|'4'|'5'|'6'|'7'|'8')
               # модификатор: [1;5A = Ctrl+Up, [3~ = Delete, [5~ = PgUp
               IFS= read -r -s -n1 -t 0.05 k4 || k4=""
@@ -476,6 +948,7 @@ tui::key_read() {
                 if [[ "${k3}${k4}${k5}" == '200' ]]; then
                   IFS= read -r -s -n1 -t 0.05 k5 || k5=""
                   tui::__paste_read
+                  tui::__trace_key "${k}"
                   return 0
                 fi
                 case "${k3}${k4}${k5}" in
@@ -519,6 +992,7 @@ tui::key_read() {
       TUI_KEY_CHAR="${k}"
       ;;
   esac
+  tui::__trace_key "${k}"
   return 0
 }
 
@@ -636,13 +1110,47 @@ tui::box() {
   local -i fill=$(( w - 3 ))
   is::not_empty "${shown_title}" && fill=$(( w - ${#shown_title} - 5 ))
   (( fill < 0 )) && fill=0
-  top+="$(str::repeat "${TUI_BORDER_H}" "${fill}")${TUI_BORDER_TR}"
+  local __box_rep
+  tui::__repeat "${TUI_BORDER_H}" "${fill}" __box_rep
+  top+="${__box_rep}${TUI_BORDER_TR}"
   tui::put "${r}" "${c}" "${top}" "${style}"
+  # Side borders without two put() calls per row. A wizard box is ~34 rows, and
+  # two calls each used to cost more than everything else in the frame together.
+  # The empty-row case (the usual one right after buf::clear) reuses one
+  # prebuilt template per box / Боковые границы без двух вызовов put() на строку.
+  # В рамке визарда ~34 строки, и два вызова на каждую раньше стоили больше, чем
+  # всё остальное в кадре вместе взятое. Пустая строка (обычный случай сразу
+  # после buf::clear) использует готовый шаблон
+  local -i cc0=$(( c - 1 )) rc0=$(( c + w - 2 ))
+  local sch=' '
+  if [[ -n "${style}" ]]; then
+    sch="${TUI_PAL_ID[${style}]:-}"
+    if [[ -z "${sch}" ]]; then
+      tui::__style_char "${style}" sch
+    fi
+  fi
+  local side_text side_sty
+  side_text="${TUI_SPACES:0:${cc0}}${TUI_BORDER_V}${TUI_SPACES:0:$(( rc0 - cc0 - 1 ))}${TUI_BORDER_V}"
+  side_sty="${TUI_SPACES:0:${cc0}}${sch}${TUI_SPACES:0:$(( rc0 - cc0 - 1 ))}${sch}"
+  local row srow
   for (( i = 1; i < h - 1; i++ )); do
-    tui::put "$(( r + i ))" "${c}" "${TUI_BORDER_V}" "${style}"
-    tui::put "$(( r + i ))" "$(( c + w - 1 ))" "${TUI_BORDER_V}" "${style}"
+    __tui_put_rr=$(( r + i - 1 ))
+    (( __tui_put_rr < 0 || __tui_put_rr >= TUI_LINES )) && continue
+    row="${TUI_ROW_TEXT[__tui_put_rr]:-}"
+    srow="${TUI_ROW_STY[__tui_put_rr]:-}"
+    if [[ -z "${row}" && -z "${srow}" ]]; then
+      TUI_ROW_TEXT[__tui_put_rr]="${side_text}"
+      TUI_ROW_STY[__tui_put_rr]="${side_sty}"
+    else
+      (( ${#row} < rc0 + 1 )) && row+="${TUI_SPACES:0:$(( rc0 + 1 - ${#row} ))}"
+      (( ${#srow} < rc0 + 1 )) && srow+="${TUI_SPACES:0:$(( rc0 + 1 - ${#srow} ))}"
+      TUI_ROW_TEXT[__tui_put_rr]="${row:0:${cc0}}${TUI_BORDER_V}${row:$(( cc0 + 1 )):$(( rc0 - cc0 - 1 ))}${TUI_BORDER_V}${row:$(( rc0 + 1 ))}"
+      TUI_ROW_STY[__tui_put_rr]="${srow:0:${cc0}}${sch}${srow:$(( cc0 + 1 )):$(( rc0 - cc0 - 1 ))}${sch}${srow:$(( rc0 + 1 ))}"
+    fi
+    TUI_ROW_DIRTY[__tui_put_rr]=1
   done
-  tui::put "$(( r + h - 1 ))" "${c}" "${TUI_BORDER_BL}$(str::repeat "${TUI_BORDER_H}" $(( w - 2 )))${TUI_BORDER_BR}" "${style}"
+  tui::__repeat "${TUI_BORDER_H}" "$(( w - 2 ))" __box_rep
+  tui::put "$(( r + h - 1 ))" "${c}" "${TUI_BORDER_BL}${__box_rep}${TUI_BORDER_BR}" "${style}"
 }
 
 # @description Text with clipping / Текст с обрезкой.
@@ -665,7 +1173,7 @@ tui::scrollbar() {
   local -i thumb_start=$(( offset * (h - thumb_h) / max_off ))
   local -i i
   local st
-  st="$(tui::style cyan)"
+  tui::__style_cached st cyan
   for (( i = 0; i < h; i++ )); do
     if (( i >= thumb_start && i < thumb_start + thumb_h )); then
       tui::put "$(( r + i ))" "${TUI_COLS}" "█" "${st}"
@@ -697,7 +1205,7 @@ tui::list() {
   fi
   local -i i idx
   local sel_style norm_style
-  sel_style="$(tui::style bold reverse cyan)"
+  tui::__style_cached sel_style bold reverse cyan
   norm_style="${style}"
   for (( i = 0; i < h; i++ )); do
     idx=$(( offset + i ))
@@ -719,13 +1227,26 @@ tui::list() {
 tui::input() {
   local -r r="$1" c="$2" w="$3" value="$4" cur="${5:-${#4}}"
   local -r style="${6-}"
-  local shown="${value:0:${w}}"
-  tui::put "${r}" "${c}" "${shown}" "${style}"
+  local -i len="${#value}"
+  (( len > w )) && len=w
+  tui::put "${r}" "${c}" "${value:0:len}" "${style}"
+  # Clear the tail so a shorter value doesn't leave chars from the previous
+  # longer value behind the cursor (those are the "grey ghosts" the user
+  # reports after backspace). Fill from after the last written char up to
+  # the right edge of the input box.
+  if (( len < w )); then
+      local pad
+      printf -v pad '%*s' $(( w - len )) ''
+      tui::put "${r}" $(( c + len )) "${pad}" ""
+  fi
   # блочный курсор / block cursor
   local -i cur_x=$(( c + cur ))
   (( cur_x >= c + w )) && cur_x=$(( c + w - 1 ))
-  local ch="${TUI_BUF["$(( r - 1 )),$(( cur_x - 1 ))"]:- }"
-  tui::put "${r}" "$(( cur_x ))" "${ch}" "$(tui::style reverse)"
+  local ch=""
+  tui::cell_to ch "$(( r - 1 ))" "$(( cur_x - 1 ))"
+  local __tui_input_cur_style=""
+  tui::__style_cached __tui_input_cur_style reverse
+  tui::put "${r}" "$(( cur_x ))" "${ch}" "${__tui_input_cur_style}"
 }
 
 # @description Modal confirm dialog drawn into the buffer.
@@ -737,16 +1258,16 @@ tui::confirm() {
   local -i bx=$(( (TUI_COLS - w) / 2 ))
   local -i by=$(( (TUI_LINES - h) / 2 ))
   local box_style
-  box_style="$(tui::style bold cyan)"
+  tui::__style_cached box_style bold cyan
   tui::box "${by}" "${bx}" "${w}" "${h}" "${title}" "${box_style}"
   tui::put "$(( by + 2 ))" "$(( bx + 2 ))" "${message:0:$(( w - 4 ))}"
   local yes_st no_st
   if (( sel == 0 )); then
-    yes_st="$(tui::style reverse green)"
+    tui::__style_cached yes_st reverse green
     no_st=""
   else
     yes_st=""
-    no_st="$(tui::style reverse red)"
+    tui::__style_cached no_st reverse red
   fi
   tui::put "$(( by + 4 ))" "$(( bx + 4 ))" "[ Yes ]" "${yes_st}"
   tui::put "$(( by + 4 ))" "$(( bx + 14 ))" "[ No ]" "${no_st}"
@@ -758,8 +1279,11 @@ tui::progress() {
   local -r r="$1" c="$2" w="$3" pct="$4"
   local -i filled=$(( pct * (w - 8) / 100 ))
   local bar_style
-  bar_style="$(tui::style green)"
-  tui::put "${r}" "${c}" "[$(str::repeat "█" ${filled})$(str::repeat "░" $(( w - 8 - filled )))]" "${bar_style}"
+  tui::__style_cached bar_style green
+  local __bar_a __bar_b
+  tui::__repeat "█" "${filled}" __bar_a
+  tui::__repeat "░" "$(( w - 8 - filled ))" __bar_b
+  tui::put "${r}" "${c}" "[${__bar_a}${__bar_b}]" "${bar_style}"
   tui::put "${r}" "$(( c + w - 7 ))" "$(printf '%3d%%' "${pct}")" ""
 }
 
@@ -785,12 +1309,14 @@ tui::menu() {
   local -i bx cw ch
   bx="${c}"; cw=$(( w + 4 )); ch=$(( h + 2 ))
   local box_style
-  box_style="$(tui::style bold magenta)"
+  tui::__style_cached box_style bold magenta
   tui::box "${r}" "${c}" "${cw}" "${ch}" "${title}" "${box_style}"
   local -i i
   for (( i = 0; i < h; i++ )); do
     if (( i == sel )); then
-      tui::put "$(( r + 1 + i ))" "$(( c + 2 ))" "▸ ${arr[${i}]}" "$(tui::style reverse)"
+      local __tui_menu_sel_style=""
+      tui::__style_cached __tui_menu_sel_style reverse
+      tui::put "$(( r + 1 + i ))" "$(( c + 2 ))" "▸ ${arr[${i}]}" "${__tui_menu_sel_style}"
     else
       tui::put "$(( r + 1 + i ))" "$(( c + 2 ))" "  ${arr[${i}]}" ""
     fi
@@ -805,6 +1331,18 @@ tui::menu() {
 tui::modal::open() {
   TUI_MODAL_DRAW["${1}"]="${2}"
   TUI_MODAL_STACK+=("${1}")
+  TUI_MODAL_TOP="${1}"
+  # Гарантируем полный кадр на первом показе модалки: diff-render иначе
+  # может пропустить клетки, совпадающие с base-frame (после resize,
+  # первого открытия preview в sshd_wizard, и т.п.) — содержимое рисуется
+  # в буфер, но в терминал не выводится -> выглядит пустым.
+  # Force a full frame on first modal paint: diff-render would otherwise
+  # skip cells that already match the base frame (after resize, first
+  # preview open in sshd_wizard, etc.) — content is in the buffer but
+  # never reaches the terminal -> looks empty.
+  TUI_FULL=1
+  # Optional trace (TUI_TRACE=1) / Необязательный трейс (TUI_TRACE=1)
+  tui::__trace "tui::modal::open name=${1} draw=${2} stack_depth=${#TUI_MODAL_STACK[@]} full=1"
 }
 
 # @description Close the top modal / Закрыть верхнее модальное окно.
@@ -825,6 +1363,17 @@ tui::modal::close() {
     TUI_MODAL_STACK=("${TUI_MODAL_STACK[@]:0:${#TUI_MODAL_STACK[@]}-1}")
     map::remove TUI_MODAL_DRAW "${name}"
   fi
+  if (( ${#TUI_MODAL_STACK[@]} > 0 )); then
+    TUI_MODAL_TOP="${TUI_MODAL_STACK[-1]}"
+  else
+    TUI_MODAL_TOP=""
+  fi
+  # Сбрасываем full-repaint, чтобы следующий кадр base+modals был дешёвым
+  # diff-render, а не переэмитил всю решётку.
+  # Drop the full-repaint flag so the next frame is a cheap diff render,
+  # not a full-grid sweep.
+  TUI_FULL=0
+  tui::__trace "tui::modal::close name=${name:-} stack_depth=${#TUI_MODAL_STACK[@]} full=0"
 }
 
 # @description Name of the top modal (empty = none).

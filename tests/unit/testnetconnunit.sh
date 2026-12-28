@@ -219,7 +219,7 @@ screen() {
     local line
     for (( r = 0; r < TUI_LINES; r++ )); do
         line=""
-        for (( c = 0; c < TUI_COLS; c++ )); do line+="${TUI_BUF[${r},${c}]:- }"; done
+        for (( c = 0; c < TUI_COLS; c++ )); do line+="$(tui::cell ${r} ${c})"; done
         printf '%s\n' "${line%"${line##*[! ]}"}"
     done
 }

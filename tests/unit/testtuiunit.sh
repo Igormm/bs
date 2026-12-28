@@ -10,6 +10,7 @@ readonly BS_PROJECT_ROOT="$(cd "${TEST_SCRIPT_DIR}/../.." && pwd)"
 
 source "${TEST_SCRIPT_DIR}/../testframework.sh"
 export BS_SILENT=1
+export BS_ROOT="${BS_PROJECT_ROOT}"
 source "${BS_PROJECT_ROOT}/bootstrap/init.sh"
 export BS_HOME="${BS_PROJECT_ROOT}"
 
@@ -69,12 +70,15 @@ test_buffer() {
     tui::buf::clear
     tui::put 2 2 "hello" "$(tui::style green)"
     local key="1,1"
-    testframework::assert_equal "h" "${TUI_BUF[${key}]}" "buffer stores char"
-    testframework::assert_equal $'\e[32m' "${TUI_BUF_STYLE[${key}]}" "buffer stores style"
+    testframework::assert_equal "h" "$(tui::cell "${key%,*}" "${key#*,}")" "buffer stores char"
+    testframework::assert_equal $'\e[32m' "$(tui::cell_style "${key%,*}" "${key#*,}")" "buffer stores style"
 
     local out
-    out="$(tui::render | head -c 30)"
-    testframework::assert_command "printf '%s' '${out}' | grep -q $'\e\[2;2H'" "render positions cursor"
+    out="$(tui::render | head -c 40)"
+    # Row engine: a changed row is emitted from its first column / Построчный
+    # движок: изменённая строка выводится с первой колонки
+    testframework::assert_command "printf '%s' '${out}' | grep -q $'\e\[2;1H'" "render positions cursor at the row start"
+    testframework::assert_command "printf '%s' '${out}' | grep -q 'hello'" "render emits the row content"
 }
 
 test_render_diff_noncontiguous() {
@@ -82,14 +86,16 @@ test_render_diff_noncontiguous() {
     TUI_LINES=2
     tui::buf::clear
     tui::render >/dev/null
-    # изменения в (0,0) и (0,5): несмежные, нужны два перепозиционирования
-    # changes at (0,0) and (0,5): non-contiguous, both need a cursor jump
+    # изменения в (0,0) и (0,5): одна строка — одно перепозиционирование
+    # changes at (0,0) and (0,5): same row, so a single cursor jump
     tui::put 1 1 "X"
     tui::put 1 6 "Y"
     local out
     out="$(tui::render)"
-    testframework::assert_command "printf '%s' '${out}' | grep -q $'\e\[1;1HX'" "render jumps to X at (0,0)"
-    testframework::assert_command "printf '%s' '${out}' | grep -q $'\e\[1;6HY'" "render jumps to Y at (0,5)"
+    testframework::assert_command "printf '%s' '${out}' | grep -q $'\e\[1;1H'" "render jumps to the changed row"
+    testframework::assert_command "printf '%s' '${out}' | grep -q 'X'" "render emits X"
+    testframework::assert_command "printf '%s' '${out}' | grep -q 'Y'" "render emits Y"
+    testframework::assert_equal "1" "$(printf '%s' "${out}" | grep -o $'\e\[1;1H' | wc -l)" "one row means one cursor jump"
 }
 
 test_render_dirty() {
@@ -98,15 +104,16 @@ test_render_dirty() {
     tui::buf::clear
     tui::put 2 2 "hello" "$(tui::style green)"
     tui::render >/dev/null
-    # после полного кадра меняем одну клетку — рендер обязан вывести только её
-    # after a full frame, change one cell — the render must emit only it
+    # после полного кадра меняем одну клетку — рендер выводит только её строку
+    # after a full frame, change one cell — only its row is re-emitted
     tui::put 2 2 "H" "$(tui::style green)"
     local out
     out="$(tui::render)"
-    testframework::assert_command "printf '%s' '${out}' | grep -q $'\e\[2;2H'" "dirty render positions the cell"
+    testframework::assert_command "printf '%s' '${out}' | grep -q $'\e\[2;1H'" "dirty render positions the changed row"
     testframework::assert_command "printf '%s' '${out}' | grep -q 'H'" "dirty render has the new char"
-    testframework::assert_command "! printf '%s' '${out}' | grep -q 'ello'" "dirty render does not resend the row"
-    testframework::assert_true "${#out} -lt 40" "dirty render emits only changes, not the row"
+    testframework::assert_command "! printf '%s' '${out}' | grep -q $'\e\[1;1H'" "dirty render does not resend row 1"
+    testframework::assert_command "! printf '%s' '${out}' | grep -q $'\e\[3;1H'" "dirty render does not resend row 3"
+    testframework::assert_true "${#out} -lt 40" "dirty render emits one row, not the screen"
 }
 
 test_mouse_sgr() {
@@ -125,9 +132,9 @@ test_box_long_title() {
     # title longer than w-5: str::repeat used to get -10 and kill the shell
     tui::border::set
     tui::box 1 1 10 3 "long title here"
-    testframework::assert_equal "╭" "${TUI_BUF[0,0]}" "box TL drawn with long title"
-    testframework::assert_equal "╮" "${TUI_BUF[0,9]}" "box TR drawn with long title"
-    testframework::assert_equal "─" "${TUI_BUF[0,1]}" "box top line continuous"
+    testframework::assert_equal "╭" "$(tui::cell 0 0)" "box TL drawn with long title"
+    testframework::assert_equal "╮" "$(tui::cell 0 9)" "box TR drawn with long title"
+    testframework::assert_equal "─" "$(tui::cell 0 1)" "box top line continuous"
 }
 
 test_modal_stack() {
@@ -141,6 +148,42 @@ test_modal_stack() {
     tui::modal::close
     testframework::assert_equal "" "$(tui::modal::top)" "empty stack"
     testframework::assert_equal "0" "$?" "empty top returns 0"
+}
+
+# @description Нажатие модалки должно форсить полный кадр — иначе клетки,
+#   совпадающие с base-frame (например, после resize или при первом показе
+#   preview в sshd_wizard) не переэмитятся и содержимое кажется пустым.
+# @description Opening a modal must force a full repaint — otherwise cells
+#   that already match the base frame (e.g. after a resize or a wizard's
+#   first preview) are skipped by diff-render and look empty.
+test_modal_open_forces_full_repaint() {
+    _modal_open_draw() { :; }
+    TUI_FULL=0
+    tui::modal::open force_full _modal_open_draw
+    testframework::assert_equal "1" "${TUI_FULL}" "modal::open forces TUI_FULL=1 so first frame is complete"
+    tui::modal::close >/dev/null
+    testframework::assert_equal "0" "${TUI_FULL}" "modal::close resets TUI_FULL so next frame is diff-only"
+}
+
+# @description tui::style_get populates TUI_STYLES[name] in the parent shell,
+#   so wizards can read the SGR string with ${TUI_STYLES[name]} without a
+#   per-frame `$(tui::style ...)` subshell. Same arithmetic as
+#   $(tui::style …) but the cost is paid once per state-key change, not
+#   once per frame.
+test_style_get_populates_named_slot() {
+    TUI_STYLES=()
+    tui::style_get sel_cyan bold reverse cyan
+    testframework::assert_equal $'\e[1;7;36m' "${TUI_STYLES[sel_cyan]}" "named slot stores the right SGR"
+    local direct
+    direct="$(tui::style bold reverse cyan)"
+    testframework::assert_equal "${direct}" "${TUI_STYLES[sel_cyan]}" "named slot and direct call agree"
+}
+
+test_style_get_replaces_existing_slot() {
+    TUI_STYLES=()
+    tui::style_get title bold red
+    tui::style_get title bold green    # same slot, different args
+    testframework::assert_equal $'\e[1;32m' "${TUI_STYLES[title]}" "named slot is replaced on the second call"
 }
 
 test_borders() {
@@ -177,13 +220,13 @@ test_borders() {
     tui::buf::clear
     tui::border::set double
     tui::box 1 1 18 3 "T"
-    testframework::assert_equal "╔" "${TUI_BUF[0,0]}" "box TL drawn"
-    testframework::assert_equal "╗" "${TUI_BUF[0,17]}" "box TR drawn"
-    testframework::assert_equal "═" "${TUI_BUF[0,1]}" "box top line continuous"
-    testframework::assert_equal "T" "${TUI_BUF[0,3]}" "box title in line"
-    testframework::assert_equal "╚" "${TUI_BUF[2,0]}" "box BL drawn"
-    testframework::assert_equal "╝" "${TUI_BUF[2,17]}" "box BR drawn"
-    testframework::assert_equal "║" "${TUI_BUF[1,0]}" "box side drawn"
+    testframework::assert_equal "╔" "$(tui::cell 0 0)" "box TL drawn"
+    testframework::assert_equal "╗" "$(tui::cell 0 17)" "box TR drawn"
+    testframework::assert_equal "═" "$(tui::cell 0 1)" "box top line continuous"
+    testframework::assert_equal "T" "$(tui::cell 0 3)" "box title in line"
+    testframework::assert_equal "╚" "$(tui::cell 2 0)" "box BL drawn"
+    testframework::assert_equal "╝" "$(tui::cell 2 17)" "box BR drawn"
+    testframework::assert_equal "║" "$(tui::cell 1 0)" "box side drawn"
 }
 
 main() {
@@ -212,6 +255,11 @@ main() {
 
     testframework::section "Modals / Модальные окна"
     test_modal_stack
+    test_modal_open_forces_full_repaint
+
+    testframework::section "Named styles / Именованные стили"
+    test_style_get_populates_named_slot
+    test_style_get_replaces_existing_slot
 
     testframework::section "Borders / Рамки"
     test_borders

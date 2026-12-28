@@ -610,10 +610,10 @@ test_tui() {
     vpn::tui::refresh
     vpn::tui::draw
     local row="" c
-    for (( c = 0; c < TUI_COLS; c++ )); do row+="${TUI_BUF[0,${c}]:- }"; done
+    for (( c = 0; c < TUI_COLS; c++ )); do row+="$(tui::cell 0 ${c})"; done
     testframework::assert_equal "1" "$(has "${row}" 'BS VPN')" "title drawn"
     row=""
-    for (( c = 0; c < TUI_COLS; c++ )); do row+="${TUI_BUF[1,${c}]:- }"; done
+    for (( c = 0; c < TUI_COLS; c++ )); do row+="$(tui::cell 1 ${c})"; done
     testframework::assert_equal "1" "$(has "${row}" 'Серверы')" "server list drawn"
     testframework::assert_true "${#VPN_TUI_IDS[@]} -ge 4" "profiles loaded"
     VPN_TUI_SEL=0

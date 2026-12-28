@@ -82,6 +82,48 @@ fi
 if utils::quiet args::flag_get dry-run; then ...; fi
 ```
 
+## Короткие aliases, повторы и bool-значения
+
+`args::flag_short NAME SHORT` назначает объявленному флагу одну ASCII-букву или
+цифру. `args::flag_repeat NAME` делает `value`-флаг повторяемым.
+`args::flag_bool_value NAME` разрешает `bool`-флагу явное boolean-значение.
+Нельзя сменить тип флага, пока активно несовместимое свойство `repeat` или
+`bool-value`; декларация возвращает `E_INVALID`, не изменяя состояние.
+
+```bash
+args::flag port value 8080 number
+args::flag_short port p
+args::flag env value
+args::flag_repeat env
+args::flag color bool
+args::flag_bool_value color
+
+# Короткие формы: -p 8080, -p=8080, -p8080
+# Группы bool-флагов тоже поддерживаются: -abc
+# Явное длинное bool-значение: --color=false
+```
+
+Явно объявленный alias `h` заменяет встроенный help. Одиночный `-` и известные
+позиционные имена с дефисом вроде `-foo` остаются позиционными, если не
+включают объявленный короткий alias и не начинаются с необъявленного `h`
+(который запрашивает встроенный help).
+
+`args::flag_get env` возвращает первое CLI-значение, включая явно пустое.
+`args::flag_get_all env` печатает все CLI-значения по одному на строке в порядке
+входа. Этот вывод ориентирован на строки и не может однозначно представить
+вложенные переводы строк. В bash используйте lossless-чтение:
+
+```bash
+local -a environments=()
+args::flag_values env environments
+printf '%s\n' "${environments[@]}"
+```
+
+`args::flag_values NAME ARRAY_NAME` копирует только значения, переданные в
+командной строке; объявленный default не добавляется. Если значений нет, массив
+остаётся пустым, а функция возвращает успех. Bool-value флаг хранит `1` или `0`,
+при этом `args::flag_is_set` остаётся истинным для явного `--flag=false`.
+
 ## Валидация: `args::parse`, `args::get`
 
 ```bash
@@ -139,9 +181,9 @@ port="$(args::flag_get port 8080)" # 8080  — --port не передали, б�
 
 `args::param N [дефолт]` — понятное имя для `args::get N [дефолт]`, оба
 остаются. `args::flag_get ИМЯ [запасное]` берёт первое, что есть: значение
-из командной строки, дефолт из `args::flag`, запасное значение. Переданный
-bool-флаг читается как `1`; проверять его удобнее через
-`args::flag_is_set ИМЯ`.
+из командной строки, дефолт из `args::flag`, запасное значение. Обычный
+bool-флаг читается как `1`, bool-value — как `0` или `1`. Проверять наличие
+любого из них удобнее через `args::flag_is_set ИМЯ`.
 
 Массивы `ARGS_PARAMS` и `ARGS_FLAGS` продолжают работать для старых скриптов.
 
@@ -168,7 +210,7 @@ source <(args::completion "deploy.sh")
 ```
 
 Автодополнение знает варианты каждого уровня и объявленные флаги; значения
-флагов типа `value` не дополняются.
+`value`-флагов без enum не дополняются, а enum-флаги предлагают объявленные значения.
 
 ## Сброс: `args::reset`
 
@@ -188,8 +230,13 @@ args::define first middle last
 | `args::level N a b ...` | допустимые альтернативы уровня N (с 1) |
 | `args::describe name "text"` | описание параметра для help |
 | `args::flag name [bool\|value]` | объявить флаг (по умолчанию `bool`) |
+| `args::flag_short name short` | назначить короткий alias из одного символа |
+| `args::flag_repeat name` | сделать value-флаг повторяемым |
+| `args::flag_bool_value name` | разрешить `--name=true` / `--name=false` |
 | `args::flag_describe name "text"` | описание флага для help |
 | `args::flag_get name [запасное]` | значение флага после `args::parse`, иначе его дефолт, иначе запасное; 1, если ничего нет |
+| `args::flag_get_all name` | все CLI-значения, по одному на строке |
+| `args::flag_values name array` | lossless-копия CLI-значений в bash-массив |
 | `args::flag_is_set name` | 0, если флаг передан в командной строке |
 | `args::parse "$@"` | валидация входных параметров по дереву |
 | `args::param N [дефолт]` | позиционный параметр N (с 1); понятное имя для `args::get` |
@@ -203,13 +250,13 @@ args::define first middle last
 | Переменная | Содержимое |
 |---|---|
 | `ARGS_PARAMS` | массив провалидированных позиционных параметров (с 0) |
-| `ARGS_FLAGS` | ассоциативный массив провалидированных флагов (`"1"` для bool) |
-| `ARGS_HELP_REQUESTED` | `1`, если передан `-h`/`--help` |
+| `ARGS_FLAGS` | ассоциативный массив провалидированных флагов (`"1"` для bool, `"0"`/`"1"` для bool-value) |
+| `ARGS_HELP_REQUESTED` | `1`, если справка действительно запрошена (встроенные `-h`/`--help`; объявленный флаг `h`/`help` их подавляет) |
 | `ARGS_VERSION` | версия модуля |
 
 ## Имена и ярус
 
-`core/args.sh` — `@shell posix`: настоящие функции называются `bs_args_*` (`bs_args_parse`, `bs_args_get`, `bs_args_flag_get`, …) и работают в dash, ash, ksh, mksh, zsh и bash. Состояние (дерево, флаги, результат разбора) лежит в слое данных `core/data.sh`. В bash и zsh остаются прежние имена `args::*`. Сообщения и справка не изменились.
+`core/args.sh` — `@shell posix`: настоящие функции называются `bs_args_*` (`bs_args_parse`, `bs_args_get`, `bs_args_flag_get`, …) и работают в dash, ash, ksh, mksh, zsh и bash. Состояние (дерево, флаги, результат разбора) лежит в слое данных `core/data.sh`. В bash и zsh остаются прежние имена `args::*`. Сообщения и справка не меняются для деклараций без новых свойств; короткие aliases и bool-value формы появляются при их объявлении.
 
 Массивы bash `ARGS_PARAMS`, `ARGS_FLAGS` и `ARGS_REST` заполняет мост `lib/compat/args.sh` (его подключает `init.sh`): `args::parse`, `args::reset` и `args::require` вызывают ядро и копируют результат в эти массивы. Из других оболочек результат читают через `bs_args_get N`, `bs_args_flag_get NAME` и `bs_args_rest`.
 

@@ -92,6 +92,156 @@ rc=0" "${sh_name}: required positionals"
         eq "$(probe "${sh_bin}" 'bs_args_level 0 a; echo "rc=$?"; bs_args_level x a; echo "rc=$?"; bs_args_level 1; echo "rc=$?"; bs_args_define; echo "rc=$?"; bs_args_flag f weird; echo "rc=$?"' | grep '^rc=' | tr '\n' ' ')" "rc=1 rc=1 rc=1 rc=1 rc=1 " "${sh_name}: bad declarations are refused"
         eq "$(probe "${sh_bin}" 'bs_args_level 1 a b; bs_args_parse "a b" >/dev/null 2>&1; echo "rc=$?"; bs_args_parse b >/dev/null 2>&1; echo "rc=$?"; bs_args_parse "a  b" >/dev/null 2>&1; echo "rc=$?"' | tr '\n' ' ')" "rc=2 rc=0 rc=2 " "${sh_name}: one word with a blank is not two neighbouring names"
         eq "$(probe "${sh_bin}" 'bs_args_define "dash-name" under_name; bs_args_flag "dry-run"; bs_args_flag "a b" value; bs_args_parse dash-name under_name --dry-run --"a b"=1 >/dev/null 2>&1; echo "rc=$? f=$(bs_args_flag_get dry-run)"')" "rc=0 f=1" "${sh_name}: names with dashes and spaces"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag port value 80 number
+bs_args_flag verbose
+bs_args_flag color bool
+bs_args_flag_short port p; printf "short=%s " "$?"
+bs_args_flag_short verbose v; printf "shortv=%s " "$?"
+bs_args_flag_repeat port; printf "repeat=%s " "$?"
+bs_args_flag_bool_value color; printf "boolv=%s " "$?"
+bs_args_flag_repeat verbose >/dev/null 2>&1; printf "repeatbool=%s " "$?"
+bs_args_flag_bool_value port >/dev/null 2>&1; printf "boolvalue=%s " "$?"
+bs_args_flag_short verbose p >/dev/null 2>&1; printf "dup=%s " "$?"
+bs_args_flag_short port q >/dev/null 2>&1; printf "reassign=%s " "$?"
+bs_args_flag_short missing m >/dev/null 2>&1; printf "unknown=%s " "$?"
+printf "map=%s,%s repeat=%s boolv=%s stored=%s,%s,%s\n" \
+  "$(bs_map_get bs_args_flag_short port)" \
+  "$(bs_map_get bs_args_short_flag p)" \
+  "$(bs_map_get bs_args_flag_repeat port)" \
+  "$(bs_map_get bs_args_flag_bool_value color)" \
+  "$(bs_map_get bs_args_flag_short port)" \
+  "$(bs_map_get bs_args_short_flag p)" \
+  "$(bs_map_get bs_args_short_flag q; echo rc=$?)"
+')" \
+"short=0 shortv=0 repeat=0 boolv=0 repeatbool=2 boolvalue=2 dup=2 reassign=2 unknown=2 map=p,port repeat=1 boolv=1 stored=p,port,rc=1" \
+"${sh_name}: flag property declarations"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag env value
+bs_args_flag_repeat env
+bs_args_parse --env dev --env=prod --env ""
+printf "first=%s set=%s all=" "$(bs_args_flag_get env)" "$(bs_args_flag_is_set env; echo $?)"
+bs_args_flag_get_all env | tr "\n" "|"
+printf "\n"
+bs_args_reset
+bs_args_flag env value
+bs_args_flag_repeat env
+bs_args_parse --env dev --env bad --env prod >/dev/null 2>&1
+printf "rc=%s count=%s\n" "$?" "$(bs_arr_len bs_args_repeat_values)"
+')" \
+"first=dev set=0 all=dev|prod||
+rc=0 count=3" \
+"${sh_name}: repeat values keep order"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag env value fallback
+bs_args_flag_repeat env
+bs_args_parse --env= --env=x
+printf "first=<%s> set=%s all=" "$(bs_args_flag_get env)" "$(bs_args_flag_is_set env; echo $?)"
+bs_args_flag_get_all env | tr "\n" "|"
+printf "\n"
+')" "first=<> set=0 all=|x|" "${sh_name}: empty first repeat value wins over default"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag n value "" number
+bs_args_flag_repeat n
+bs_args_parse --n 1 --n bad --n 3 >/dev/null 2>&1
+printf "rc=%s count=%s first=%s all=" "$?" "$(bs_arr_len bs_args_repeat_values)" "$(bs_args_flag_get n)"
+bs_args_flag_get_all n | tr "\n" "|"
+printf "\n"
+')" "rc=2 count=1 first=1 all=1|" "${sh_name}: invalid repeat occurrence is refused before storage"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag color bool
+bs_args_flag_bool_value color
+bs_args_parse --color; printf "bare=%s set=%s " "$(bs_args_flag_get color)" "$(bs_args_flag_is_set color; echo $?)"
+bs_args_parse --color=false; printf "false=%s set=%s " "$(bs_args_flag_get color)" "$(bs_args_flag_is_set color; echo $?)"
+bs_args_parse --color=true; printf "true=%s " "$(bs_args_flag_get color)"
+bs_args_parse --color=yes >/dev/null 2>&1; printf "bad=%s\n" "$?"
+')" \
+"bare=1 set=0 false=0 set=0 true=1 bad=2" \
+"${sh_name}: bool-value long forms"
+        eq "$(probe "${sh_bin}" '
+bs_args_define deploy
+bs_args_flag port value "" number
+bs_args_flag_short port p
+bs_args_flag verbose
+bs_args_flag_short verbose v
+bs_args_flag force
+bs_args_flag_short force f
+bs_args_flag output value
+bs_args_flag_short output o
+bs_args_flag color bool
+bs_args_flag_bool_value color
+bs_args_flag_short color c
+bs_args_parse deploy -v -p 8080; printf "a=%s,%s,%s " "$(bs_args_flag_get port)" "$(bs_args_flag_get verbose)" "$(bs_args_get 1)"
+bs_args_parse -p=8081 -f deploy; printf "b=%s,%s " "$(bs_args_flag_get port)" "$(bs_args_flag_get force)"
+bs_args_parse deploy -p8082; printf "c=%s " "$(bs_args_flag_get port)"
+bs_args_parse -vfp=8083 deploy; printf "d=%s,%s,%s " "$(bs_args_flag_get verbose)" "$(bs_args_flag_get force)" "$(bs_args_flag_get port)"
+bs_args_parse -vo report deploy; printf "e=%s,%s " "$(bs_args_flag_get verbose)" "$(bs_args_flag_get output)"
+bs_args_parse -c=false deploy; printf "f=%s,%s " "$(bs_args_flag_get color)" "$(bs_args_flag_is_set color; echo $?)"
+bs_args_parse -x deploy >/dev/null 2>&1; printf "x=%s " "$?"
+bs_args_parse -p -- deploy >/dev/null 2>&1; printf "missing=%s\n" "$?"
+')" \
+"a=8080,1,deploy b=8081,1 c=8082 d=1,1,8083 e=1,report f=0,0 x=2 missing=2" \
+"${sh_name}: short flags, attached values and clusters"
+        eq "$(probe "${sh_bin}" '
+bs_args_define -foo
+bs_args_flag port value
+bs_args_flag_short port p
+bs_args_parse -foo; printf "rc=%s value=%s\n" "$?" "$(bs_args_get 1)"
+')" "rc=0 value=-foo" "${sh_name}: legacy dash positional survives short aliases"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag verbose; bs_args_flag_short verbose v
+bs_args_parse - >/dev/null 2>&1; printf "unknown=%s " "$?"
+bs_args_reset
+bs_args_define -
+bs_args_flag verbose; bs_args_flag_short verbose v
+bs_args_parse -; printf "declared=%s,%s\n" "$?" "$(bs_args_get 1)"
+')" "unknown=2 declared=0,-" "${sh_name}: bare dash is positional, never an empty cluster"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag x value
+bs_args_flag_repeat x
+bs_args_flag x bool >/dev/null 2>&1; printf "value_to_bool=%s " "$?"
+bs_args_flag y bool
+bs_args_flag_bool_value y
+bs_args_flag y value >/dev/null 2>&1; printf "bool_to_value=%s " "$?"
+printf "kinds=%s,%s props=%s,%s\n" "$(bs_map_get bs_args_flags x)" "$(bs_map_get bs_args_flags y)" "$(bs_map_has bs_args_flag_repeat x; echo $?)" "$(bs_map_has bs_args_flag_bool_value y; echo $?)"
+')" "value_to_bool=2 bool_to_value=2 kinds=value,bool props=0,0" "${sh_name}: incompatible kind changes are rejected atomically"
+        eq "$(probe "${sh_bin}" '
+bs_args_define deploy
+bs_args_flag verbose; bs_args_flag_short verbose v
+bs_args_flag output value; bs_args_flag_short output o
+bs_args_parse -vh >/dev/null; printf "group=%s " "$ARGS_HELP_REQUESTED"
+bs_args_parse -o -h >/dev/null; printf "value=%s " "$ARGS_HELP_REQUESTED"
+bs_args_parse -vo report -h >/dev/null; printf "after=%s " "$ARGS_HELP_REQUESTED"
+bs_args_parse -- -h >/dev/null 2>&1; printf "raw=%s\n" "$ARGS_HELP_REQUESTED"
+')" "group=1 value=0 after=1 raw=0" "${sh_name}: short help scan boundaries"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag h value
+bs_args_flag_short h h
+bs_args_parse -h hello >/dev/null; printf "declared=%s value=%s\n" "$ARGS_HELP_REQUESTED" "$(bs_args_flag_get h)"
+')" "declared=0 value=hello" "${sh_name}: declared h wins over built-in help"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag verbose; bs_args_flag_short verbose v
+bs_args_flag host value; bs_args_flag_short host h
+bs_args_parse -vh hello; printf "value=%s,%s,%s " "$(bs_args_flag_get host)" "$(bs_args_flag_get verbose)" "$ARGS_HELP_REQUESTED"
+bs_args_reset
+bs_args_flag verbose; bs_args_flag_short verbose v
+bs_args_flag loud; bs_args_flag_short loud h
+bs_args_parse -vh; printf "bool=%s,%s,%s " "$(bs_args_flag_get loud)" "$(bs_args_flag_get verbose)" "$ARGS_HELP_REQUESTED"
+bs_args_reset
+bs_args_flag verbose; bs_args_flag_short verbose v
+bs_args_flag color bool; bs_args_flag_bool_value color; bs_args_flag_short color h
+bs_args_parse -vh=false; printf "boolv=%s,%s,%s\n" "$(bs_args_flag_get color)" "$(bs_args_flag_get verbose)" "$ARGS_HELP_REQUESTED"
+')" "value=hello,1,0 bool=1,1,0 boolv=0,1,0" "${sh_name}: clustered h aliases override built-in help"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag host value
+bs_args_flag_short host h
+bs_args_parse -h hello; printf "value=%s,%s\n" "$ARGS_HELP_REQUESTED" "$(bs_args_flag_get host)"
+')" "value=0,hello" "${sh_name}: short h alias wins for a value flag"
+        eq "$(probe "${sh_bin}" '
+bs_args_flag verbose
+bs_args_flag_short verbose h
+bs_args_parse -h; printf "bool=%s,%s\n" "$ARGS_HELP_REQUESTED" "$(bs_args_flag_get verbose)"
+')" "bool=0,1" "${sh_name}: short h alias wins for a bool flag"
     done < <(testframework::posix_shells)
 }
 
@@ -113,6 +263,7 @@ test_aliases() {
         sh_bin="$(command -v "${sh_name}" || true)"
         [[ -n "${sh_bin}" ]] || continue
         eq "$(probe "${sh_bin}" 'args::define a b; args::flag v; args::describe a "x"; args::level 1 c; bs_args_parse c --v; echo "rc=$? $(args::get 1) $(args::flag_get v) $(args::param 1) $(args::flag_get w 5)"')" "rc=0 c 1 c 5" "${sh_name}: args::* are aliases of bs_args_*"
+        eq "$(probe "${sh_bin}" 'args::flag e value; args::flag_repeat e; bs_args_parse --e a --e b; args::flag_get_all e | tr "\n" "|"')" "a|b|" "${sh_name}: flag_get_all alias"
     done
     # kernel in bash: the old names work, the results are real bash arrays (lib/compat/args.sh)
     load "core/args"

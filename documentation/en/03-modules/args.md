@@ -82,6 +82,48 @@ idiom instead of a raw redirect:
 if utils::quiet args::flag_get dry-run; then ...; fi
 ```
 
+## Short aliases, repeats and boolean values
+
+`args::flag_short NAME SHORT` assigns one ASCII letter or digit to a declared
+flag. `args::flag_repeat NAME` makes a `value` flag repeatable.
+`args::flag_bool_value NAME` lets a `bool` flag accept an explicit boolean value.
+A flag's kind cannot be changed while an incompatible `repeat` or `bool-value`
+property is active; the declaration returns `E_INVALID` without changing state.
+
+```bash
+args::flag port value 8080 number
+args::flag_short port p
+args::flag env value
+args::flag_repeat env
+args::flag color bool
+args::flag_bool_value color
+
+# Accepted short forms: -p 8080, -p=8080, -p8080
+# Boolean clusters are accepted too: -abc
+# Explicit long bool value: --color=false
+```
+
+An explicitly declared `h` alias replaces built-in help. A bare `-` and known
+dash-prefixed positional names such as `-foo` remain positional when they do not
+activate a declared short alias and do not begin with undeclared `h` (which
+requests built-in help).
+
+`args::flag_get env` returns the first CLI value, including an explicitly empty
+one. `args::flag_get_all env` prints all CLI values one per line, in input order.
+That output is line-oriented, so it cannot unambiguously represent embedded
+newlines. In bash, use the lossless reader:
+
+```bash
+local -a environments=()
+args::flag_values env environments
+printf '%s\n' "${environments[@]}"
+```
+
+`args::flag_values NAME ARRAY_NAME` copies only values passed on the command
+line; it does not inject the declared default. With no values it leaves the
+array empty and returns success. A bool-value flag stores `1` or `0`, while
+`args::flag_is_set` remains true for an explicit `--flag=false`.
+
 ## Validation: `args::parse`, `args::get`
 
 ```bash
@@ -141,7 +183,8 @@ port="$(args::flag_get port 8080)" # 8080  — no --port given, so the fallback
 `args::param N [default]` is a readable name for `args::get N [default]`:
 both stay. `args::flag_get NAME [fallback]` picks the first that exists:
 the value from the command line, the default from `args::flag`, the
-fallback. A bool flag that was given reads as `1`; to test it, use
+fallback. An ordinary bool flag that was given reads as `1`; a bool-value flag
+reads as `0` or `1`. To test whether either was given, use
 `args::flag_is_set NAME`.
 
 The arrays `ARGS_PARAMS` and `ARGS_FLAGS` keep working for old scripts.
@@ -169,8 +212,8 @@ args::completion "deploy.sh" > /etc/bash_completion.d/deploy.sh
 source <(args::completion "deploy.sh")
 ```
 
-Completion knows the per-level choices and the declared flags; values of
-`value` flags are not completed.
+Completion knows the per-level choices and the declared flags. Values of
+non-enum `value` flags are not completed; enum flags offer their declared values.
 
 ## Reset: `args::reset`
 
@@ -190,8 +233,13 @@ args::define first middle last
 | `args::level N a b ...` | allowed alternatives at level N (1-based) |
 | `args::describe name "text"` | parameter description for the help |
 | `args::flag name [bool\|value]` | declare a flag (`bool` is the default) |
+| `args::flag_short name short` | assign a one-character short alias |
+| `args::flag_repeat name` | make a value flag repeatable |
+| `args::flag_bool_value name` | allow `--name=true` / `--name=false` |
 | `args::flag_describe name "text"` | flag description for the help |
 | `args::flag_get name [fallback]` | flag value after `args::parse`, else its default, else the fallback; 1 if none |
+| `args::flag_get_all name` | all CLI values, one per line |
+| `args::flag_values name array` | copy CLI values into a bash array losslessly |
 | `args::flag_is_set name` | 0 if the flag was given on the command line |
 | `args::parse "$@"` | validate input parameters against the tree |
 | `args::param N [default]` | positional parameter N (1-based); readable name for `args::get` |
@@ -205,13 +253,13 @@ args::define first middle last
 | Variable | Contents |
 |---|---|
 | `ARGS_PARAMS` | array of validated positional parameters (0-based) |
-| `ARGS_FLAGS` | associative array of validated flags (`"1"` for bool) |
-| `ARGS_HELP_REQUESTED` | `1` if `-h`/`--help` was passed |
+| `ARGS_FLAGS` | associative array of validated flags (`"1"` for bool, `"0"`/`"1"` for bool-value) |
+| `ARGS_HELP_REQUESTED` | `1` if help was actually requested (built-in `-h`/`--help`; a declared `h`/`help` flag suppresses it) |
 | `ARGS_VERSION` | module version |
 
 ## Names and tier
 
-`core/args.sh` is `@shell posix`: the real functions are named `bs_args_*` (`bs_args_parse`, `bs_args_get`, `bs_args_flag_get`, …) and work in dash, ash, ksh, mksh, zsh and bash. The state (tree, flags, parse result) lives in the data layer `core/data.sh`. In bash and zsh the old `args::*` names stay. Messages and help are unchanged.
+`core/args.sh` is `@shell posix`: the real functions are named `bs_args_*` (`bs_args_parse`, `bs_args_get`, `bs_args_flag_get`, …) and work in dash, ash, ksh, mksh, zsh and bash. The state (tree, flags, parse result) lives in the data layer `core/data.sh`. In bash and zsh the old `args::*` names stay. Messages and help remain unchanged for declarations that do not use the new properties; short aliases and bool-value forms appear when declared.
 
 The bash arrays `ARGS_PARAMS`, `ARGS_FLAGS` and `ARGS_REST` are filled by the bridge `lib/compat/args.sh` (loaded by `init.sh`): `args::parse`, `args::reset` and `args::require` call the kernel and copy the result into those arrays. From other shells read the result with `bs_args_get N`, `bs_args_flag_get NAME` and `bs_args_rest`.
 

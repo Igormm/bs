@@ -20,7 +20,7 @@ _buf_row() {
     local -i r="$1" c
     local line=""
     for (( c = 0; c < TUI_COLS; c++ )); do
-        line+="${TUI_BUF["${r},${c}"]:- }"
+        line+="$(tui::cell "${r}" "${c}")"
     done
     printf '%s' "${line}"
 }
@@ -52,8 +52,8 @@ test_menu_selection_highlight() {
     # by=8, so selected item (index 1) is at row 11 (1-based) → buffer row 10.
     # col bx+2=20 → buffer col 19.
     local prefix style
-    prefix="${TUI_BUF["10,19"]:-}"
-    style="${TUI_BUF_STYLE["10,19"]:-}"
+    prefix="$(tui::cell 10 19)"
+    style="$(tui::cell_style 10 19)"
 
     testframework::assert_equal "▸" "${prefix}" "selected item has pointer prefix"
 
@@ -70,7 +70,7 @@ test_menu_unselected_items_not_highlighted() {
 
     # First item selected: second item at buffer row 11, col 19 should be unstyled.
     local style
-    style="${TUI_BUF_STYLE["11,19"]:-}"
+    style="$(tui::cell_style 11 19)"
 
     if [[ -z "${style}" ]]; then
         testframework::assert_true "true" "unselected item has no highlight"

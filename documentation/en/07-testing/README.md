@@ -45,13 +45,32 @@ tests/
 ## Running the full suite
 
 ```bash
-bash tests/runalltests.sh        # from the project root
+bash tests/runalltests.sh        # from the project root (serial)
 cd tests && bash runalltests.sh  # or from tests/
+bash tests/runalltests.sh --jobs 8   # parallel workers
+BS_TEST_JOBS=8 bash tests/runalltests.sh  # same, via environment
 ```
 
-Paths are resolved from the script location, so the run works from any directory. The runner walks the directories in this order: `unit`, `integration`, `data`, `frameworks`, `network`, `status`, `audit`, `demos`, then prints a summary (total / passed / failed / skipped) and exits `0` if nothing failed, `1` otherwise. An unknown option exits with code `2`.
+Paths are resolved from the script location, so the run works from any directory. The runner walks the directories in this order: `unit`, `integration`, `data`, `frameworks`, `network`, `status`, `audit`, `demos`, then prints a summary (total / passed / failed / skipped) and exits `0` if nothing failed, `1` otherwise. An unknown option exits with code `2`. Serial is the default; `--jobs N` / `BS_TEST_JOBS=N` enables isolated parallel workers with parent-side result aggregation.
 
 The default run needs no root and writes nothing to `/etc` or the real `~/.config`: modules that touch the home directory are tested in an isolated temporary `HOME`.
+
+### Parallel task execution
+
+`lib/io/parallel` runs callback maps or task files with a bounded worker pool.
+Results are written as `NNNN.out`, `NNNN.err` and `NNNN.rc`; the function's
+stdout stays clean.
+
+```bash
+load "lib/io/parallel"
+io::parallel::map --jobs 4 --out-dir results -- my_worker item1 item2
+io::parallel::run --jobs 4 --scheduler fifo --out-dir results -- tasks.txt
+```
+
+The module is `@shell bash4,zsh`. Schedulers: `pid` (default, no
+scheduler-specific dependency), `fifo` (`mkfifo`), `xargs` (reserved stub,
+returns `E_ERROR`).
+See [io::parallel](../03-modules/io-parallel.md) for the full contract.
 
 ### Destructive / root-requiring tests
 

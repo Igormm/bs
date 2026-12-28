@@ -41,13 +41,15 @@
 #
 # ИМЕНА / NAMES
 #   Real functions: bs_args_define, bs_args_level, bs_args_required, bs_args_describe,
-#   bs_args_flag, bs_args_flag_describe, bs_args_flag_get, bs_args_flag_is_set, bs_args_has,
+#   bs_args_flag, bs_args_flag_describe, bs_args_flag_get, bs_args_flag_get_all, bs_args_flag_is_set, bs_args_has,
+#   bs_args_flag_short, bs_args_flag_repeat, bs_args_flag_bool_value,
 #   bs_args_rest, bs_args_help, bs_args_parse, bs_args_reset, bs_args_require, bs_args_get, bs_args_param,
 #   bs_args_completion; in bash and zsh also args::* (the old names, aliases). args::parse,
 #   args::reset and args::require come from lib/compat/args.sh: they also fill the bash arrays
 #   ARGS_PARAMS, ARGS_FLAGS and ARGS_REST that scripts read after parsing. The completion
 #   generators (bs_args_completion*) live in core/args-completion.sh, sourced at the end.
 #   Настоящие функции — bs_args_*; в bash и zsh — ещё и args::* (прежние имена, псевдонимы).
+#   Свойства флагов: bs_args_flag_short, bs_args_flag_repeat, bs_args_flag_bool_value.
 #   Генераторы автодополнения (bs_args_completion*) лежат в core/args-completion.sh и
 #   подключаются в конце.
 #   args::parse, args::reset и args::require приходят из lib/compat/args.sh: они ещё заполняют
@@ -57,8 +59,11 @@
 #   The tree, descriptions, flags and the parse result live in the data layer (core/data.sh):
 #   maps bs_args_tree (level → names), bs_args_desc, bs_args_flags (name → bool|value),
 #   bs_args_flag_desc, bs_args_flag_def, bs_args_flag_val, bs_args_parsed (the parsed flags);
-#   arrays bs_args_params and bs_args_rest.
+#   maps bs_args_flag_short, bs_args_short_flag, bs_args_flag_repeat, bs_args_flag_bool_value;
+#   arrays bs_args_params, bs_args_rest, bs_args_repeat_names, bs_args_repeat_values and scratch bs_args_selected.
 #   Дерево, описания, флаги и результат разбора живут в слое данных (core/data.sh).
+#   Карты свойств: bs_args_flag_short, bs_args_short_flag, bs_args_flag_repeat, bs_args_flag_bool_value.
+#   Массивы повторов: bs_args_repeat_names, bs_args_repeat_values; черновик: bs_args_selected.
 #
 # Примечание: строгий режим (set -euo pipefail) и IFS задаются только в точках входа
 # Note: strict mode (set -euo pipefail) and IFS are set only in entry points
@@ -206,8 +211,15 @@ bs_args_reset() {
   bs_map_clear bs_args_flag_def
   bs_map_clear bs_args_flag_val
   bs_map_clear bs_args_parsed
+  bs_map_clear bs_args_flag_short
+  bs_map_clear bs_args_short_flag
+  bs_map_clear bs_args_flag_repeat
+  bs_map_clear bs_args_flag_bool_value
   bs_arr_clear bs_args_params
   bs_arr_clear bs_args_rest
+  bs_arr_clear bs_args_repeat_names
+  bs_arr_clear bs_args_repeat_values
+  bs_arr_clear bs_args_selected
   __bs_args_required=0
   __bs_args_variadic=0
   ARGS_HELP_REQUESTED=0
@@ -310,6 +322,14 @@ bs_args_flag() {
     bs_log_warn "args::flag: type must be 'bool' or 'value', got: ${__bs_args_fl_type}"
     return "${E_ERROR:-1}"
   fi
+  bs_args_mget bs_args_flags "$__bs_args_fl_name" __bs_args_fl_existing
+  if [ -n "$__bs_args_fl_existing" ] && [ "$__bs_args_fl_existing" != "$__bs_args_fl_type" ]; then
+    if { [ "$__bs_args_fl_existing" = "value" ] && bs_map_has bs_args_flag_repeat "$__bs_args_fl_name"; } ||
+       { [ "$__bs_args_fl_existing" = "bool" ] && bs_map_has bs_args_flag_bool_value "$__bs_args_fl_name"; }; then
+      bs_log_warn "args::flag: cannot change ${__bs_args_fl_name} from ${__bs_args_fl_existing} to ${__bs_args_fl_type} while its property is active"
+      return "${E_INVALID:-2}"
+    fi
+  fi
   bs_map_set bs_args_flags "$__bs_args_fl_name" "$__bs_args_fl_type"
   # Пустая строка дефолта означает "дефолта нет" / Empty default = no default
   if [ $# -ge 3 ] && [ -n "${3-}" ]; then
@@ -318,6 +338,84 @@ bs_args_flag() {
   if [ $# -ge 4 ]; then
     bs_map_set bs_args_flag_val "$__bs_args_fl_name" "$4"
   fi
+}
+
+# @private
+# @description Объявлен ли флаг / Is the flag declared
+# @param $1 canonical flag name
+bs_args_flag_known() {
+  bs_args_mget bs_args_flags "$1" __bs_args_fk_kind
+  [ -n "$__bs_args_fk_kind" ]
+}
+
+# @description Задать короткий alias флага / Assign a short alias to a flag
+# @param $1 canonical flag name  $2 one-letter alias
+# @returns E_SUCCESS or E_INVALID
+bs_args_flag_short() {
+  __bs_args_fsh_name=${1:-}
+  __bs_args_fsh_short=${2:-}
+  bs_args_flag_known "$__bs_args_fsh_name" || {
+    bs_log_warn "args::flag_short: unknown flag: ${__bs_args_fsh_name}"
+    return "${E_INVALID:-2}"
+  }
+  case "$__bs_args_fsh_short" in
+    [A-Za-z0-9]) ;;
+    *)
+      bs_log_warn "args::flag_short: alias must be one ASCII letter or digit: ${__bs_args_fsh_short}"
+      return "${E_INVALID:-2}"
+      ;;
+  esac
+  if bs_map_has bs_args_flag_short "$__bs_args_fsh_name"; then
+    bs_map_get_to bs_args_flag_short "$__bs_args_fsh_name" __bs_args_fsh_existing
+    [ "$__bs_args_fsh_existing" = "$__bs_args_fsh_short" ] && return "${E_SUCCESS:-0}"
+    bs_log_warn "args::flag_short: flag already has alias: -${__bs_args_fsh_existing}"
+    return "${E_INVALID:-2}"
+  fi
+  if bs_map_has bs_args_short_flag "$__bs_args_fsh_short"; then
+    bs_map_get_to bs_args_short_flag "$__bs_args_fsh_short" __bs_args_fsh_existing
+    [ "$__bs_args_fsh_existing" = "$__bs_args_fsh_name" ] && return "${E_SUCCESS:-0}"
+    bs_log_warn "args::flag_short: alias already used: -${__bs_args_fsh_short}"
+    return "${E_INVALID:-2}"
+  fi
+  bs_map_set bs_args_flag_short "$__bs_args_fsh_name" "$__bs_args_fsh_short"
+  bs_map_set bs_args_short_flag "$__bs_args_fsh_short" "$__bs_args_fsh_name"
+  return "${E_SUCCESS:-0}"
+}
+
+# @description Разрешить повторение value-флага / Make a value flag repeatable
+# @param $1 canonical flag name
+# @returns E_SUCCESS or E_INVALID
+bs_args_flag_repeat() {
+  __bs_args_frp_name=${1:-}
+  bs_args_flag_known "$__bs_args_frp_name" || {
+    bs_log_warn "args::flag_repeat: unknown flag: ${__bs_args_frp_name}"
+    return "${E_INVALID:-2}"
+  }
+  bs_args_mget bs_args_flags "$__bs_args_frp_name" __bs_args_frp_kind
+  [ "$__bs_args_frp_kind" = value ] || {
+    bs_log_warn "args::flag_repeat: only value flags may repeat: ${__bs_args_frp_name}"
+    return "${E_INVALID:-2}"
+  }
+  bs_map_set bs_args_flag_repeat "$__bs_args_frp_name" 1
+  return "${E_SUCCESS:-0}"
+}
+
+# @description Разрешить bool-флагу true/false / Allow explicit true/false for a bool flag
+# @param $1 canonical flag name
+# @returns E_SUCCESS or E_INVALID
+bs_args_flag_bool_value() {
+  __bs_args_fbv_name=${1:-}
+  bs_args_flag_known "$__bs_args_fbv_name" || {
+    bs_log_warn "args::flag_bool_value: unknown flag: ${__bs_args_fbv_name}"
+    return "${E_INVALID:-2}"
+  }
+  bs_args_mget bs_args_flags "$__bs_args_fbv_name" __bs_args_fbv_kind
+  [ "$__bs_args_fbv_kind" = bool ] || {
+    bs_log_warn "args::flag_bool_value: only bool flags accept true/false: ${__bs_args_fbv_name}"
+    return "${E_INVALID:-2}"
+  }
+  bs_map_set bs_args_flag_bool_value "$__bs_args_fbv_name" 1
+  return "${E_SUCCESS:-0}"
 }
 
 # @description Описать флаг для help / Describe a flag for help
@@ -344,21 +442,24 @@ bs_args_flag_describe() {
 bs_args_flag_get() {
   __bs_args_fg_name=${1:-}
   __bs_args_fg_name=${__bs_args_fg_name#--}
-  bs_args_mget bs_args_parsed "$__bs_args_fg_name" __bs_args_fg_v
-  if [ -z "$__bs_args_fg_v" ]; then
-    # Объявленный дефолт / Declared default
-    if bs_map_has bs_args_flag_def "$__bs_args_fg_name"; then
-      bs_map_get bs_args_flag_def "$__bs_args_fg_name"
+  if bs_map_has bs_args_parsed "$__bs_args_fg_name"; then
+    bs_map_get_to bs_args_parsed "$__bs_args_fg_name" __bs_args_fg_v
+    if [ -n "$__bs_args_fg_v" ] || bs_map_has bs_args_flag_repeat "$__bs_args_fg_name"; then
+      printf '%s\n' "$__bs_args_fg_v"
       return "${E_SUCCESS:-0}"
     fi
-    # Запасное значение из вызова / Fallback given by the caller
-    if [ $# -ge 2 ]; then
-      printf '%s\n' "$2"
-      return "${E_SUCCESS:-0}"
-    fi
-    return "${E_ERROR:-1}"
   fi
-  printf '%s\n' "$__bs_args_fg_v"
+  # Объявленный дефолт / Declared default
+  if bs_map_has bs_args_flag_def "$__bs_args_fg_name"; then
+    bs_map_get bs_args_flag_def "$__bs_args_fg_name"
+    return "${E_SUCCESS:-0}"
+  fi
+  # Запасное значение из вызова / Fallback given by the caller
+  if [ $# -ge 2 ]; then
+    printf '%s\n' "$2"
+    return "${E_SUCCESS:-0}"
+  fi
+  return "${E_ERROR:-1}"
 }
 
 # @description Передан ли флаг в разборе (даже с пустым значением) / Was the flag given in the parse (even with an empty value)
@@ -481,7 +582,11 @@ bs_args_help_flags() {
   bs_map_keys bs_args_flags | sort | while IFS= read -r __bs_args_hf_flag; do
     bs_args_mget bs_args_flags "$__bs_args_hf_flag" __bs_args_hf_kind
     bs_args_mget bs_args_flag_val "$__bs_args_hf_flag" __bs_args_hf_val
+    bs_args_mget bs_args_flag_short "$__bs_args_hf_flag" __bs_args_hf_short
     __bs_args_hf_label="--${__bs_args_hf_flag}"
+    if [ -n "$__bs_args_hf_short" ]; then
+      __bs_args_hf_label="-${__bs_args_hf_short}, ${__bs_args_hf_label}"
+    fi
     if [ "$__bs_args_hf_kind" = "value" ]; then
       # Хинт типа значения: number / enum:a,b / другое
       # Value type hint: number / enum:a,b / other
@@ -490,7 +595,9 @@ bs_args_help_flags() {
         number) __bs_args_hf_hint="number" ;;
         enum:*) __bs_args_hf_hint="${__bs_args_hf_val#enum:}" ;;
       esac
-      __bs_args_hf_label="--${__bs_args_hf_flag} <${__bs_args_hf_hint}>"
+      __bs_args_hf_label="${__bs_args_hf_label} <${__bs_args_hf_hint}>"
+    elif bs_map_has bs_args_flag_bool_value "$__bs_args_hf_flag"; then
+      __bs_args_hf_label="${__bs_args_hf_label}[=true|false]"
     fi
     bs_args_mget bs_args_flag_desc "$__bs_args_hf_flag" __bs_args_hf_d
     if [ -n "$__bs_args_hf_d" ]; then
@@ -538,11 +645,37 @@ bs_args_parse_help_requested() {
           continue
         fi
         ;;
+      -?*)
+        __bs_args_ph_cluster=${__bs_args_ph_arg#-}
+        while [ -n "$__bs_args_ph_cluster" ]; do
+          __bs_args_ph_char=${__bs_args_ph_cluster%"${__bs_args_ph_cluster#?}"}
+          __bs_args_ph_cluster=${__bs_args_ph_cluster#?}
+          if ! bs_map_has bs_args_short_flag "$__bs_args_ph_char"; then
+            if [ "$__bs_args_ph_char" = h ]; then
+              bs_args_mget bs_args_flags h __bs_args_ph_hkind
+              [ -z "$__bs_args_ph_hkind" ] && return 0
+            fi
+            break
+          fi
+          bs_map_get_to bs_args_short_flag "$__bs_args_ph_char" __bs_args_ph_long
+          bs_args_mget bs_args_flags "$__bs_args_ph_long" __bs_args_ph_t
+          if [ "$__bs_args_ph_t" = value ]; then
+            if [ -z "$__bs_args_ph_cluster" ]; then __bs_args_ph_skip=1; fi
+            break
+          fi
+          case "$__bs_args_ph_cluster" in
+            '=*') break ;;
+          esac
+        done
+        ;;
     esac
-    if [ "$__bs_args_ph_arg" = "-h" ] || [ "$__bs_args_ph_arg" = "--help" ]; then
-      __bs_args_ph_key=${__bs_args_ph_arg#--}
-      if [ "$__bs_args_ph_arg" = "-h" ]; then __bs_args_ph_key=h; fi
-      bs_args_mget bs_args_flags "$__bs_args_ph_key" __bs_args_ph_t
+    if [ "$__bs_args_ph_arg" = "-h" ]; then
+      if ! bs_map_has bs_args_short_flag h; then
+        bs_args_mget bs_args_flags h __bs_args_ph_t
+        if [ -z "$__bs_args_ph_t" ]; then return 0; fi
+      fi
+    elif [ "$__bs_args_ph_arg" = "--help" ]; then
+      bs_args_mget bs_args_flags help __bs_args_ph_t
       if [ -z "$__bs_args_ph_t" ]; then return 0; fi
     fi
   done
@@ -591,6 +724,53 @@ bs_args_parse_flag_spec() {
 }
 
 # @private
+# @description Сохранить значение флага, накапливая повторения / Store a flag value, accumulating repeats
+# @param $1 canonical name  $2 value
+bs_args_store_flag_value() {
+  __bs_args_sfv_name=$1
+  __bs_args_sfv_value=$2
+  if bs_map_has bs_args_flag_repeat "$__bs_args_sfv_name"; then
+    if ! bs_map_has bs_args_parsed "$__bs_args_sfv_name"; then
+      bs_map_set bs_args_parsed "$__bs_args_sfv_name" "$__bs_args_sfv_value"
+    fi
+    bs_arr_push bs_args_repeat_names "$__bs_args_sfv_name"
+    bs_arr_push bs_args_repeat_values "$__bs_args_sfv_value"
+  else
+    bs_map_set bs_args_parsed "$__bs_args_sfv_name" "$__bs_args_sfv_value"
+  fi
+}
+
+# @description Все CLI-значения флага, по одному на строку / All CLI values of a flag, one per line
+# @param $1 canonical flag name
+# @returns E_SUCCESS; empty output when the flag was not given
+bs_args_flag_get_all() {
+  __bs_args_fga_name=${1:-}
+  bs_arr_clear bs_args_selected
+  if bs_map_has bs_args_flag_repeat "$__bs_args_fga_name"; then
+    bs_data_len_of bs_args_repeat_names
+    __bs_args_fga_count=$__bs_dat_n
+    __bs_args_fga_i=0
+    while [ "$__bs_args_fga_i" -lt "$__bs_args_fga_count" ]; do
+      bs_data_get_at bs_args_repeat_names "$__bs_args_fga_i"
+      if [ "$__bs_dat_cur" = "$__bs_args_fga_name" ]; then
+        bs_data_get_at bs_args_repeat_values "$__bs_args_fga_i"
+        bs_arr_push bs_args_selected "$__bs_dat_cur"
+      fi
+      __bs_args_fga_i=$((__bs_args_fga_i + 1))
+    done
+  elif bs_map_has bs_args_parsed "$__bs_args_fga_name"; then
+    bs_map_get_to bs_args_parsed "$__bs_args_fga_name" __bs_args_fga_value
+    bs_arr_push bs_args_selected "$__bs_args_fga_value"
+  fi
+  bs_arr_to_args_to bs_args_selected __bs_args_fga_args
+  eval "$__bs_args_fga_args"
+  for __bs_args_fga_value in "$@"; do
+    printf '%s\n' "$__bs_args_fga_value"
+  done
+  return "${E_SUCCESS:-0}"
+}
+
+# @private
 # @description Флаг со значением: --name=value или --name value; проверка значения /
 #   Value flag: --name=value or --name value; the value is validated
 # @param $@ arguments after the flag / аргументы после флага
@@ -599,7 +779,7 @@ bs_args_parse_flag_spec() {
 #   __bs_args_ps_used (written: 1 when the next argument was taken), __bs_args_ps_val (written)
 bs_args_parse_value_flag() {
   if [ "$__bs_args_ps_has_inline" -eq 1 ]; then
-    bs_map_set bs_args_parsed "$__bs_args_ps_name" "$__bs_args_ps_inline"
+    __bs_args_ps_val=$__bs_args_ps_inline
   elif [ $# -eq 0 ]; then
     bs_args_parse_refuse "flag \"--${__bs_args_ps_name}\" requires a value"
     return "${E_INVALID:-2}"
@@ -608,16 +788,16 @@ bs_args_parse_value_flag() {
     # "--" обработает ветка разделителя на следующем шаге
     # Do not eat the "--" separator: the value is missing (empty);
     # the separator branch handles "--" on the next step
-    bs_map_set bs_args_parsed "$__bs_args_ps_name" ""
+    __bs_args_ps_val=""
   else
-    bs_map_set bs_args_parsed "$__bs_args_ps_name" "$1"
+    __bs_args_ps_val=$1
     __bs_args_ps_used=1
   fi
-  bs_args_mget bs_args_parsed "$__bs_args_ps_name" __bs_args_ps_val
   if ! bs_args_validate_flag_value "$__bs_args_ps_name" "$__bs_args_ps_val"; then
     bs_args_parse_refuse "flag \"--${__bs_args_ps_name}\" has an invalid value: \"${__bs_args_ps_val}\" (expected $(bs_args_flag_value_hint "$__bs_args_ps_name"))"
     return "${E_INVALID:-2}"
   fi
+  bs_args_store_flag_value "$__bs_args_ps_name" "$__bs_args_ps_val"
   return "${E_SUCCESS:-0}"
 }
 
@@ -642,12 +822,26 @@ bs_args_parse_flag() {
     bs_args_parse_value_flag "$@"
     return $?
   fi
-  # bool-флаг не принимает значение / bool flag takes no value
-  if [ "$__bs_args_ps_has_inline" -eq 1 ]; then
-    bs_args_parse_refuse "flag \"--${__bs_args_ps_name}\" does not take a value"
-    return "${E_INVALID:-2}"
+  if bs_map_has bs_args_flag_bool_value "$__bs_args_ps_name"; then
+    if [ "$__bs_args_ps_has_inline" -eq 1 ]; then
+      case "$__bs_args_ps_inline" in
+        true)  bs_args_store_flag_value "$__bs_args_ps_name" 1 ;;
+        false) bs_args_store_flag_value "$__bs_args_ps_name" 0 ;;
+        *)
+          bs_args_parse_refuse "flag \"--${__bs_args_ps_name}\" accepts only true or false"
+          return "${E_INVALID:-2}"
+          ;;
+      esac
+    else
+      bs_args_store_flag_value "$__bs_args_ps_name" 1
+    fi
+  else
+    if [ "$__bs_args_ps_has_inline" -eq 1 ]; then
+      bs_args_parse_refuse "flag \"--${__bs_args_ps_name}\" does not take a value"
+      return "${E_INVALID:-2}"
+    fi
+    bs_args_store_flag_value "$__bs_args_ps_name" 1
   fi
-  bs_map_set bs_args_parsed "$__bs_args_ps_name" 1
   return "${E_SUCCESS:-0}"
 }
 
@@ -683,6 +877,104 @@ bs_args_parse_positional() {
   return "${E_INVALID:-2}"
 }
 
+# @private
+# @description Должен ли "-..." разбираться как короткие опции / Should a dash token use short-option parsing
+# @param $1 token
+# @returns 0 short options, 1 positional
+bs_args_use_short() {
+  __bs_args_us_token=$1
+  if [ "$__bs_args_us_token" = "-" ]; then return 1; fi
+  __bs_args_us_first=${__bs_args_us_token#-}
+  __bs_args_us_first=${__bs_args_us_first%"${__bs_args_us_first#?}"}
+  if [ -n "$__bs_args_us_first" ] && bs_map_has bs_args_short_flag "$__bs_args_us_first"; then
+    return 0
+  fi
+  if [ "$__bs_args_us_token" = "-h" ]; then
+    bs_args_mget bs_args_flags h __bs_args_us_h
+    [ -z "$__bs_args_us_h" ] && return 0
+  fi
+  __bs_args_us_next=$((__bs_args_ps_pos + 1))
+  if [ "$__bs_args_us_next" -le "$__bs_args_ps_max" ] && bs_args_is_allowed_at "$__bs_args_us_next" "$__bs_args_us_token"; then
+    return 1
+  fi
+  __bs_args_us_real=$(bs_args_level_of "$__bs_args_us_token")
+  [ -z "$__bs_args_us_real" ] || return 1
+  [ "$(bs_map_count bs_args_short_flag)" -eq 0 ] && return 1
+  return 0
+}
+
+# @private
+# @description Разобрать короткий flag или cluster / Parse a short flag or cluster
+# @param $1 token beginning with -
+# @param $@ remaining arguments
+# @returns E_SUCCESS or E_INVALID
+bs_args_parse_short() {
+  __bs_args_pss_token=$1
+  shift
+  __bs_args_pss_cluster=${__bs_args_pss_token#-}
+  __bs_args_ps_used=0
+
+  while [ -n "$__bs_args_pss_cluster" ]; do
+    __bs_args_pss_char=${__bs_args_pss_cluster%"${__bs_args_pss_cluster#?}"}
+    __bs_args_pss_cluster=${__bs_args_pss_cluster#?}
+
+    if ! bs_map_has bs_args_short_flag "$__bs_args_pss_char"; then
+      if [ "$__bs_args_pss_char" = h ]; then
+        bs_args_mget bs_args_flags h __bs_args_pss_hkind
+        if [ -z "$__bs_args_pss_hkind" ]; then
+          ARGS_HELP_REQUESTED=1
+          bs_args_help
+          return "${E_SUCCESS:-0}"
+        fi
+      fi
+      bs_args_parse_refuse "unknown short flag: \"-${__bs_args_pss_char}\""
+      return "${E_INVALID:-2}"
+    fi
+
+    bs_map_get_to bs_args_short_flag "$__bs_args_pss_char" __bs_args_pss_name
+    bs_args_mget bs_args_flags "$__bs_args_pss_name" __bs_args_pss_kind
+
+    if [ "$__bs_args_pss_kind" = value ]; then
+      if [ -n "$__bs_args_pss_cluster" ]; then
+        __bs_args_pss_value=${__bs_args_pss_cluster#=}
+      elif [ $# -gt 0 ] && [ "$1" != "--" ]; then
+        __bs_args_pss_value=$1
+        __bs_args_ps_used=1
+      else
+        bs_args_parse_refuse "flag \"-${__bs_args_pss_char}\" requires a value"
+        return "${E_INVALID:-2}"
+      fi
+      if ! bs_args_validate_flag_value "$__bs_args_pss_name" "$__bs_args_pss_value"; then
+        bs_args_parse_refuse "flag \"-${__bs_args_pss_char}\" has an invalid value: \"${__bs_args_pss_value}\" (expected $(bs_args_flag_value_hint "$__bs_args_pss_name"))"
+        return "${E_INVALID:-2}"
+      fi
+      bs_args_store_flag_value "$__bs_args_pss_name" "$__bs_args_pss_value"
+      return "${E_SUCCESS:-0}"
+    fi
+
+    __bs_args_pss_value=1
+    if bs_map_has bs_args_flag_bool_value "$__bs_args_pss_name" && [ -n "$__bs_args_pss_cluster" ]; then
+      case "$__bs_args_pss_cluster" in
+        '=true')  __bs_args_pss_value=1; __bs_args_pss_cluster="" ;;
+        '=false') __bs_args_pss_value=0; __bs_args_pss_cluster="" ;;
+        '=*')
+          bs_args_parse_refuse "flag \"-${__bs_args_pss_char}\" accepts only true or false"
+          return "${E_INVALID:-2}"
+          ;;
+      esac
+    elif [ -n "$__bs_args_pss_cluster" ]; then
+      case "$__bs_args_pss_cluster" in
+        '=*')
+          bs_args_parse_refuse "flag \"-${__bs_args_pss_char}\" does not take a value"
+          return "${E_INVALID:-2}"
+          ;;
+      esac
+    fi
+    bs_args_store_flag_value "$__bs_args_pss_name" "$__bs_args_pss_value"
+  done
+  return "${E_SUCCESS:-0}"
+}
+
 # @description Проверить аргументы по объявленному дереву
 # @description Validate arguments against the declared tree
 #   Успех: заполняет массив bs_args_params, возвращает 0
@@ -695,6 +987,9 @@ bs_args_parse_positional() {
 bs_args_parse() {
   bs_arr_clear bs_args_params
   bs_arr_clear bs_args_rest
+  bs_arr_clear bs_args_repeat_names
+  bs_arr_clear bs_args_repeat_values
+  bs_arr_clear bs_args_selected
   bs_map_clear bs_args_parsed
   ARGS_HELP_REQUESTED=0
 
@@ -725,6 +1020,16 @@ bs_args_parse() {
         bs_args_parse_flag "$__bs_args_ps_param" "$@" || return $?
         if [ "$__bs_args_ps_used" -eq 1 ]; then shift; fi
         ;;
+      -*)
+        if bs_args_use_short "$__bs_args_ps_param"; then
+          bs_args_parse_short "$__bs_args_ps_param" "$@" || return $?
+          if [ "$__bs_args_ps_used" -eq 1 ]; then shift; fi
+          if [ "${ARGS_HELP_REQUESTED:-0}" -eq 1 ]; then break; fi
+        else
+          __bs_args_ps_pos=$((__bs_args_ps_pos + 1))
+          bs_args_parse_positional "$__bs_args_ps_param" || return $?
+        fi
+        ;;
       *)
         __bs_args_ps_pos=$((__bs_args_ps_pos + 1))
         bs_args_parse_positional "$__bs_args_ps_param" || return $?
@@ -733,7 +1038,9 @@ bs_args_parse() {
   done
 
   # Минимальное количество позиционных параметров / Minimum positional count
-  bs_args_parse_required "$__bs_args_ps_pos" || return $?
+  if [ "${ARGS_HELP_REQUESTED:-0}" -eq 0 ]; then
+    bs_args_parse_required "$__bs_args_ps_pos" || return $?
+  fi
 
   return "${E_SUCCESS:-0}"
 }
@@ -816,8 +1123,12 @@ bs_shell_alias bs_args_level args::level
 bs_shell_alias bs_args_required args::required
 bs_shell_alias bs_args_describe args::describe
 bs_shell_alias bs_args_flag args::flag
+bs_shell_alias bs_args_flag_short args::flag_short
+bs_shell_alias bs_args_flag_repeat args::flag_repeat
+bs_shell_alias bs_args_flag_bool_value args::flag_bool_value
 bs_shell_alias bs_args_flag_describe args::flag_describe
 bs_shell_alias bs_args_flag_get args::flag_get
+bs_shell_alias bs_args_flag_get_all args::flag_get_all
 bs_shell_alias bs_args_flag_is_set args::flag_is_set
 bs_shell_alias bs_args_has args::has
 bs_shell_alias bs_args_rest args::rest

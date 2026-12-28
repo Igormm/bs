@@ -20,7 +20,7 @@ _buf_row() {
     local -i r="$1" c
     local line=""
     for (( c = 0; c < TUI_COLS; c++ )); do
-        line+="${TUI_BUF["${r},${c}"]:- }"
+        line+="$(tui::cell "${r}" "${c}")"
     done
     printf '%s' "${line}"
 }
@@ -36,7 +36,7 @@ _run_input() {
 # bx=(80-64)/2=8, by=(24-7)/2=8.
 # Value starts at row 10 (1-based), col 12 → buffer key "9,11".
 _input_value_style() {
-    printf '%s' "${TUI_BUF_STYLE["9,11"]:-}"
+    printf '%s' "$(tui::cell_style 9 11)"
 }
 
 test_input_returns_value() {
@@ -71,7 +71,7 @@ test_input_block_cursor_at_end() {
 
     local value_style cursor_style
     value_style="$(_input_value_style)"
-    cursor_style="${TUI_BUF_STYLE["9,14"]:-}"
+    cursor_style="$(tui::cell_style 9 14)"
 
     if [[ -z "${value_style}" ]]; then
         testframework::assert_true "true" "value cells are unstyled"
@@ -98,8 +98,11 @@ test_input_long_value_is_clipped() {
     ui::elements::input::draw "Input / Ввод" "${value}" >/dev/null
 
     # Field width is w-6 = 58; value occupies buffer columns 11..68.
-    # Column 69 (0-based) is inside the box but past the field and must stay empty.
-    testframework::assert_true "-z '${TUI_BUF["9,69"]:-}'" "long input is clipped past field width"
+    # Column 69 (0-based) is inside the box but past the field and must stay
+    # blank. tui::cell reports a never-written cell as a space / Колонка 69
+    # внутри рамки, но за полем, и должна оставаться пустой. tui::cell отдаёт
+    # незаписанную ячейку пробелом
+    testframework::assert_equal " " "$(tui::cell 9 69)" "long input is clipped past field width"
 
     local row
     row="$(_buf_row 9)"

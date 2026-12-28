@@ -226,6 +226,73 @@ main() {
     args::parse anything 2>/dev/null || rc=$?
     testframework::assert_equal "${E_INVALID}" "${rc}" "Positional rejected with flags-only tree"
 
+    args::reset
+    args::flag port value 80 number
+    args::flag_short port p
+    args::flag_repeat port
+    args::flag color bool
+    args::flag_bool_value color
+    testframework::assert_equal "p" "$(bs_map_get bs_args_flag_short port)" "short alias stored"
+    testframework::assert_equal "port" "$(bs_map_get bs_args_short_flag p)" "reverse short alias stored"
+    testframework::assert_command "bs_map_has bs_args_flag_repeat port" "repeat property stored"
+    testframework::assert_command "bs_map_has bs_args_flag_bool_value color" "bool-value property stored"
+
+    args::reset
+    args::flag label value
+    args::flag_repeat label
+    args::flag_short label l
+    args::parse -l "two words" --label $'line1\nline2' -l '*'
+    testframework::assert_equal "two words" "${ARGS_FLAGS[label]}" "ARGS_FLAGS keeps first repeat value"
+    local -a labels=()
+    args::flag_values label labels
+    testframework::assert_equal "3" "${#labels[@]}" "flag_values copies every occurrence"
+    testframework::assert_equal "two words" "${labels[0]}" "spaces survive flag_values"
+    testframework::assert_equal $'line1\nline2' "${labels[1]}" "newlines survive flag_values"
+    testframework::assert_equal "*" "${labels[2]}" "glob characters survive flag_values"
+    args::parse --label '$(printf injected)'
+    args::flag_values label labels
+    testframework::assert_equal '$(printf injected)' "${labels[0]}" "literal substitution is not evaluated"
+    args::parse -l "" -l "a'b" -l '`printf nope`' -l 'a\b' -l $'tail\n'
+    args::flag_values label labels
+    testframework::assert_equal "5" "${#labels[@]}" "flag_values preserves difficult value count"
+    testframework::assert_equal "" "${labels[0]}" "empty values survive flag_values"
+    testframework::assert_equal "a'b" "${labels[1]}" "single quotes survive flag_values"
+    testframework::assert_equal '`printf nope`' "${labels[2]}" "backticks are not evaluated"
+    testframework::assert_equal 'a\b' "${labels[3]}" "backslashes survive flag_values"
+    testframework::assert_equal $'tail\n' "${labels[4]}" "trailing newlines survive flag_values"
+    rc=0
+    args::flag_values label 'bad-name' >/dev/null 2>&1 || rc=$?
+    testframework::assert_equal "${E_INVALID}" "$rc" "flag_values rejects invalid array names"
+    rc=0
+    args::flag_values label '__bs_evil' >/dev/null 2>&1 || rc=$?
+    testframework::assert_equal "${E_INVALID}" "$rc" "flag_values rejects internal array names"
+    args::parse
+    args::flag_values label labels
+    testframework::assert_equal "0" "${#labels[@]}" "flag_values leaves an empty array when unset"
+    args::parse -l one -l two -l three
+    local -a name=() value=() i=() count=() array_name=()
+    args::flag_values label name
+    testframework::assert_equal "3" "${#name[@]}" "flag_values does not shadow caller array name"
+    args::flag_values label value
+    testframework::assert_equal "3" "${#value[@]}" "flag_values does not shadow caller array value"
+    args::flag_values label i
+    testframework::assert_equal "3" "${#i[@]}" "flag_values does not shadow caller array i"
+    args::flag_values label count
+    testframework::assert_equal "3" "${#count[@]}" "flag_values does not shadow caller array count"
+    args::flag_values label array_name
+    testframework::assert_equal "3" "${#array_name[@]}" "flag_values does not shadow caller array array_name"
+
+    args::reset
+    args::flag port value "" number
+    args::flag_short port p
+    args::flag color bool
+    args::flag_bool_value color
+    args::flag_short color c
+    local ext_help
+    ext_help="$(args::help prog)"
+    testframework::assert_true "\$ext_help == *'-p, --port <number>'*" "help shows short value alias"
+    testframework::assert_true "\$ext_help == *'-c, --color[=true|false]'*" "help shows bool-value form"
+
     # Тест 12: Help с флагами
     testframework::section "Help with Flags / Help с флагами"
 
@@ -267,6 +334,98 @@ main() {
         printf '%s\n' "${COMPREPLY[*]}"
     ) > /tmp/args_comp_result.$$
     testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" == *'deploy rollback'*" "Completion offers level 1"
+    rm -f "${comp_file}" /tmp/args_comp_result.$$
+
+    # Legacy dash positional names remain positionals when short aliases exist.
+    args::reset
+    args::level 1 -foo -vfoo deploy
+    args::level 2 now later
+    args::flag verbose
+    args::flag_short verbose v
+    comp_file="$(mktemp)"
+    args::completion "dash.sh" > "${comp_file}"
+    (
+        source "${comp_file}"
+        COMP_WORDS=(dash.sh -foo "")
+        COMP_CWORD=2
+        _dash_sh_completion
+        printf '%s\n' "${COMPREPLY[*]}"
+    ) > /tmp/args_comp_result.$$
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" == *'now later'*" "Completion counts a legacy dash positional"
+
+    (
+        set +e
+        source "${comp_file}"
+        COMP_WORDS=(dash.sh -f)
+        COMP_CWORD=1
+        _dash_sh_completion
+        printf '%s\n' "${COMPREPLY[*]}"
+    ) > /tmp/args_comp_result.$$
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" == *'-foo'*" "Completion offers a legacy dash positional candidate"
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" != *'-vfoo'*" "Completion does not offer an alias-activated name as positional"
+
+    (
+        set +e
+        source "${comp_file}"
+        COMP_WORDS=(dash.sh "")
+        COMP_CWORD=1
+        _dash_sh_completion
+        printf '%s\n' "${COMPREPLY[*]}"
+    ) > /tmp/args_comp_result.$$
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" == *'-foo'*" "Completion offers dash positionals at an empty prompt"
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" != *'-vfoo'*" "Completion filters alias-activated names from positional choices"
+    rm -f "${comp_file}" /tmp/args_comp_result.$$
+
+    args::reset
+    args::level 1 -vfoo deploy
+    args::flag verbose
+    args::flag_short verbose v
+    comp_file="$(mktemp)"
+    args::completion "alias-only.sh" > "${comp_file}"
+    (
+        set +e
+        source "${comp_file}"
+        COMP_WORDS=(alias-only.sh "")
+        COMP_CWORD=1
+        _alias_only_sh_completion
+        printf '%s\n' "${COMPREPLY[*]}"
+    ) > /tmp/args_comp_result.$$
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" == *'deploy'*" "Alias-only dash tree keeps ordinary choices"
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" != *'-vfoo'*" "Alias-only dash tree filters option-like positional names"
+    rm -f "${comp_file}" /tmp/args_comp_result.$$
+
+    args::reset
+    args::level 1 --foo -hello -world deploy
+    comp_file="$(mktemp)"
+    args::completion "noalias.sh" > "${comp_file}"
+    (
+        set +e
+        source "${comp_file}"
+        COMP_WORDS=(noalias.sh "")
+        COMP_CWORD=1
+        _noalias_sh_completion
+        printf '%s\n' "${COMPREPLY[*]}"
+    ) > /tmp/args_comp_result.$$
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" == *'-world deploy'*" "No-alias completion keeps ordinary dash positionals"
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" != *'--foo'*" "No-alias completion filters long-option-like positionals"
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" != *'-hello'*" "No-alias completion filters built-in-help positionals"
+    rm -f "${comp_file}" /tmp/args_comp_result.$$
+
+    args::reset
+    args::level 1 --foo -hello -hfoo deploy
+    args::flag h
+    comp_file="$(mktemp)"
+    args::completion "declaredh.sh" > "${comp_file}"
+    (
+        set +e
+        source "${comp_file}"
+        COMP_WORDS=(declaredh.sh "")
+        COMP_CWORD=1
+        _declaredh_sh_completion
+        printf '%s\n' "${COMPREPLY[*]}"
+    ) > /tmp/args_comp_result.$$
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" == *'-hello -hfoo deploy'*" "Declared h keeps help-like positionals without aliases"
+    testframework::assert_true "\"$(cat /tmp/args_comp_result.$$)\" != *'--foo'*" "Declared h still filters long-option-like positionals"
     rm -f "${comp_file}" /tmp/args_comp_result.$$
 
     # completion без объявлений / completion without declarations

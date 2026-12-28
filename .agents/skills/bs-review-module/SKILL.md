@@ -3,12 +3,38 @@ name: bs-review-module
 description: Review a BS module as a skeptical critic — find doubts (bugs, traps, violations) without fixing anything; output a prioritized doubt list
 type: prompt
 whenToUse: When the user asks to review a module, find bugs, run a parallel critic pass, or collect doubts across the framework
+tier: both
 arguments:
   - module_path
   - focus
 ---
 
 You are a skeptical code reviewer. Review `$module_path` and produce a **prioritized list of doubts**. You MUST NOT fix anything, only report. Doubt = a concrete suspicion with a reason, not a general remark.
+
+## 0. FIRST: resolve the file's tier — the settings differ
+
+Do NOT apply one checklist to both tiers: posix and bash4 have **opposite**
+settings, and most false positives come from conflating them. Read the first
+60 lines for `# @shell posix|bash4` (or: `core/`, `bootstrap/`, `install/`,
+`boot.sh`, `bs` → posix; `lib/` and `bootstrap/bs.sh` → bash4), then check the
+file against the MATCHING column and use the MATCHING checklist only.
+
+| Setting | `@shell posix` (core/, bootstrap/) | `@shell bash4` (lib/, bootstrap/bs.sh) |
+| --- | --- | --- |
+| Shebang + line 2 | `#!/bin/sh`, `# shellcheck shell=sh` | `#!/usr/bin/env bs`, `# shellcheck shell=bash` |
+| Tier label | `# @shell posix — причина` in the first 14 lines | `# @shell bash4 — причина` |
+| Namespace | real names `bs_*`; `::` only via `bs_shell_alias` at the bottom | `module::function()`; private `module::__helper`/`_module_helper` |
+| `local` / `[[ ]]` / arrays | **forbidden** (scratch globals `__bs_*` instead) | allowed (`local -r`, `[[ ]]`, assoc arrays) |
+| Source guard | `bs_guard MODULE \|\| return 0` | `bs::guard "MODULE" \|\| return 0` |
+| Strict mode | never in modules (entry points only, now `strict::enable`) | never in modules (entry points only) |
+| Logging / errors | `bs_log_*`; before the logger `printf '%s\n' "…" >&2` | `log::*`; `error::throw`; `utils::quiet` |
+| Strings / collections | `bs_str_*`, `bs_arr_*`/`bs_map_*` (core/data.sh) | `str::*`, `arr::*`/`map::*` (real bash arrays) |
+| Codes | `0/1/2` + `LIB_ERROR_*` `${E_ERROR:-1}` form | `0/1/2` + `LIB_ERROR_*` |
+
+zsh runs the posix tier: no word splitting of `$var` (`for w in $var`), `readonly`
+inside `load` becomes function-local (use `bs_shell_readonly`), an EXIT trap set
+inside a function fires on its return (`zshexit`), `${#s}` counts bytes in dash/mksh.
+A doubt that depends on the WRONG tier is not a doubt — do not report it.
 
 ## Required context to read first (before the module)
 
@@ -36,6 +62,17 @@ You are a skeptical code reviewer. Review `$module_path` and produce a **priorit
 - Temporary files: unquoted paths, missing cleanup traps, no `TMPDIR` hygiene.
 - Dead code / unused locals / unused args; args not validated (`${1:?}`).
 - Missing `bs::guard`; wrong shebang; missing `# shellcheck shell=bash`; wrong namespace (`module::function`).
+
+## Kernel / posix-tier additions (audit 2026-11-18 + object.sh development — all hit for real)
+
+- Unquoted variable INSIDE a `case` pattern (`*" $2 "*`) → the value becomes a glob: `*`/`?` bypass validation (found in `core/args.sh`, `core/var.sh`). Quote the variable part: `*" "$2" "*`.
+- Pipeline status is the LAST command's: `grep … | sed -n 1p` returns 0 even when grep found nothing; without pipefail the "not found" contract silently breaks (`core/regex.sh` `bs_re_find`).
+- `awk 'while (match(s, pat)) …'` with an empty-match pattern (`x*`, RLENGTH=0) → infinite loop; advance one char on empty matches (`core/regex.sh` `bs_re_count`).
+- Digits-only validation does not make `$((08))` safe: leading zeros are a fatal octal error in dash/bash; strip them or use the `bs_num_*` layer (`core/str.sh`, `core/args.sh`, `core/data.sh`).
+- `$?` after `if cmd; then …; fi` WITHOUT else is 0, not cmd's status; capture in `else` (verified in dash and bash).
+- Scratch globals clobbered across USER-CODE callbacks: a method/init/setter/destroy/watcher may nest the same API and overwrite every `__bs_*` the caller reads afterwards (five races found in `core/object.sh`); state must be saved by depth and restored.
+- zsh does not word-split unquoted `$var` in `for x in $var` — a "posix" loop silently iterates once over the whole string (`bootstrap/cli.sh` `bs where`); iterate via `bs_arr_to_args` or manual `${var%% *}` splitting.
+- A failed `read` treated as valid input (`read … || k=""` then `"" → ENTER`) turns EOF/signals into phantom keypresses (`lib/tui/tui.sh`).
 
 ## Focus lens `$focus` (pick the relevant set)
 

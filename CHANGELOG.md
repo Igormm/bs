@@ -1,40 +1,167 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- feat(bootstrap): early `@shell`-tier validation with `[ERROR]` before sourcing — a file for another shell no longer dies with a bash syntax error. `bs run script` and the shebang mode (`bs_cli_maybe_exec_script`, bootstrap/cli.sh) and `load` in the full kernel (`bs_load_full_tier_check`, bootstrap/loader.sh) refuse a file whose `# @shell` tier does not fit the runtime shell (for example, `@shell nu` in bash) with a bilingual `BS: [ERROR] …` message (exit 2 for `bs run`, return 1 for `load`). Files without `# @shell` (default bash4) and `@shell posix` files are unaffected; in POSIX mode `bs_load_posix_check` keeps doing that job. Tests: `tests/unit/testtiercheckunit.sh` (29 checks).
+
+### Changed
+- tui(render contract): a dirty frame now re-emits the changed **row** from its first column (`\e[r;1H`) instead of jumping to each changed cell (`\e[r;cH`). The visible result is identical; `tests/unit/testtuiunit.sh` was updated to assert the row contract, and buffer-reading tests use `tui::cell`/`tui::cell_style`/`tui::cell_keys`. `tui::put` clips text that starts left of the screen instead of writing negative columns. Multibyte correctness still requires a UTF-8 `LC_CTYPE`; benchmarks must run with `LC_NUMERIC=C` because `EPOCHREALTIME` uses a comma in `ru_RU`.
+
+### Performance
+- perf(tui): `lib/tui/tui.sh` moved from per-cell associative maps to row buffers. `TUI_ROW_TEXT[r]` holds the row text, `TUI_ROW_STY[r]` a per-cell palette of style chars; `tui::put` is two substring splices (two concatenations on a fresh row), `tui::box` writes side borders from a prebuilt template instead of two `put` calls per row, and `tui::render` compares whole rows and walks style runs with `${row%%[!$ch]*}` instead of thousands of map keys. Legacy cell reads survive as `tui::cell`, `tui::cell_style`, `tui::cell_keys` and `tui::cells_snapshot`; `TUI_MODAL_TOP` mirrors the modal stack top so key loops stop forking on `$(tui::modal::top)`. Widget styles go through the new `tui::__style_cached`. Measured on the locale wizard frame: 164 → 36 ms while navigating, 538 → 42 ms when a keyboard field changes.
+- perf(sshd wizard): no `$(tui::modal::top)` forks in the key loop, parameter presets are captured once when the editor opens, the RU status hints are constants, and the backup list is split once instead of running `grep`/`sed` on every modal frame and key.
+
+## [0.30.0] - 2026-12-03 "tidy"
+
+### Changed
+- chore(branch): `feat/obj-native-batch` is reset to a true orphan commit whose working tree is byte-identical to the tree of `0.29.0` (`d9cbe3e`). The 32 pre-`0.29.0` commits `a600648…c65f68a` that previously hung off `feat/obj-native-batch` are intentionally severed from this branch and are no longer part of its git ancestry.
+- chore(release): the post-`0.29.0` work that lived on `feat/obj-native-batch` (13 working commits, squashed via `git rebase -i fixup` pairs to 10 cleaned commits: `fe1853c…3b693bf`) is preserved on `feat/obj-native-batch-v2` and on the remote branch `feat/obj-native-branch-v2-archive` (`HEAD = 3b693bf`). The tag `archive/feat/obj-native-batch-v1-cleaned` points at the same cleaned v1 root. The pre-rebase 13-commit history remains reachable via the tag `backup/pre-rebase-A-B-C`.
+
+### Performance
+- perf(object): duplicate ID detection in `bs_obj_batch_add` now runs in O(1) per ID through a marker map (`bs_map_*`) instead of a linear `bs_arr_contains` scan, while the order of IDs continues to live in the existing ID array used for computation and application.
+
+### Verified
+- Tree identity: `git rev-parse HEAD^{tree} = 15f5b38a8cccd925631d8de76694cdeeb3ac7e3b` matches between the pre-rebase and post-rebase states (no byte-level difference after squashing the three `docs+fix` pairs).
+- Worktree safety: eleven `backup/wt-*` branches mirror each `git worktree list` HEAD; `archive/extra-*` tags cover the unique commits in `feat/dbmanager`, `claude/mystifying-burnell-85a7c0`, and `claude/objective-mayer-6b67e9` that are not present on any remote branch.
+
+## [0.29.0] - 2026-11-27 "obj"
+
+### Added
+- feat(object): optional portable `obj` C99 batch accelerator and `object::batch_add` for plain integer fields, with shell fallback and lossless status semantics.
+- docs(object): bilingual `documentation/{en,ru}/03-modules/object.md` — object loading and lifetime, batch validation/statuses, backend selection, safe fallback, protocol limits and benchmark scope.
+- perf(object): `tests/perf/bench-object-batch.sh` — reproducible scalar-shell versus native-batch measurements with checksum verification and an explicit compiler-less skip.
+
+### Performance
+
+Five serial invocations per mode were recorded on Linux x86_64 (Intel Core i7-8650U,
+Bash 5.3.0, GCC 15.3.1), alternating shell then `obj` within each round. The helper was
+built and cached before measurement; no warm-up samples were discarded. Values below are
+absolute `internal_ms` numbers in run order. Current benchmark runs accept only canonical
+`COUNT`/`ITERATIONS` values up to `1000000`, enforce the exact protocol input formula against
+16 MiB, and require `COUNT * ITERATIONS` to equal the checksum. An `obj` row is emitted only
+after POSIX `head -c` is available and a wrapper proves exactly one `add` call, helper status
+`0`, exactly `COUNT` newline-terminated stdout lines that each equal `ITERATIONS`, and no
+shell-computation fallback marker. The wrapper captures stdout and forwards it unchanged;
+capture/forwarding and helper marker/status I/O are inside the timed region, while stdout and
+fallback proof validation are outside it. Object construction and checksum calculation are
+also outside the timed region.
+
+| Workload | Mode | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Median | Checksum |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 100 objects, delta 100 (10 000 increments) | shell | 470183 | 372009 | 428935 | 363551 | 436231 | 428935 | 10000 |
+| 100 objects, delta 100 (10 000 increments) | obj | 3950 | 3932 | 4119 | 3860 | 3842 | 3932 | 10000 |
+| 10 000 objects, delta 1 (10 000 increments) | shell | 484747 | 493455 | 521582 | 478821 | 463912 | 484747 | 10000 |
+| 10 000 objects, delta 1 (10 000 increments) | obj | 415064 | 457738 | 411180 | 407747 | 406468 | 411180 | 10000 |
+
+Every shell/native pair has checksum `10000`. The native-proof wrapper was added after
+these samples; it adds stdout capture/forwarding plus marker/status file I/O inside native
+timing while leaving the timed scalar/native algorithms unchanged. Scalar `get`/`set`/`call`
+remain shell-speed; these numbers do not claim scalar Python parity. A future Bash builtin is
+out of scope.
+
+### Fixed
+- fix(obj): reject duplicate batch IDs atomically; prove benchmark native runs without shell fallback; classify builder `NO_COMPILER` versus `BUILD_FAILED`; propagate C stdin/stdout I/O errors as status `3`; normalize leading zeroes in one POSIX expansion; require an absolute cache path; and harden staging, compiler cache identity and atomicity documentation.
+
+## [0.28.1] - 2026-11-25 "flow"
+
+### Fixed
+- fix(examples): dripfetch rain now respawns continuously instead of disappearing after its first pass. Incremental frames update only rain and dynamic boxes, erase old tail cells correctly, rebuild collision masks after moves/restores, reserve the status row, cache weather for 60 seconds, and avoid terminal autowrap/scroll artifacts.
+
+## [0.28.0] - 2026-11-25 "clear"
+
+### Changed
+- perf(examples): `examples/dripfetch.sh` removes subprocesses from its hot path — ANSI stripping, colour conversion, weighted rain picks and clock/calendar formatting now run in the shell; a default 80×24 first frame no longer forks `sed`/`awk` per line or cell.
+
+### Fixed
+- fix(examples): dripfetch uses a responsive non-overlapping shelf layout, clips long content to its allocated box, and draws matrix rain behind opaque boxes. Small terminals automatically use the compact clock and reserve the status row; legacy positions migrate safely, hidden boxes no longer break selection/persistence, and 12-hour clocks plus calendar alignment work in Bash 4.2 and zsh.
+
+## [0.27.1] - 2026-11-25 "rain"
+
+### Fixed
+- fix(examples): `examples/dripfetch.sh` starts under `bs` again — colour, config and network parsing no longer depend on space-aware ambient `IFS`; the TUI opts out of inherited `errexit`/`pipefail`; zsh key input reads explicitly from stdin; empty rain lists retain defaults and net sampling is safe on Bash 4.2/zsh. Added startup and sampling regressions for `bs`, bash and zsh.
+
+## [0.27.0] - 2026-11-25 "ключи"
+
+### Added
+- feat(args): short aliases and Docker-style clusters, repeatable value flags with lossless bash arrays, and explicit `--flag=true|false`; help and completion expose the new forms while existing declarations remain compatible.
+
+### Fixed
+- fix(args): review hardening — caller-named arrays are no longer shadowed, an explicit `h` alias wins over built-in help, alias reassignment and incompatible kind changes are rejected atomically, empty first repeat values and invalid repeat occurrences obey the reader/storage contract, bare `-` remains positional, and bash/nushell completion preserve legacy dash positionals and enum aliases while filtering option-like positional names even without aliases.
+
+## [0.26.0] - 2026-11-24 "параллель"
+
+### Added
+- feat(io): `lib/io/parallel.sh` (`@shell bash4,zsh`) — bounded callback maps and task-file execution with `pid` and `fifo` schedulers; isolated `.out`/`.err`/`.rc` result files, aggregate failure status, clean public stdout and SIGINT/SIGTERM cleanup. The `xargs` option is reserved as an explicit non-implemented stub.
+- feat(examples): `examples/parallel_demo.sh` — runnable `io::parallel` demo in bash and zsh.
+- docs(io): `documentation/{en,ru}/03-modules/io-parallel.md` — API, result files, schedulers, cancellation and trust boundary for task files.
+
+### Fixed
+- fix(io): parallel result publication now uses private staging and atomic `mv -T`; persistence failures aggregate as `E_ERROR` without losing later completions. FIFO output stays clean in zsh, programmatic/signal cancellation cannot deadlock the completion read, caller INT/TERM traps are restored in bash and zsh, callbacks are supervised so `exit`/`exec` still persist results, dash-prefixed output paths clean up correctly, and empty work succeeds without staging.
+
+## [0.25.0] - 2026-11-24 "контракт"
+
+### Added
+- feat(meta): `bs-function-contract` skill and code-style-guide §5.1 — one contract model for predicates, getters, actions, emitters and callbacks across posix/bash4/zsh; status/stdout/stderr/output-variable channels; canonical API records rendered as string/json/xml.
+- feat(logging): `bs-logging` skill — tier-correct logger names and streams, `log::section` alias, and object/cache examples migrated from posix names to bash4 `log::*`.
+- feat(test): `runalltests.sh --jobs N` / `BS_TEST_JOBS` — isolated worker output and skip logs, parent-side aggregation, explicit positive-integer validation; serial remains the default.
+
+## [0.24.0] - 2026-11-24 "тишина"
+
+### Added
+- feat(core): `core/quiet.sh` gains `bs_utils_quiet_out` (`utils::quiet_out`) — suppress **stdout only**, keep stderr and the exit code; the one missing silence idiom for `cmd >/dev/null` (`quiet` = both, `quiet_err` = stderr-only). Portable test `testquietportableunit.sh` extended to 99 checks in six shells.
+- feat(examples): `examples/dripfetch.sh` — a matrix-rain terminal dashboard (`@shell bash4,zsh`: logo / sysinfo / clock / calendar / weather / net / text boxes, YAML config, zsh shim `setopt KSH_ARRAYS SH_WORD_SPLIT no_nomatch`).
+- feat(meta): `bs-write-code` skill — the entry point for any "write a BS script / module / core component" request (tier + artifact + location classification, posix/bash4/bash4,zsh skeletons, validation, delegation); registered in `.agents/skills/README.md` and `AGENTS.md`.
+- feat(examples): `examples/users_edit.sh` completes the user/group set — `id` (Enter info), `chgrp <group> <path>` (`c`), `last`/`w`/`who` (`i` sessions modal) on top of add/edit/passwd/lock/unlock/group/delete.
+
+### Changed
+- refactor: raw `/dev/null` → kernel silence idioms (`utils::has/quiet/quiet_out/quiet_err/ignore/attempt/pid_alive`) across `examples/` and `lib/system/user.sh`; docs (`code-style-guide` §6, `architecture.md`, `shell-portability.md`) now enumerate `quiet_out`.
+- fix(tests): `tests/validateshellcheck.sh` runs shellcheck in chunks on `-P` cores (`SHELLCHECK_JOBS` override); `.shellcheckrc` sets `external-sources=false` — every `.sh` is checked individually, so following `source` only re-parsed the kernel per referencing file (`bs.sh` 18s → 1.4s; full gate >300s → 104s).
+
+## [0.23.0] - 2026-11-20 "объект да кеш"
+
+### Added
+- refactor(lib): architectural recommendations applied — the object model (`core/object.sh`) and the three-level cache (`core/cache.sh`) in `lib/`. `lib/system/fail2ban.sh`: the param/jail catalog now lives in `fail2ban_param`/`fail2ban_jail` objects (each `type|default|recommended` entry becomes a typed-field object built once at load; accessors read fields, the public API is unchanged, 57+13 checks green). `lib/system/distro.sh`: `detect` is wrapped in the cache — a fingerprint of `/etc/os-release`/fallback files invalidates on a distro change, the tuple is read from L1/L2/L3 otherwise (43 checks). `lib/integration/vkapi.sh`: a canonical `vkapi_client` object (app_id/app_secret/access_token/last_request_time/cache_dir) with `client_get`/`client_set`; `init`/`auth`/rate-limit write through it, legacy `VK_API_*` stay as snapshots (16 checks). `lib/integration/vkmusic.sh`: search/get_user_audio/recommendations/popular are cached (TTL via `VK_MUSIC_CACHE_TTL`, token never reaches the manifest — a cksum fingerprint); results become `vkmusic_track` objects (typed fields), with `track_count`/`track_field`/`track_line`/`download_track` (22 checks). `lib/data/langdoc.sh`: `index` is cached on a content fingerprint of every parsed file (18 checks). New: `lib/integration/vkmusic_tui.sh` — a full-screen VK Music client on `lib/tui/app` (selection/viewport, search/recommendations/popular/my-music, download and info modals; 13 checks) and `examples/vkmusic_tui.sh`.
+- feat(core): `core/strict.sh` — entry-point strict mode in one call: `strict::enable` (`bs_strict_enable`) replaces the hand-written `set -euo pipefail`. Auto-loaded by the full kernel (after errorhandler), so scripts under `#!/usr/bin/env bs` need no load. One call gives: flags via the pre-kernel `bs_shell_strict` (errexit, nounset, pipefail where the shell has it, IFS newline+tab), an EXIT trap running the `bs_cleanup_add` stack, an ERR trap with a backtrace where the shell has ERR, codes 130/143/129 on INT/TERM/HUP, and `set -x` on `BS_DEBUG=1`; `strict::traps/debug/status` are usable separately and `strict::status` reports the honest per-shell state. Shell quirks verified by running and handled: zsh EXIT-trap-from-function fires on return → the `zshexit` hook is used there; mksh fires ERR inside other traps on routine failures → ERR is disarmed before handling/cleanup; mksh/zsh function-local `set -x` → documented, status reports debug=off. Entry points only; the pre-kernel `bs_strict` stays for the prologues. `example_core/{counter,shapes,cache_demo}.sh` migrated to `strict::enable`; style guide §1.1 documents it (en/ru). Tests: `teststrictportableunit.sh` (115 checks in six shells), `teststrictunit.sh` (21: auto-load, aliases, backtrace/code, examples, doctor). Docs: tier counts 25→26, a new section in `shell-portability.md` (en/ru), style guide §1.1; `bs doctor` checks the file; `testinitportableunit.sh` module counts follow the kernel (18→19 posix, 21→22 full).
+
+## [0.22.0] - 2026-11-18 "кеш бабки миллионы миллиарды"
+
+### Changed
+- refactor(install): `bs_install_main` (`install/main.sh`, 175 lines) is split into six private helpers and is now 32 lines: `bs_install_parse_args` (with `bs_install_strict_shell` and `bs_install_pick_shell` for `--strict-shell`/`--shell`), `bs_install_autodetect_mode`, `bs_install_resolve_paths`, `bs_install_path_flags`. The code was moved, not rewritten; `--strict-shell` reports how many arguments to shift in `__bs_mn_used`. Eighteen `./install.sh` runs (help, unknown and missing arguments, `--shell`/`--strict-shell` in all forms, `--path`/`--update-path` rules, local install and uninstall, autodetected uninstall, custom `PREFIX`, system install, `remove`) give identical output, exit codes and files in dash, busybox ash, ksh93, mksh, zsh and bash; the installer still runs without bash; no public name changed.
+
+### Added
+- feat(core): `core/cache.sh` — a three-level transparent cache (`@shell posix`, on demand via `load "core/cache"` or the new `bs cache` CLI command: stats/list/get/put/delete/prune/clear). L1 = process maps (zero forks), L2 = files + a human-readable `key=value` manifest (id/key/fp/level/size/created/ttl/hits/used, atomic temp+mv writes), L3 = a probed backend: sqlite3 → the existing C store (`BS_STORE_BACKEND`, base64 values) → plain files; `BS_CACHE_L3` forces the choice. No data hiding: `bs cache list` prints the manifest, values are plain files/rows. Hits require a matching fingerprint (`bs_cache_fp_files` via `cksum`) and a live ttl (checked before EVERY level, L1 included); put is write-through, get promotes L3→L2→L1, prune removes expired entries and evicts LRU over `BS_CACHE_L2_BYTES`/`BS_CACHE_L3_BYTES`. One writer assumed; trailing newlines of values are trimmed by the shell read (documented). Example: `example_core/cache_demo.sh`. Tests: `testcacheportableunit.sh` (188 checks in six shells), `testcacheunit.sh` (27 checks: cross-process CLI, C backend, strict mode). Docs: tier counts 24→25, a new section in `shell-portability.md` (en/ru); `bs doctor` checks the file.
+- docs(style): chapter 13 «Classes and objects (`core/object.sh`)» in `documentation/{en,ru}/code-style-guide.md` (when a class is needed, naming, declaration order, method contract, creation/init/factories, properties/watchers, inheritance/contracts/delegation, conventional privacy, lifetime/ownership, return codes, tests, common mistakes) and the skill `.agents/skills/bs-object-class` (registered in `AGENTS.md` and `.agents/README.md`). The `example_core/` classes are renamed to `lower_snake_case` per §2.1 (`counter`, `shape`, `circle`, `rect`, `window`, `broken`); `testobjectunit.sh` follows the new example output.
+- feat(core): `core/object.sh` — a portable object model in pure POSIX sh (`@shell posix`, loaded on demand with `load "core/object"`; the `object::*` aliases exist in bash and zsh). Built on the maps of `core/data.sh`, no sqlite or C: a class is a map, an instance is an ID `o<N>` with its own map. One model: instance fields and shared type fields/constants, instance and type methods (a method is a plain function receiving the ID or the class first), creation with defaults + `init` + `field=value` pairs (`bs_obj_new_to` takes the ID without a subshell), computed properties (getters/setters), change watchers, readonly fields, conventional privacy (the public API refuses private fields; shell cannot hide variables from the same process), contracts checked at creation and inherited, inheritance through method tables, composition and delegation, identity vs content equality, explicit destruction (`bs_obj_destroy_all` for cleanup). Dispatch without `eval` (`"$fn" "$id" "$@"`); codes 0/1/2/3. Examples: `example_core/counter.sh`, `example_core/shapes.sh`. Tests: `testobjectportableunit.sh` (394 checks in dash, busybox ash, ksh, mksh, zsh, bash), `testobjectunit.sh` (18 checks: loader, aliases, subshell isolation, `set -e` safety, examples). Docs: tier counts 23→24, a new section in `shell-portability.md` (en/ru); `bs doctor` checks the file.
+- feat(args): readable accessors for the parsed arguments. `args::param N [default]` (`bs_args_param`) is a plain name for `args::get`: the positional parameter counted from 1, like `$1`. `args::flag_get NAME [fallback]` takes an optional second argument, used when the flag was not given and has no declared default. Scripts no longer need the internal arrays: `$(args::flag_get name world)` instead of `${ARGS_FLAGS["name"]:-world}`, `$(args::param 1)` instead of `${ARGS_PARAMS[0]}`; the arrays keep working. `examples/greet.sh`, the README and the first-script tutorial use the new form; docs: `documentation/{en,ru}/03-modules/args.md` («Reading the arguments»). Tests: `testargsunit.sh` (+16 checks), `testargsportableunit.sh` (param and fallback in every shell).
+- docs(readme): `README.md` is now Russian only, shorter and friendlier: what BS does, quick start, the first script, `greet.sh` with a line-by-line table, a TUI GIF, a table of easy examples, `bs` commands, install, docs links. The English text moved to `README.en.md`; each links to the other. Pictures: `documentation/assets/greet.png`, `documentation/assets/todo.gif`. `tests/validatedocscode.sh` and `testdoctierscountunit.sh` also check `README.en.md`.
+
+### Fixed
+- fix(core): skeptical review of the new `core/cache.sh` and `core/object.sh` (skills `bs-review-module` + scenario probes in six shells) found and fixed: cache — P0 id collision `cksum(key+fp)` gluing (`ab`+`c` vs `a`+`bc` shared one file and returned a foreign value; now `key|fp` + a uniqueness suffix checked against the manifest), hand-edited manifest lines are validated (traversal `id=../../…` and garbage skipped, numbers normalized, level ∈ {2,3}), expired-check uses subtraction (mksh 32-bit overflow), ttl capped at 2000000000 (length+case comparison: mksh `test -gt` wraps, zsh lacks `test \>`), size in bytes via `wc -c` (was characters in bash/zsh/ksh), a read-only cache dir gives code 3 instead of killing dash/ash (regular-builtin redirect), `__hit` keeps level=3 without the L2 file, `clear` requires the `.bs-cache` marker (refuses e.g. `BS_CACHE_DIR=$HOME`), delete/prune propagate manifest/backend failures, SQL-escaped tmp path (apostrophe in the dir), base64 decode status checked, `fp_files` marks unreadable files distinctly, the manifest-save callback is fork-free (was 8 forks per entry), CLI keeps code 2 (was masked as a miss), refuses extra positionals and flag-looking `--fp` values, supports `--`; object — property redeclaration without a setter removes the old one (and validates atomically), `equal` works inside `init` (`__init` not counted), the reserved field `class` is refused in field/new/set (was silently hijacking the instance identity), a failed ID handover (`new_to` into an ops=read variable) tears the object down, `destroy_all` loops until the registry is empty (objects born inside destroy methods), delegate/contract dedupe, contract failure keeps `new` stdout empty, an init destroying its own object yields no dead ID, the delegation limit has its own diagnosis (sticky flag). Regressions: `testcacheportableunit.sh` (+7×6 checks), `testobjectportableunit.sh` (+10×6), `testcacheunit.sh` (+6 CLI checks).
+- fix(tui): `tui::render` ends a frame with a style reset when it left a style on. The next frame starts from "no style", so unstyled cells used to inherit the last style of the previous frame: typing in an input modal left reverse-video blocks on every other letter, and closing a modal left white bars behind.
+- fix(examples): `examples/todo.sh` sizes its window from the real terminal (`tui::size` before `tui::app::window`; it used the default 80x24, so on a shorter terminal the border ran over the status line) and refreshes the task count in the status line on every frame (it stayed at the count at start-up).
+
+## [0.21.0] - 2026-11-11 "Purioa"
+
+### Changed
+- refactor(cli): `bs_cli_uninstall_cmd` (`bs uninstall`, 203 lines) is split into 10 private helpers and is now 22 lines: `bs_cli_uninstall_help`, `_parse_flags`, `_detect`, `_require`, `_all` (per target: `_resolve`, `_find_wrapper`, `_writable`, `_remove`), `_report`. The code was moved, not rewritten: per-target `continue` became `return 1`, `--help` sets `__bs_cli_un_help`, the `__bs_cli_un_*` names and every message are unchanged. Ten uninstall scenarios (help, unknown flag, nothing installed, missing/foreign/checkout `--lib`, plain and verbose removal, a foreign wrapper, a symlinked lib, `--local --system`) give identical output and the same files left behind in dash, busybox ash, ksh93, mksh, zsh and bash; `testuninstallsafetyunit` passes; no public name changed.
+
 ## [0.20.0] - 2026-11-11 "Purioa"
 
 ### Changed
 - refactor(cli): `bs_cli_where_main` (`bs where`, 383 lines) is split into 21 private helpers, one per section or step, and is now 32 lines: `bs_cli_where_parse_flags`, `_shell_section`, `_path_section` (`_path_hit`), `_collect` (`_rc_files`, `_rc_paths`, `_rc_line_path`, `_deep_search`), `_installs_section` (`_install_kind`, `_install_head`, `_install_wrapper`, `_install_state`), `_checkouts_section`, `_traces_section`, `_data_section`, `_env_section`, `_versions_check`, `_older_check`, `_verdict`. The code was moved, not rewritten: `continue` became `return` in the per-item helpers, `--help` sets `__bs_cli_wh_help`, the `__bs_cli_wh_*` names and every message are unchanged. `bs where` printed the same 83 lines before and after in dash, busybox ash, ksh93, mksh, zsh and bash on a sandbox with a broken wrapper, an install without a manifest or wrapper, leftovers, an older install and rc-file traces; `testwhereunit` passes; no public name changed.
 - feat(tui): the TUI frame is now the rounded single-line `╭─╮│╰╯` one from the `bs-cli-style` skill instead of the double `╔═╗║╚╝`. It is the default of `tui::border::set` and of the initial `TUI_BORDER_*`, so every TUI example (`tui_demo`, `todo`, `menu`, `netconn`, the wizards) gets it; the sshd and fail2ban wizards switch from `single` to `rounded`. `double` stays available by name.
 - docs(readme): new pictures of the new look in `documentation/assets/`: `tui-demo.gif`, `todo.gif`, `tui-sshd.gif`, `tui-locale.gif`, `bs-cli.gif` (`bs version`, `bs version --full`, `bs help`), `bs-help.png`, `bs-version.png`, `tui-menu.png`, `tui-netconn.png`, `tui-demo.png`, `tui-fail2ban.png`; the old `greet.png` and `tui-sshd.png` are gone (`greet.sh` output is shown as text). Every code line of the README examples, getting-started and the first-script tutorial (ru/en) now carries a short comment for beginners; `tests/validatedocscode.sh` ignores trailing ` # …` comments when it compares a snippet with its `examples/` file.
-## [0.21.0] - 2026-11-11 "Purioa"
-
-### Changed
-- refactor(cli): `bs_cli_uninstall_cmd` (`bs uninstall`, 203 lines) is split into 10 private helpers and is now 22 lines: `bs_cli_uninstall_help`, `_parse_flags`, `_detect`, `_require`, `_all` (per target: `_resolve`, `_find_wrapper`, `_writable`, `_remove`), `_report`. The code was moved, not rewritten: per-target `continue` became `return 1`, `--help` sets `__bs_cli_un_help`, the `__bs_cli_un_*` names and every message are unchanged. Ten uninstall scenarios (help, unknown flag, nothing installed, missing/foreign/checkout `--lib`, plain and verbose removal, a foreign wrapper, a symlinked lib, `--local --system`) give identical output and the same files left behind in dash, busybox ash, ksh93, mksh, zsh and bash; `testuninstallsafetyunit` passes; no public name changed.
-
-## [Unreleased]
-
-### Added
-- feat(bootstrap): early `@shell`-tier validation with `[ERROR]` before sourcing — a file for another shell no longer dies with a bash syntax error. `bs run script` and the shebang mode (`bs_cli_maybe_exec_script`, bootstrap/cli.sh) and `load` in the full kernel (`bs_load_full_tier_check`, bootstrap/loader.sh) refuse a file whose `# @shell` tier does not fit the runtime shell (for example, `@shell nu` in bash) with a bilingual `BS: [ERROR] …` message (exit 2 for `bs run`, return 1 for `load`). Files without `# @shell` (default bash4) and `@shell posix` files are unaffected; in POSIX mode `bs_load_posix_check` keeps doing that job. Tests: `tests/unit/testtiercheckunit.sh` (29 checks).
-- feat(args): readable accessors for the parsed arguments. `args::param N [default]` (`bs_args_param`) is a plain name for `args::get`: the positional parameter counted from 1, like `$1`. `args::flag_get NAME [fallback]` takes an optional second argument, used when the flag was not given and has no declared default. Scripts no longer need the internal arrays: `$(args::flag_get name world)` instead of `${ARGS_FLAGS["name"]:-world}`, `$(args::param 1)` instead of `${ARGS_PARAMS[0]}`; the arrays keep working. `examples/greet.sh`, the README and the first-script tutorial use the new form; docs: `documentation/{en,ru}/03-modules/args.md` («Reading the arguments»). Tests: `testargsunit.sh` (+16 checks), `testargsportableunit.sh` (param and fallback in every shell).
-- docs(readme): `README.md` is now Russian only, shorter and friendlier: what BS does, quick start, the first script, `greet.sh` with a line-by-line table, a TUI GIF, a table of easy examples, `bs` commands, install, docs links. The English text moved to `README.en.md`; each links to the other. Pictures: `documentation/assets/greet.png`, `documentation/assets/todo.gif`. `tests/validatedocscode.sh` and `testdoctierscountunit.sh` also check `README.en.md`.
-
-### Fixed
-- fix(tui): `tui::render` ends a frame with a style reset when it left a style on. The next frame starts from "no style", so unstyled cells used to inherit the last style of the previous frame: typing in an input modal left reverse-video blocks on every other letter, and closing a modal left white bars behind.
-- fix(examples): `examples/todo.sh` sizes its window from the real terminal (`tui::size` before `tui::app::window`; it used the default 80x24, so on a shorter terminal the border ran over the status line) and refreshes the task count in the status line on every frame (it stayed at the count at start-up).
-
 ## [0.19.0] - 2026-11-11 "Purioa"
 
 ### Added
 - feat(network): `lib/network/conn` — network connections in the spirit of `nmtui`. `core.sh` reads interfaces from `/sys/class/net` (kind, state, MAC, MTU, speed, driver, byte counters), default routes from `/proc/net/route` and DNS from `resolv.conf`, so the list works with no tools; `ip` adds addresses and `ip link set up|down`, a running NetworkManager adds profiles (`nmcli connection up|down`) and Wi-Fi (scan, connect, radio). `tui.sh` is a full-screen TUI on `lib/tui`: Interfaces/Profiles tabs, details, live traffic with a sparkline, confirmations before turning things off, a Wi-Fi list with a masked password field. CLI: `examples/netconn.sh` (`list`, `show`, `up`, `down`, `routes`, `profiles`, `connect`, `disconnect`, `wifi …`; the password is asked or read from stdin, never taken from arguments). Docs: `documentation/{en,ru}/03-modules/network-conn.md`. Tests: `testnetconnunit.sh` (73 checks on a fake sysfs with fake `ip` and `nmcli`).
-
-### Fixed
-- fix(tui): `tui::box` without a title drew a top border two cells short.
-## [0.19.0] - 2026-11-10 "Purioa"
-
-### Added
 - feat(vpn): `lib/network/vpn/` — a VPN/proxy client that wraps the ready-made sing-box core (>= 1.12, checked with 1.14.4) instead of implementing protocols. `link.sh` parses and builds share links for VLESS (TLS, REALITY, uTLS, Vision), VMess, Trojan, Shadowsocks (SIP002, legacy, 2022), Hysteria2 (Salamander, port hopping), Hysteria, TUIC v5, AnyTLS and SOCKS5, plus base64 subscription bodies; values are cleaned of control characters and validated, records are never sourced. `store.sh` keeps profiles, ordered and de-duplicated per group, validated settings and subscriptions (`curl`/`wget`/`file://`), all written atomically with mode 600. `singbox.sh` renders the config in pure bash: outbounds with ws/grpc/http/httpupgrade/quic transports and ws early data, proxy and TUN inbounds, split DNS in the 1.12+ format, routing presets (`global`, `bypass-ru`/`cn`/`ir` on SagerNet rule-sets, `direct`), ad blocking, custom direct/proxy/block domains, a `proxy` selector and an `auto` urltest group, and the Clash API; rule-sets download through the tunnel via `http_clients` on 1.14+ and `download_detour` before. `core.sh` installs the core from GitHub releases, validates configs with `sing-box check` and drops profiles the core rejects, runs the core detached (TUN through `sudo -n`), stops it, reports status and traffic, switches servers live through the Clash API, measures real latency of every server in parallel through a temporary core, finds the exit IP and renders/installs a systemd unit. `tui.sh` is a full-screen client on `lib/tui/tui`: server list with latency, profile details, connection panel with speed, totals, connections and a sparkline, live core log, modals for import (bracketed paste), subscriptions, settings, link/QR export, search and help. `examples/vpn.sh` is the CLI (`import`, `list`, `connect`, `auto`, `disconnect`, `status`, `test`, `ip`, `logs`, `sub`, `config`, `set-option`, `core install`, `service`) and starts the TUI on a terminal. Docs: `documentation/{en,ru}/03-modules/network-vpn.md`. Tests: `testvpnunit.sh` (233 checks; fake cores, and `BS_VPN_TEST_CORE`/`BS_VPN_TEST_XRAY` for the real ones).
 - feat(vpn): Xray-core (>= 24.11, checked with 26.3.27) as the second core. `xray.sh` renders the Xray config in pure bash: VLESS/VMess/Trojan/Shadowsocks/SOCKS/WireGuard outbounds tagged `p:<id>`, raw/ws/grpc/httpupgrade/XHTTP transports (`mode`, `extra`), TLS with `pinnedPeerCertSha256` (`pcs=`), REALITY with `spiderX`/`mldsa65Verify`, VLESS encryption (`mlkem768x25519plus`), a `proxy` balancer (leastPing with the observatory), split DNS, routing presets on `geosite`/`geoip` and the stats API. The `core` setting (`auto`, `sing-box`, `xray`) chooses the core; `auto` runs a profile on Xray only when only Xray can dial it (`vpn::link::core_need`). `core.sh` installs Xray with its geo files, validates with `xray run -test`, prunes rejected profiles, switches servers live with `xray api bo`, reads traffic from `statsquery`, measures latency through a temporary Xray, records the engine in the session and the systemd unit; the TUI shows the running core and the core of each profile.
 - feat(vpn): WireGuard (`wireguard://`, `wg://`, `.conf` files with `[Interface]`/`[Peer]`; pre-shared key, `reserved`, MTU, keepalive) on both cores, as a sing-box endpoint, and NaiveProxy (`naive+https://`, `naive+quic://`) on sing-box with `libcronet.so`. `core install` takes the engine name (`core install xray [version]`), copies `libcronet.so` with sing-box, and finds the latest release through the redirect of `releases/latest` when the GitHub API is unavailable; `core info` lists both cores. sing-box binds dialing to the default interface only in TUN mode.
+
+### Fixed
+- fix(tui): `tui::box` without a title drew a top border two cells short.
 
 ## [0.18.0] - 2026-11-10 "Purioa"
 
@@ -131,6 +258,10 @@
 - feat(boot): `boot.sh` (stage 1: find `BS_ROOT`, `exec bs`) is `@shell posix` now: `#!/bin/sh`, the same prologue as `bs` with `BS_POSIX_ENTRY=1`, `bootstrap/base.sh` and `bs_strict` instead of the bash layer `bootstrap/bs.sh` and `bs::strict`, `[ ]` instead of `[[ ]]`. It runs in dash, ash, ksh, mksh, zsh and bash; with every bash hidden `unit/testbsnobashunit.sh` checks the prologue, the search of `BS_ROOT` and the handover to `bs` (a stub `bs`: the real `#!/bin/sh` of `bs` needs a `/bin/sh` that the sandbox hides); `check_posix_tier.sh` checks `boot.sh` too (31 posix files). The exit code `1` now means "no `bootstrap/base.sh`" (it was "bash too old": the prologue handles the shell). The architecture pages and the tier lists of the skills were corrected
 - feat(cli): `init-shell`, `shebang` and `call` moved to `bootstrap/cli.sh` (`bs_cli_init_shell_*`, `bs_cli_shebang_*`, `bs_cli_call_*`, the old names stay as aliases) and work without bash; 36 of 40 command lines are byte-for-byte equal to the previous `bs`, the other four are fixes or consequences of the change (`bs help init-shell` and `bs init-shell --help` printed `printf: --: invalid option` and stopped — now they print the whole help; `bs shebang check` shows the new `#!/bin/sh` of `bs`). `bs call` checks that the name is a function with `command -V`
 - fix(install): a lib directory that `ls` cannot read is "foreign", not "empty" — the installer no longer tries to replace it
+- feat(core): four base modules, all `@shell posix`, loaded after `core/const` — `core/var.sh` (`bs_var_is_name/is_set/is_readonly/get/set/unset/default/append`: variables by name, the name is checked before every `eval`), `core/str.sh` (`bs_str_upper/lower/trim/ltrim/rtrim/replace/contains/starts_with/ends_with/repeat/join/before/after`: POSIX versions of `str::*`, a LITERAL replace, no aliases over `core/lang.sh`), `core/num.sh` (`bs_num_is_uint/is_int/dec/add/sub/mul/div/mod/cmp`: exact 15-digit integers through `awk`, because `$(( ))` is 32-bit in mksh), `core/msg.sh` (`bs_msg_error/warn/info/fail/invalid`: the logger when loaded, stderr otherwise). Registered in `bootstrap/init.sh` and `bs doctor`; tests `unit/test{var,str,num,msg}portableunit.sh` (147 + 238 + 117 + 93 checks in six shells); `bs_num_*` equals bash `$(( ))` on 300 random pairs in every shell. Existing code is not moved onto them yet. The `posix` tier of `core/` is now 16 files of 19.
+- docs: the tier counts match the code after phase 2 — `core/` is 12 `posix` files (`prereq`, `guard`, `const`, `version`, `quiet`, `fmt`, `logger`, `calc`, `data`, `utils`, `deps`, `errorhandler`) and 3 `bash4` (`lang`, `args`, `config`): README, AGENTS, Getting Started, architecture tier table, portability, shell-portability (new paragraphs for `utils`, `deps`, `errorhandler`) and the tier lists of the skills `bs-shell-abstraction`, `bs-shell-portability`, `bs-docs-shell-claims` (en/ru)
+- docs: code-style-guide chapter 12 rewritten as a self-contained guide to code in the `bs_` namespace (en/ru): names and aliases, file header, guards, sourcing, variables, allowed/forbidden constructs with verified reasons, returning values, `eval` safety, errors, logging, the data layer, doc comments, tests, review checklist; `${1:?}` is documented as NOT ending the script in mksh
+- skill `bs-kernel-code` — procedure for writing/converting a kernel module into `bs_` (module and portable-test templates, `diff_old_new.sh` byte-for-byte differential run, `fuzz_arr_vs_native.sh` random comparison with native bash arrays; both checked, incl. a negative control), registered in `AGENTS.md` and `.agents/README.md`
 
 ### Changed
 - docs(style): chapter 12 of the code style guide (en, ru) and the skill `bs-kernel-code` got the pitfalls found while moving `bs update`, `bs where`, `bs uninstall` and `boot.sh`: an unmatched glob in zsh, an assignment before a function call, a command with arguments in a variable, `$(( … $(cmd) … ))`, `set --` inside a function, the check method for CLI commands that write to disk; the `${#s}` row now points to `bs_str_width`/`bs_str_head`
@@ -147,22 +278,13 @@
 - test: `unit/testmtestunit.sh` runs `mtest/run.sh` inside `runalltests.sh`; fix(core): `bs_utils_has` with no argument no longer prints `unbound variable` under `set -u` (it returns 1 as before)
 - docs: the component diagram of Getting Started (en, ru) shows `base.sh`, `init.sh`, `loader.sh` and `cli.sh` as POSIX (only `bootstrap/bs.sh` stays `bash4`), the scenario-1 source lists the 16 kernel modules; the examples of the module-internal-state variables in the code style guide (en, ru) are real names (`__SSH_FLAG_USER`) instead of the removed `__ARGS_TREE`
 - tools: `diff_old_new.sh --also FILE` puts the old version of one more file (a caller the conversion changed, e.g. `bootstrap/init.sh`) into the "before" tree; the skill `bs-kernel-code` says when it is needed
+- refactor(core): second readability pass — the map functions of `core/data.sh` read, write and drop a key's variable through four helpers (`bs_data_var_is_set/read/write/drop`), `bs_utils_split` calls two helpers (`bs_utils_split_classify`, `bs_utils_split_skip_ws`) instead of three copies of one loop (byte-for-byte equal to the old version on 1500 random strings, checked by `diff_old_new.sh`), the header of `core/logger.sh` keeps each Russian/English note pair together
+- refactor(core): readability pass on the kernel — `core/data.sh` reads and writes array slots through five small helpers (`bs_data_len_of/set_len/get_at/put_at/drop_at`) and assigns results with `bs_var_set`; `bs_exit` resolves a code name with `bs_str_upper` + `bs_var_get` (`bs_exit_code`), `bs_error_retry` checks its count with `bs_num_*`; `bs_utils_error` (utils) and `bs_calc_log` (calc) are replaced by `bs_msg_*` (calc no longer looked for the `log::*` alias, so it ignored the logger in dash). Same number of passing checks in the portable tests of data, errorhandler, utils, deps, calc; random comparison of `bs_arr_*` with native bash arrays unchanged. Visible: without the logger an error is `ERROR: text`; `bs_error_retry` quotes its argument as given. `core/data.sh`, `core/errorhandler.sh`, `core/utils.sh`, `core/calc.sh` now load `var`/`str`/`num`/`msg` through `bs_source_relative`
 
 ### Fixed
 - fix(logger): the private `bs_log_replace_all` no longer loops forever on an empty search string (it returns the string unchanged); a stray ad-hoc check of mine hung for hours on it, the callers in the kernel always pass a non-empty one
 - fix(logger): `bs_log_header` counts the width of the frame in UTF-8 characters (`bs_str_width`), not in `${#}`: in dash and mksh, which count bytes, the frame around Cyrillic text was almost twice too wide (`bs update` printed it for "UPDATE COMPLETE / ОБНОВЛЕНИЕ ЗАВЕРШЕНО"); `core/logger.sh` now loads `core/str.sh`; checked by `unit/testloggerportableunit.sh` in six shells
 - fix(tools): `tier_scan.sh` no longer reports the word `function` inside the operand of `${x:?words}`, `${x:-words}`, `${x:+words}`, `${x:=words}` as the `function` keyword (it flagged `core/errorhandler.sh` for `${2:?handler function required}`); regression fixtures in `unit/testshelltierunit.sh` — the old scanner fails the new fixture, the real `function f { :; }` is still reported
-
-### Changed
-- refactor(core): second readability pass — the map functions of `core/data.sh` read, write and drop a key's variable through four helpers (`bs_data_var_is_set/read/write/drop`), `bs_utils_split` calls two helpers (`bs_utils_split_classify`, `bs_utils_split_skip_ws`) instead of three copies of one loop (byte-for-byte equal to the old version on 1500 random strings, checked by `diff_old_new.sh`), the header of `core/logger.sh` keeps each Russian/English note pair together
-### Changed
-- refactor(core): readability pass on the kernel — `core/data.sh` reads and writes array slots through five small helpers (`bs_data_len_of/set_len/get_at/put_at/drop_at`) and assigns results with `bs_var_set`; `bs_exit` resolves a code name with `bs_str_upper` + `bs_var_get` (`bs_exit_code`), `bs_error_retry` checks its count with `bs_num_*`; `bs_utils_error` (utils) and `bs_calc_log` (calc) are replaced by `bs_msg_*` (calc no longer looked for the `log::*` alias, so it ignored the logger in dash). Same number of passing checks in the portable tests of data, errorhandler, utils, deps, calc; random comparison of `bs_arr_*` with native bash arrays unchanged. Visible: without the logger an error is `ERROR: text`; `bs_error_retry` quotes its argument as given. `core/data.sh`, `core/errorhandler.sh`, `core/utils.sh`, `core/calc.sh` now load `var`/`str`/`num`/`msg` through `bs_source_relative`
-
-### Added
-- feat(core): four base modules, all `@shell posix`, loaded after `core/const` — `core/var.sh` (`bs_var_is_name/is_set/is_readonly/get/set/unset/default/append`: variables by name, the name is checked before every `eval`), `core/str.sh` (`bs_str_upper/lower/trim/ltrim/rtrim/replace/contains/starts_with/ends_with/repeat/join/before/after`: POSIX versions of `str::*`, a LITERAL replace, no aliases over `core/lang.sh`), `core/num.sh` (`bs_num_is_uint/is_int/dec/add/sub/mul/div/mod/cmp`: exact 15-digit integers through `awk`, because `$(( ))` is 32-bit in mksh), `core/msg.sh` (`bs_msg_error/warn/info/fail/invalid`: the logger when loaded, stderr otherwise). Registered in `bootstrap/init.sh` and `bs doctor`; tests `unit/test{var,str,num,msg}portableunit.sh` (147 + 238 + 117 + 93 checks in six shells); `bs_num_*` equals bash `$(( ))` on 300 random pairs in every shell. Existing code is not moved onto them yet. The `posix` tier of `core/` is now 16 files of 19.
-- docs: the tier counts match the code after phase 2 — `core/` is 12 `posix` files (`prereq`, `guard`, `const`, `version`, `quiet`, `fmt`, `logger`, `calc`, `data`, `utils`, `deps`, `errorhandler`) and 3 `bash4` (`lang`, `args`, `config`): README, AGENTS, Getting Started, architecture tier table, portability, shell-portability (new paragraphs for `utils`, `deps`, `errorhandler`) and the tier lists of the skills `bs-shell-abstraction`, `bs-shell-portability`, `bs-docs-shell-claims` (en/ru)
-- docs: code-style-guide chapter 12 rewritten as a self-contained guide to code in the `bs_` namespace (en/ru): names and aliases, file header, guards, sourcing, variables, allowed/forbidden constructs with verified reasons, returning values, `eval` safety, errors, logging, the data layer, doc comments, tests, review checklist; `${1:?}` is documented as NOT ending the script in mksh
-- skill `bs-kernel-code` — procedure for writing/converting a kernel module into `bs_` (module and portable-test templates, `diff_old_new.sh` byte-for-byte differential run, `fuzz_arr_vs_native.sh` random comparison with native bash arrays; both checked, incl. a negative control), registered in `AGENTS.md` and `.agents/README.md`
 
 ## [0.8.0] - 2026-10-17 "Lingoa"
 
@@ -343,4 +465,3 @@
 <!-- recommended-semver-bump: minor -->
 
 All notable changes to this project will be documented in this file.
-

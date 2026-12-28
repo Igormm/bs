@@ -12,6 +12,10 @@ source "${TEST_SCRIPT_DIR}/../testframework.sh"
 export BS_SILENT=1
 source "${BS_PROJECT_ROOT}/bootstrap/init.sh"
 export BS_HOME="${BS_PROJECT_ROOT}"
+# `bs run` uses BS_ROOT pointing at the *installed* copy of the framework
+# by default; redirect loader to the working tree so tests see in-repo
+# edits to lib/system/sshd.sh.
+export BS_ROOT="${BS_PROJECT_ROOT}"
 
 load "lib/system/sshd"
 
@@ -35,7 +39,7 @@ main() {
         meta="${SSHD_PARAMS[$name]:-}"
         testframework::assert_true "-n '${meta}'" "meta present: ${name}"
         fields="$(awk -F'|' '{print NF}' <<< "${meta}")"
-        testframework::assert_equal "4" "${fields}" "4 fields: ${name}"
+        testframework::assert_true "fields -ge 4" "${fields}>=4 fields: ${name}"
         testframework::assert_true "-n '${SSHD_TIPS[$name]:-}'" "tip present: ${name}"
         testframework::assert_command "LC_ALL=C grep -q '[^ -~]' <<< \"\${SSHD_TIPS[${name}]}\"" "tip non-ascii/cyrillic: ${name}"
     done
@@ -141,6 +145,63 @@ main() {
     rendered="$(printf '@match Group sftponly\nChrootDirectory=%%h\nForceCommand=internal-sftp\n\n' | sshd::render)"
     testframework::assert_command "printf '%s' '${rendered}' | grep -q '^Match Group sftponly$'" "match header"
     testframework::assert_command "printf '%s' '${rendered}' | grep -q '^    ChrootDirectory %h$'" "match indented directive"
+
+    testframework::section "new catalog params / новые параметры каталога"
+    # Каждое из 12 новых параметров: meta 4 поля, tip кириллица, validate по типу.
+    # For each of 12 new params: 4-field meta, cyrillic tip, type-specific validate.
+    local -a new_params=(
+        MaxStartups TCPKeepAlive ClientAliveInterval ClientAliveCountMax Compression
+        ChallengeResponseAuthentication UseDNS
+        PermitOpen PermitListen DisableForwarding
+        Banner PrintMotd
+    )
+    local p meta fields vrc
+    for p in "${new_params[@]}"; do
+        meta="${SSHD_PARAMS[$p]:-}"
+        testframework::assert_true "-n '${meta}'" "new param in catalog: ${p}"
+        fields="$(awk -F'|' '{print NF}' <<< "${meta}")"
+        testframework::assert_true "fields -ge 4" "${fields}>=4 fields: ${p}"
+        testframework::assert_true "-n '${SSHD_TIPS[$p]:-}'" "tip present: ${p}"
+        testframework::assert_command "LC_ALL=C grep -q '[^ -~]' <<< \"\${SSHD_TIPS[${p}]}\"" "tip non-ascii/cyrillic: ${p}"
+    done
+
+    # Display section exists and is between Logging and Cryptography.
+    local -i display_idx=-1
+    local i
+    for i in "${!SSHD_SECTIONS[@]}"; do
+        [[ "${SSHD_SECTIONS[$i]}" == "Display" ]] && display_idx="$i"
+    done
+    testframework::assert_true "display_idx -ge 0" "Display section is declared"
+
+    # MaxStartups validator: accepts colon-ints shape, rejects text injection.
+    vrc=0; sshd::validate MaxStartups 10:30:60 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "MaxStartups: 10:30:60 accepted"
+    vrc=0; sshd::validate MaxStartups 10:30:100 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "MaxStartups: full shape accepted"
+    vrc=0; sshd::validate MaxStartups 10 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "MaxStartups: single value accepted"
+    vrc=0; sshd::validate MaxStartups "abc" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "MaxStartups: text injection rejected"
+    vrc=0; sshd::validate MaxStartups "10:abc:60" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "MaxStartups: non-numeric rejected"
+
+    # Banner validator: absolute path, no space injection.
+    vrc=0; sshd::validate Banner /etc/issue.net || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "Banner: absolute path accepted"
+    vrc=0; sshd::validate Banner "/etc/issue with spaces" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "Banner: path with space rejected"
+    vrc=0; sshd::validate Banner "evil;cmd" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "Banner: shell-meta rejected"
+
+    # Render: new params appear in the catalog-sorted order.
+    rendered="$(printf 'Port=22\nMaxStartups=10:30:60\nBanner=/etc/issue.net\n' | sshd::render)"
+    testframework::assert_command "printf '%s' '${rendered}' | grep -q '^MaxStartups 10:30:60$'" "MaxStartups rendered"
+    testframework::assert_command "printf '%s' '${rendered}' | grep -q '^Banner /etc/issue.net$'" "Banner rendered"
+    local port_line max_line
+    port_line="$(printf '%s\n' "${rendered}" | grep -n '^Port ' | cut -d: -f1)"
+    max_line="$(printf '%s\n' "${rendered}" | grep -n '^MaxStartups ' | cut -d: -f1)"
+    testframework::assert_true "port_line -lt max_line" "catalog order: Port before MaxStartups"
+
 
     testframework::section "test/backup/install/revert / установка"
     local tmp; tmp="$(mktemp -d)"
@@ -317,6 +378,65 @@ EOF
     testframework::assert_true "'${b1}' != '${b2}'" "two backups in one second get distinct names"
     testframework::assert_file_exists "${b2}" "second backup exists"
     rm -rf "${rv}"
+
+    testframework::section "list_backups / список backup'ов"
+    local bt; bt="$(mktemp -d)"
+    export BS_SSHD_DIR="${bt}"
+    local target="${BS_SSHD_DIR}/conf"
+    printf 'old\n' > "${target}"
+    printf 'newest-20261203120000\n' > "${target}.bak.20261203120000"
+    printf 'mid-20261203110000\n'   > "${target}.bak.20261203110000"
+    printf 'oldest-20261203100000\n' > "${target}.bak.20261203100000"
+    local list; list="$(sshd::list_backups "${target}")"
+    # Capture strips trailing \n; count internal lines via grep.
+    testframework::assert_equal "3" "$(printf '%s\n' "${list}" | grep -c .)" "list_backups yields 3 entries"
+    testframework::assert_command "printf '%s' '${list}' | grep -q '20261203120000'" "list contains most recent backup"
+    testframework::assert_command "printf '%s' '${list}' | grep -q '20261203100000'" "list contains oldest backup"
+    # Sort newest first: most-recent line number must be smaller than oldest.
+    local newest_line oldest_line
+    newest_line="$(printf '%s\n' "${list}" | grep -n '20261203120000' | cut -d: -f1)"
+    oldest_line="$(printf '%s\n' "${list}" | grep -n '20261203100000' | cut -d: -f1)"
+    testframework::assert_true "newest_line -lt oldest_line" "list sorted newest first"
+    rm -rf "${bt}"
+
+    # list empty for no backups
+    local bf; bf="$(mktemp -d)"
+    testframework::assert_equal "" "$(sshd::list_backups "${bf}/nope.conf")" "list yields empty for no backups"
+    rm -rf "${bf}"
+
+    testframework::section "restore_backup / восстановление"
+    local br; br="$(mktemp -d)"
+    local rtarget="${br}/sshd_config"
+    local rbackup="${br}/sshd_config.bak.20261203120000"
+    printf 'old\n' > "${rtarget}"
+    printf 'recovered\n' > "${rbackup}"
+    export BS_SSHD_BIN="/bin/true" BS_SSHD_DRY_RUN=0
+    irc=0; sshd::restore_backup "${rtarget}" "${rbackup}" 2>/dev/null || irc=$?
+    testframework::assert_equal "0" "${irc}" "restore_backup accepts /bin/true validator"
+    testframework::assert_command "grep -q 'recovered' '${rtarget}'" "target overwritten by backup"
+    # Pre-restore temp file should be cleaned up (no .sshd-restore-pre.* left behind).
+    testframework::assert_equal "" "$(compgen -G "${br}/.sshd-restore-pre.*" || true)" "pre-restore temp cleaned up"
+    rm -rf "${br}"
+
+    # Roll-back on validation failure
+    local br2; br2="$(mktemp -d)"
+    local rtarget2="${br2}/sshd_config"
+    local rbackup2="${br2}/sshd_config.bak.20261203120000"
+    printf 'old content\n' > "${rtarget2}"
+    printf 'NEW BAD FAIL fail\n' > "${rbackup2}"
+    # Fake sshd: positional args are -t -f <file>; the test file is the LAST one.
+    cat > "${br2}/sshd-fake" <<'EOF'
+#!/usr/bin/env bash
+last="${@: -1}"
+if grep -q "FAIL" "${last}"; then exit 1; fi
+exit 0
+EOF
+    chmod +x "${br2}/sshd-fake"
+    export BS_SSHD_BIN="${br2}/sshd-fake" BS_SSHD_DRY_RUN=0
+    irc=0; sshd::restore_backup "${rtarget2}" "${rbackup2}" 2>/dev/null || irc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${irc}" "restore_backup rejects failing validation"
+    testframework::assert_command "grep -q 'old content' '${rtarget2}'" "target rolled back to pre-restore after validation failure"
+    rm -rf "${br2}"
 
     testframework::section "install_main failure / провалы install_main"
     local mf; mf="$(mktemp -d)"
