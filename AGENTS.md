@@ -1,202 +1,308 @@
-# AI Agent Guide — BS Framework
+# AGENTS.md — BS Framework: корневые правила ИИ-агентов / Root rules for AI agents in BS
 
-> Instructions for AI assistants, coding agents, and LLM-based tools working with the BS Bash framework.
+> Точка входа для любого агента в этом репозитории. BS разрабатывается исключительно
+> агентами: этот файл — контракт между человеком и агентом. Читай сверху вниз:
+> §§1–4 — правила решений («что где читать, когда что делать»), §5 — рабочий
+> процесс, §6 — шпаргалка ярусов, §§7–9 — каталоги (по мере надобности).
+>
+> Entry point for any agent working in this repository. BS is developed exclusively
+> through agents; this file is the contract between the human and the agent. Read
+> top to bottom: sections 1–4 are the decision rules, section 5 is the workflow,
+> section 6 is the tier cheat sheet, sections 7–9 are catalogs (as needed).
 
-## What is BS?
+## 0. Что такое BS за 30 секунд / What is BS in 30 seconds
 
-BS is a modular Bash 4.2+ framework and standard library. It provides:
+BS — модульный фреймворк и стандартная библиотека Bash 4.2+: интерпретатор и CLI
+`bs` (shebang `#!/usr/bin/env bs`), загрузчик с зависимостями
+`bootstrap/loader.sh` (`load "lib/io/streams"`), posix-ядро `core/` (26 файлов,
+`@shell posix`: работают в bash, zsh, dash, ash, ksh93, mksh), библиотека `lib/`
+(все модули — bash4), тесты с собственным testframework (`tests/`). Внешних
+зависимостей во время выполнения нет.
 
-- `bs` — shebang interpreter and CLI (`#!/usr/bin/env bs`)
-- `bootstrap/loader.sh` — module loader with dependency resolution (`load "lib/io/streams"`)
-- `bootstrap/bs.sh` — pre-kernel root namespace: dependency-free helpers available
-  before the loader (shell detection `bs::shell::*`, `bs::script_dir`, PATH tweak);
-  sourced by entry points, `bootstrap/init.sh` and the loader itself
-- `core/` — framework kernel: `args`, `logger`, `errorhandler`, `const`, `utils`, `version`, `config`, `deps`, `prereq`, `lang`, `object`, `cache`, `strict` (on demand) (predicates `is::*`; the other bash primitives are in `lib/compat/lang`)
-- `lib/` — standard library: `io/streams`, `io/files`, `io/process`, `system/*`, `integration/*`, `ui/*`, etc.
-- `tests/` — custom test framework, ShellCheck validation, syntax validation
+Полная картина: `README.md`; как всё загружается:
+`documentation/{ru,en}/02-core-concepts/architecture.md`.
 
-**BS requires bash 4.2+**: all of `lib/` (87 modules) and the `bootstrap/bs.sh` commands that run it are Bash 4.2+ scripts. Only the 26 `@shell posix` files of `core/` (all of them), `bootstrap/loader.sh`, `base.sh`, `init.sh` (its POSIX mode), `install/*` with `install.sh` (the installer runs without bash), `boot.sh` and the prologue of the entry points are shell-independent; `bs` itself runs `help`, `version`, `env`, `list`, `calc`, `doctor`, `uninstall`, `where`, `update`, `init-shell`, `shebang` and `call` without bash (`bootstrap/cli.sh`); its other commands, `bootstrap/bs.sh` and `lib/` still need bash. No external dependencies are required at runtime.
+> BS is a modular Bash 4.2+ framework and standard library: the `bs`
+> interpreter/CLI, the loader (`load "lib/io/streams"`), the POSIX kernel `core/`
+> (26 files, running in any shell), the bash 4.2+ library `lib/`, tests with their
+> own testframework. Full picture: `README.md` and
+> `documentation/{ru,en}/02-core-concepts/architecture.md`.
 
-## How AI should work with this framework
+## 1. Железные правила / Iron rules
 
-1. **Always use the `bs` interpreter or `bootstrap/init.sh`**. Do not source modules directly in new scripts.
-2. **Follow the code style guide**: `documentation/en/code-style-guide.md` / `documentation/ru/code-style-guide.md`.
-3. **Run validators after any change**:
+1. **Сначала классифицируй, потом пиши** — что, в каком ярусе (`@shell`), куда
+   ложится (§2). Входная точка любой кодовой задачи — скилл `bs-write-code`.
+2. **Только через фреймворк**: `#!/usr/bin/env bs` + `load "..."`; не `source`-ить
+   модули вручную; вместо сырых команд и редиректов — существующие абстракции
+   (`utils::has`, `utils::quiet`, `is::*`, в posix — `bs_utils_*`, `bs_is_*`).
+3. **Валидация после любого изменения** (§5, шаг 5). «Готово» без валидации — не факт.
+4. **Новая публичная функция → тест + двуязычный DocBlock** (`@description`,
+   `@param`, `@returns`, `@stdout`).
+5. **Никакого строгого режима в модулях**: `set -euo pipefail` и `IFS` — только в
+   точках входа (`strict::enable`).
+6. **Минимальные изменения, атомарные коммиты** (Conventional Commits —
+   `bs-commit-style`); **историю git не переписывать** (нет `rebase`, `reset`,
+   `push --force` без явной просьбы).
+7. **Доки en/ru синхронны**; текст запроса/промпта не протекать в код и доки;
+   **докажи, потом утверждай** (оболочку без реального прогона помечай «не
+   проверено», а не «поддерживается»).
+
+> EN: classify before coding; work through the framework (`bs`, `load`, existing
+> abstractions); validate every change; a new public function requires a test and a
+> bilingual docblock; strict mode only in entry points; minimal atomic commits and
+> never mutate git history; keep en/ru docs in sync; verify before claiming.
+
+## 2. Куда положить код? / Where does the code go?
+
+Три вопроса по порядку; ответ на каждый обязателен ДО кода.
+Three questions in order; every answer is required BEFORE writing code.
+
+### Вопрос 1. Кто пользователь результата? / Who consumes the result?
+
+| Ответ | Куда |
+|---|---|
+| Один скрипт для себя | остаётся в самом скрипте: `examples/<name>.sh` |
+| Переиспользуется несколькими скриптами | модуль библиотеки: `lib/<group>/<module>.sh` (bash4) |
+| Нужно самому ядру или `lib/` | ядро: `core/<module>.sh` (posix) |
+| Нужно до запуска загрузчика | `bootstrap/base.sh` (posix) или `bootstrap/bs.sh` (bash): без абстракций core/lib |
+| Демонстрация функций ядра | `example_core/` |
+| Установщик | `install/` + `install.sh` (работает без bash) |
+| Тест | `tests/unit/` (автообнаружение) или иная директория `tests/` |
+
+### Вопрос 2. Какая оболочка это исполняет? / Which shell runs it?
+
+| Ответ | Ярус | Что даёт |
+|---|---|---|
+| Любая (bash, zsh, dash, ash, ksh93, mksh) | `@shell posix` | `core/`, слой `bootstrap/`, `install/`, прологи: `#!/bin/sh`, `bs_*`, без `local`/`[[ ]]`/массивов |
+| Только bash 4.2+ | `@shell bash4` | вся `lib/`, `bootstrap/bs.sh`: `module::func`, `local`, массивы |
+| bash или zsh | `@shell bash4,zsh` | список = «или»: zsh-шим (`setopt KSH_ARRAYS SH_WORD_SPLIT no_nomatch`) и доказательство: `zsh -n` + прогон |
+
+Новый файл без метки = `bash4`. Метка `# @shell <tier> — причина` — в первых 14
+строках, двуязычно. Не пиши `posix`, пока файл не разбирается `dash -n`.
+
+### Вопрос 3. «В коде есть нюанс» — чек-лист / "The code has a subtlety" checklist
+
+ИИ написал код, но что-то дало сбой или звучит подозрительно — проверяй по
+порядку; это и есть развилки «расширение ядра / абстракция / lib»:
+
+1. **Уже есть во фреймворке?** `bs list`, `bs repl` (`:list`, `:doc <func>`),
+   доки `03-modules/`, `04-api-reference/`. Не пиши второй `quiet`/`has`.
+2. **Использованы bash-конструкции** (`[[ ]]`, массивы, `local`, `=~`, ANSI-C-строки)?
+   → это `bash4`: в `core/` такое нельзя. Нужен POSIX — переписывать по главе 12
+   code-style-guide (скилл `bs-kernel-code`): скретч-глобалы `__bs_<модуль>_*`,
+   `case`, подстановки параметров.
+3. **Проверки оболочки/версии** (`BASH_SOURCE`, `$SHELL`, `BASH_VERSINFO`)? →
+   вне слоя абстракции запрещено: `bs::is_main`, `bs::script_dir`, `bs::shell::*`,
+   `bootstrap/shell.sh`, трамплин (скилл `bs-shell-abstraction`).
+4. **Новая примитива ядра?** → `core/` + регистрация (`bootstrap/kernel.sh` или
+   on-demand `load`) + `bs doctor`; функции в `bs_*` + `::`-алиасы через
+   `bs_shell_alias` (скилл `bs-new-core-module`).
+5. **Новый модуль библиотеки?** → `lib/<group>/` + `# @depends` + `bs::guard` +
+   `bs::source_relative` + юнит-тест (скилл `bs-new-lib-module`).
+6. **Класс/объект?** → модель `core/object.sh` (скилл `bs-object-class`, глава 13).
+   **Регулярки?** → скилл `bs-regex`: `bs_re_*` (posix ERE) vs `regex::*` (bash4).
+7. **Вывод/CLI/логирование?** → `bs-cli-style`, `bs-logging`; ввод-вывод и возврат
+   значений в posix — `bs-posix-output` (code-style-guide §12.8–12.9).
+
+**Эвристика: сомневаешься — бери ярус ниже.** Сначала скрипт, потом `lib/`; `core/`
+— только когда это нужно самому ядру или `lib/` и код выражим в POSIX. Абстракция
+добавляется, только когда есть второй потребитель или реальная разница оболочек/
+платформ, а не «на будущее».
+
+> EN: three questions before coding: (1) who consumes the result — a one-off stays
+> in `examples/`, reusable code goes to `lib/`, kernel-needed code to `core/`,
+> pre-loader code to `bootstrap/`; (2) which shell runs it — the `@shell` tier;
+> (3) when the written code has a subtlety: search for an existing primitive first,
+> bash constructs forbid `core/`, shell checks belong to the abstraction layer, a
+> new kernel primitive needs registration, a new library module needs `@depends` +
+> guard + test. When in doubt, prefer the lower layer; abstractions only for a real
+> second consumer or a real shell/platform difference.
+
+## 3. Что где читать / What to read where
+
+| Вопрос | Где читать |
+|---|---|
+| Стили, naming, документация функций, posix-ядро (гл. 12), объекты (гл. 13) | `documentation/{ru,en}/code-style-guide.md` |
+| Как всё загружается: точки входа, трамплин, загрузчик, ярусы | `documentation/{ru,en}/02-core-concepts/architecture.md` |
+| Оболочки, ярусы `@shell`, что реально запускалось | `documentation/{ru,en}/08-development/shell-portability.md` |
+| Написание модуля: `@depends`, скелет, тесты, pre-commit | `documentation/{ru,en}/08-development/README.md` |
+| Core API: `log::*`, `error::*`, `cleanup::*`, коды выхода | `documentation/{ru,en}/04-api-reference/core-api.md` |
+| Конкретный lib-модуль | `documentation/{ru,en}/03-modules/` + сам модуль + его тесты |
+| Цветной вывод CLI | `documentation/{ru,en}/08-development/cli-output-colour.md` |
+| Тесты, testframework | `documentation/{ru,en}/07-testing/` |
+| Общие рекомендации | `documentation/{ru,en}/best-practices.md` |
+| Работа через ИИ | `documentation/{ru,en}/08-development/ai-development.md`, `.agents/guides/using-with-ai.md` |
+
+**Перед правкой любого модуля**: прочитай сам модуль, его `tests/unit/test<name>unit.sh`
+и соседние модули той же группы. Доки en/ru синхронны — правь оба (скилл `bs-docs-sync`).
+
+> EN: read the code-style guide for conventions, the architecture doc for loading
+> and tiers, shell-portability for `@shell` claims, the development guide for module
+> writing, and always the target module plus its tests before editing. Keep en/ru
+> documentation in sync.
+
+## 4. Роутер: ситуация → скилл / Router: situation → skill
+
+Полный каталог с описаниями и tier: `.agents/skills/README.md`. Входная точка
+любого кода — `bs-write-code`: классифицирует ярус и место, даёт скелеты,
+делегрует профильным скиллам.
+
+**Написать код / Write code**
+
+| Ситуация | Скиллы |
+|---|---|
+| Любой «напиши скрипт/модуль/компонент/функцию» | `bs-write-code` (вход) |
+| Новый lib-модуль (bash4) | `bs-new-lib-module` + промпт `.agents/prompts/lib-prompt.md` |
+| Новый core-модуль (posix) | `bs-new-core-module` + промпт `.agents/prompts/core-prompt.md` |
+| Функция ядра, перевод в posix | `bs-kernel-code` |
+| Ввод-вывод posix: возврат значений, диагностика | `bs-posix-output` |
+| Класс на объектной модели | `bs-object-class` |
+| Регулярные выражения | `bs-regex` |
+| Устройство/железо (evdev/sysfs) | `bs-device-module` |
+| Код до загрузчика (`bootstrap/bs.sh`, прологи) | `bs-pre-kernel-namespace`, `bs-pre-kernel-boundary` |
+| Тест | `bs-write-test` |
+| Метаданные переменных (`@var`, `@ops`, `@global`) | `bs-variable-metadata`, `bs-variable-docs` |
+| Дизайн-цепочка целиком | `bs-code-design` (brainstorm → map → plan → TDD → verify) |
+
+**Ревью и аудит / Review and audit**
+
+| Ситуация | Скиллы |
+|---|---|
+| Ревью модуля (bash-ловушки, чек-лист ядра, §11) | `bs-review-module` |
+| Security-ревью (инъекции, кавычки, пути, temp) | `bs-code-review-security` |
+| Аудит логики по сценариям | `bs-scenario-audit` |
+| Полный аудит проекта | `bs-audit` |
+| Скептическое ревью по персонам | `named-persona-adversarial-review` (импортирован) |
+
+**Процесс / Process**
+
+| Ситуация | Скиллы |
+|---|---|
+| Цикл валидации | `bs-validate` |
+| Бамп версии (`core/version.sh` + CHANGELOG + доки) | `bs-version-bump` |
+| Синхронизация en/ru | `bs-docs-sync` |
+| Сниппеты доков против реальности кода | `bs-check-docs-code` |
+| Следы AI-генерации, утечки промптов | `bs-check-artifacts` |
+| Коммит | `bs-commit-style`, `bs-commit-pro` |
+| Отладка (root-cause), интерактивные скрипты | `systematic-debugging`, `bs-debug-logging` |
+| TUI тормозит / 60 fps | `bs-fast-tui` |
+| Стиль CLI-вывода, флаги, «нечего делать», markdown | `bs-cli-style`, `bs-cli-flags-style`, `bs-cli-noop-output`, `bs-cli-markdown-style` |
+| Логирование, ANSI | `bs-logging`, `bs-check-ansi` |
+
+**Доктрина ярусов / Tier doctrine**: `bs-shell-portability`, `bs-shell-abstraction`,
+`bs-docs-shell-claims`. **Toolchain**: `bs-ai-toolchain`.
+
+## 5. Как делать: рабочий процесс / Workflow
+
+1. **Классифицируй** (§2): что, ярус, место. Любой код — начинай со скилла
+   `bs-write-code`.
+2. **Прочитай** (§3): главу code-style-guide, модуль, его тесты.
+3. **Реализуй**: скелет по ярусу (bs-write-code §3), конвенции (§6).
+4. **Протестируй**: новая публичная функция → `tests/unit/test*unit.sh`
+   (автообнаружение в `tests/runalltests.sh`); assert-ы — `testframework::assert_*`.
+5. **Прогони валидацию** (обязательно ДО «готово»):
+
    ```bash
    bash tests/validatesyntax.sh
-   bash tests/validateshellcheck.sh
+   bash tests/validateshellcheck.sh          # гейт: shellcheck --severity=error
    bash tests/runalltests.sh
+   # для @shell posix дополнительно:
+   bash .agents/skills/bs-shell-abstraction/scripts/check_posix_tier.sh
+   bash .agents/skills/bs-shell-portability/scripts/tier_scan.sh --check
+   # для @shell bash4,zsh:
+   zsh -n FILE && реальный прогон под zsh
    ```
-4. **Add tests** for new public functions or behaviors.
-5. **Keep changes minimal**. Prefer small, focused commits.
-6. **Do not mutate git history** (no `git rebase`, `git reset`, `git push --force`) unless explicitly asked.
 
-## Module skeleton
+6. **Обнови доки**: публичный API изменился → en/ru доки + `CHANGELOG.md`;
+   версия — скилл `bs-version-bump` (единый источник `core/version.sh`).
+7. **Закоммить**: Conventional Commits, атомарно, история безопасна
+   (`bs-commit-style`, `bs-commit-pro`). Шутка в коммите — только по просьбе.
 
-```bash
-#!/usr/bin/env bs
-# shellcheck shell=bash
-# lib/group/module.sh — one-line description
-# @depends core/const, core/logger, core/utils
+> EN: classify → read → implement → test → validate (always the three validators,
+> plus the posix-tier scripts for `@shell posix` and a real zsh run for
+> `bash4,zsh`) → sync docs and CHANGELOG → commit atomically. Long test runs go to
+> the background; a change is "done" only after validation passes.
 
-# Source Guard
-bs::guard "MODULE_NAME" || return 0
+## 6. Шпаргалка ярусов / Tier cheat sheet
 
-# Dependencies
-bs::source_relative "../../core/const.sh" "../../core/logger.sh" "../../core/utils.sh"
+Подробно: `.agents/skills/README.md` (таблица «Настройки по ярусам») и глава 12
+`code-style-guide.md`. Ярусы имеют разные, местами противоположные настройки —
+применяй колонку своего яруса, а не один набор к обоим.
 
-# Public API
-group::module::function() {
-    local -r arg="${1:?argument required}"
-    ...
-}
-```
+| Настройка | `@shell posix` (core/, слой bootstrap/) | `@shell bash4` (lib/, bootstrap/bs.sh) |
+|---|---|---|
+| Shebang + строка 2 | `#!/bin/sh`, `# shellcheck shell=sh` | `#!/usr/bin/env bs`, `# shellcheck shell=bash` |
+| Метка яруса | `# @shell posix — причина` (первые 14 строк) | `# @shell bash4 — причина` |
+| Неймспейс | настоящие `bs_*`; `::` только через `bs_shell_alias` | `module::function`; приватные `module::__helper` |
+| `local` / `[[ ]]` / массивы | **запрещены** (скретч-глобалы `__bs_*`) | разрешены (`local -r`, assoc-массивы) |
+| Source Guard | `bs_guard MODULE \|\| return 0` | `bs::guard "MODULE" \|\| return 0` |
+| Зависимости | `bs_source_relative` | `bs::source_relative` + `# @depends` |
+| Строгий режим | никогда в модулях (только точки входа) | никогда в модулях (только точки входа) |
+| Логирование / ошибки | `bs_log_*`; до логгера `printf >&2` | `log::*`; `error::throw`; `utils::quiet` |
+| Строки / коллекции | `bs_str_*`, `bs_arr_*`/`bs_map_*` (core/data.sh) | `str::*`, `arr::*`/`map::*` |
 
-## Key conventions
+zsh исполняет posix-ярус: не делит `$var` на слова, `readonly` внутри `load`
+становится локальным, EXIT-ловушка из функции срабатывает при возврате, `${#s}`
+в dash/mksh считает байты. Ни один файл `core/` не является bash4 — все 26 posix;
+bash-примитивы (`str::*`, `arr::*`, `map::*`, `deps::missing_tools`,
+`ARGS_PARAMS`/`ARGS_FLAGS`/`ARGS_REST`) живут в мостах `lib/compat/*`.
 
-- Shebang: `#!/usr/bin/env bs` for library/example scripts; `#!/usr/bin/env bash` for entry points and `bash4` `core/` files; `#!/bin/sh` for the `@shell posix` kernel files.
-- Add `# shellcheck shell=bash` on line 2 for `#!/usr/bin/env bs` files.
-- Public functions use `module::function` or `module::sub::function` namespaces.
-- Constants are `SCREAMING_SNAKE_CASE` and `readonly`.
-- Single unix-like style everywhere: `lower_snake_case` + `module::` namespaces; CamelCase/mixedCase are never used (see code-style-guide §2.1).
-- Use `bs::guard` for idempotency; never hand-roll `[[ -n "${__X_SOURCED:-}" ]] && return 0`.
-- Use `bs::source_relative` for relative dependency sourcing.
-- Use `utils::has`, `utils::quiet`, `utils::quiet_err`, `utils::ignore` instead of raw redirects.
-- Strict mode (`set -euo pipefail`) is set only in entry points, never in library modules; entry points under bs may use `strict::enable` (`core/strict.sh`) instead of the raw line.
-- **Kernel code** (`bootstrap/`, `core/`, `install/`, entry points) is written in the one `bs_` namespace as `@shell posix` code (real names `bs_module_name`, `module::name` kept as bash/zsh aliases): the rules are chapter 12 of `code-style-guide.md`, the procedure is the skill `bs-kernel-code`. The `module::function` / `local` / `[[ ]]` conventions above are for `lib/`, `bootstrap/bs.sh` and the bridges `lib/compat/*`: no `core/` file is `bash4` any more.
+## 7. Каталог скиллов / Skills catalog
 
-## Testing
+Канонический каталог с описаниями и tier — **`.agents/skills/README.md`**;
+плоская раскладка `.agents/skills/<name>/SKILL.md` намеренна (обнаружение).
+Группы по ярусам:
 
-- Unit tests: `tests/unit/test*unit.sh`
-- Integration / system tests: `tests/{integration,network,audit,system,status,data,frameworks}/`
-- Use `testframework::assert_equal`, `testframework::assert_true`, `testframework::assert_false`, `testframework::assert_command`.
-- New unit tests are auto-discovered by `tests/runalltests.sh` if placed in `tests/unit/`.
+- **posix (ядро)**: `bs-kernel-code`, `bs-new-core-module`, `bs-posix-output`
+- **bash4 (lib/)**: `bs-new-lib-module`, `bs-device-module`, `bs-debug-logging`, `bs-fast-tui`
+- **pre-kernel**: `bs-pre-kernel-namespace`, `bs-pre-kernel-boundary`
+- **доктрина**: `bs-shell-portability`, `bs-shell-abstraction`, `bs-docs-shell-claims`
+- **оба яруса**: `bs-object-class`, `bs-function-contract`, `bs-regex`, `bs-write-test`,
+  `bs-review-module`, `bs-variable-docs`, `bs-variable-metadata`, `bs-logging`,
+  `bs-check-ansi`, `bs-cli-style`, `bs-cli-flags-style`, `bs-cli-noop-output`,
+  `bs-cli-markdown-style`, `bs-scenario-audit`
+- **meta (процесс)**: `bs-write-code`, `bs-validate`, `bs-version-bump`, `bs-docs-sync`,
+  `bs-commit-style`, `bs-commit-pro`, `bs-audit`, `bs-check-docs-code`, `bs-check-artifacts`,
+  `bs-ai-toolchain`, `bs-code-design`
 
-## AI workflow
+Новый скилл → `SKILL.md` с frontmatter (`name/description/type/whenToUse/arguments`,
+поле `tier:`) + регистрация в `.agents/skills/README.md` и в этом списке.
 
-When asked to implement a feature:
+## 8. Промпты и гиды / Prompts and guides
 
-1. Read the relevant existing modules and tests.
-2. Check `code-style-guide.md` and the relevant API reference.
-3. Implement the change.
-4. Add or update tests.
-5. Run `validatesyntax.sh`, `validateshellcheck.sh`, and `runalltests.sh`.
-6. Commit with a clear, concise message; add a joke only if the user asks.
+- `.agents/prompts/core-prompt.md` — реализация/изменение модулей `core/` (ru+en).
+- `.agents/prompts/lib-prompt.md` — реализация/изменение модулей `lib/`.
+- `.agents/guides/using-with-ai.md` — как человек работает с BS через агентов.
+- `.agents/guides/mcp-integration.md` — MCP-сервер, API-провайдеры, CI.
+- `.agents/guides/toolchain.md` — BS как AI-toolbox.
+- `.agents/guides/ts-development.md` — BS как операционный слой локального TS-стека.
 
-## Role-specific prompts
+## 9. Импортированные скиллы и MCP / Imported skills and MCP
 
-For focused development tasks, use the dedicated prompt files:
+Импортированные скиллы (verbatim, не редактируются; классификация и лицензии —
+в `.agents/skills/README.md` и `UPSTREAM.md` каждого скилла):
 
-- `.agents/prompts/lib-prompt.md` — implement or modify `lib/` modules.
-- `.agents/prompts/core-prompt.md` — implement or modify `core/` modules.
+- **оболочки**: `posix-shell` (posix), `bash-defensive-patterns` (bash4), `shell` (both)
+- **методические**: `brainstorming`, `writing-plans`, `executing-plans`,
+  `test-driven-development`, `requesting-code-review`, `receiving-code-review`,
+  `systematic-debugging`, `verification-before-completion`, `writing-skills`,
+  `using-superpowers`, `dispatching-parallel-agents`, `subagent-driven-development`,
+  `using-git-worktrees`, `finishing-a-development-branch`
+- **инженерные**: `zero-hallucination-coder`, `named-persona-adversarial-review`,
+  `pr-review-expert`, `changelog-generator`, `write-a-skill`, `grill-me`, `handoff`,
+  `git-worktree-manager`, `doc-coauthoring`
 
-## Agent skills
+Правила импортированных скиллов уступают правилам BS (например, строгий режим —
+только точки входа; ASCII-only из `posix-shell` не распространяется на двуязычные
+комментарии BS).
 
-Reusable workflow skills live in `.agents/skills/` (Kimi Code / agents-compatible format):
+**MCP / API**: выставляй как инструменты команды `bs` (`doctor`, `list`, `run`) и
+валидаторы из `tests/`; любой LLM с function-calling может верифицировать
+генерацию этими инструментами. Когда репозиторий велик для контекста, давай
+только: этот `AGENTS.md`, целевой модуль, его тесты и главу `code-style-guide.md`.
 
-Skills are grouped by the project's **tier** (`@shell posix|bash4`; the doctrine: `documentation/{en,ru}/02-core-concepts/architecture.md`, `08-development/shell-portability.md`, code-style-guide ch. 12). Each skill carries a `tier:` frontmatter field; the full catalog is `.agents/skills/README.md`. The flat directory layout is intentional (skill discovery).
-
-**Tier posix — the kernel** (`core/`, the `bootstrap/` layer; bash, zsh, dash, ash, ksh93, mksh):
-
-- `bs-kernel-code` — write or convert a kernel function/module into the one `bs_` namespace as `@shell posix` code: names and `::` aliases, skeleton, six-shell validation, portable test, differential run against the old implementation (`scripts/diff_old_new.sh`, `scripts/fuzz_arr_vs_native.sh`), docs/tier lists/CHANGELOG; rules in code-style-guide chapter 12.
-- `bs-new-core-module` — add a `core/` module and register it in `bootstrap/kernel.sh` (or on-demand via `load`) + `bs doctor`.
-- `bs-posix-output` — I/O of the posix tier: returning values (§12.8), diagnostics (§12.9), user-facing output on `bs_log_*` (framed sections, RU first, tty colour), input parsing and the per-shell output traps (zsh splitting, byte widths, printf padding).
-
-**Tier bash4 — `lib/`** (bash 4.2+ only):
-
-- `bs-new-lib-module` — scaffold a new `lib/` module (skeleton, guard, `@depends`, metadata).
-- `bs-device-module` — write Linux device/hardware modules (evdev/sysfs, binary decoding, test hooks, graceful degradation).
-- `bs-debug-logging` — debug interactive BS scripts (wizards, TUI) and guarantee that a script cannot end without a log: the `lib/ui/steplog` component, debugging techniques (RU).
-
-**Pre-kernel — before the loader** (`bootstrap/base.sh` posix, `bootstrap/bs.sh` bash, entry-point prologues):
-
-- `bs-pre-kernel-namespace` — write/edit functions in `bootstrap/bs.sh` (dependency-free helpers usable before the loader).
-- `bs-pre-kernel-boundary` — check that pre-load code uses no core/lib abstractions; after load they are required.
-
-**Tier doctrine — about the tiers themselves**:
-
-- `bs-shell-portability` — shell-independence of BS: host/user/script shell, `@shell posix|bash4` tiers, POSIX layer (`bootstrap/shell.sh`, trampoline), `tier_scan.sh` and `probe_shells.sh`.
-- `bs-shell-abstraction` — the shell dependency is set once, by the `@shell posix|bash4` tier of a file: no `BASH_SOURCE`/`ZSH_*`/`$SHELL` checks outside the abstraction layer (`bs::is_main`, `bs::script_dir`, `bs::shell::*`), commands as `bs::cli::*`, no bash version checks in modules; `scripts/find_leaks.sh`, `scripts/check_posix_tier.sh` (bash does not take part in the `posix` tier).
-- `bs-docs-shell-claims` — find and fix documentation that says the whole kernel needs bash 4 when only the `bash4` tier does; every shell/version/tier claim must match the code and a real run.
-
-**Both tiers**:
-
-- `bs-object-class` — develop a class on the object model `core/object.sh` (fields, methods, properties, contracts, inheritance, delegation, lifetime; code-style-guide chapter 13).
-- `bs-function-contract` — define/review a function contract across posix and bash4/zsh: purpose (predicate/getter/action/emitter/callback), status/stdout/stderr/output-variable channels, and canonical API records rendered as string/json/xml.
-- `bs-regex` — work with regular expressions across the two tiers: `core/regex.sh` (`bs_re_*`, POSIX ERE) vs `lib/data/regex.sh` (`regex::*`, ERE+PCRE); dialect portability (GNU vs busybox vs BSD) and engine fallbacks.
-- `bs-write-test` — unit/integration test skeleton and `testframework.sh` assert API.
-- `bs-review-module` — skeptical critic pass over a module (bash-pitfalls checklist, kernel/posix additions, §11 lens, prioritized doubt report).
-- `bs-variable-docs` — check that module-level variables carry a bilingual `# @global` snippet naming their category (code-style-guide §4.2).
-- `bs-variable-metadata` — design/implement metadata-only contracts for shell variables: `# @var` annotations, pseudo-types, `@ops` access rules, validation, change hooks/logging, generated schema and audit; keeps enforcement honest (`$var` cannot be intercepted) and defers real access control to a separate `bs_store` layer.
-- `bs-logging` — logging by tier (`bs_log_*` in posix, `log::*` in bash4/zsh): levels, streams (info/success → stdout, warn/error/fatal → stderr), `log::section` framed headers, tty colour, character widths.
-- `bs-check-ansi` — verify ANSI escape usage across the project: no literal `\033` in `printf %s` arguments, correct `$'\033'` quoting, no fragile `echo -e`.
-- `bs-cli-style` — style the CLI output and code comments for humans: framed headers (not `==`/`# ====`), highlight the main point, bilingual, tty-aware colour, alternative-action handling and actionable hints.
-- `bs-cli-flags-style` — design the flags/values structure and code style of BS CLI scripts in the docker/podman/go conventions on top of `core/args` (RU).
-- `bs-cli-noop-output` — «nothing to do» output for BS CLI commands: framed bilingual «…НЕТ / NO …» box with per-item reasons and next-step hints instead of raw WARN/ERROR; up-to-date detection before redoing work; character-based frame padding (printf %-*s pads by bytes and breaks Cyrillic borders); exit 0 for no-ops, exit 1 for real failures.
-- `bs-cli-markdown-style` — apply the «markdown simplicity» principle to CLI/interface/output/docs design (7-criteria test, Russian).
-- `bs-scenario-audit` — scenario-driven logic audit of library functions and CLI commands: a six-part scenario card per function (user, main, alternative, parameters, half-scenario, parameter groups), actual-vs-expected runs in a sandbox, a read-only inventory of public functions by risk and test coverage (`scripts/inventory.sh`), classes of logic errors found in this project.
-
-**Meta — process, tier-independent**:
-
-- `bs-write-code` — the entry point for any "write a BS script / module / core component" request (classify tier + artifact + location, posix/bash4/bash4,zsh skeletons, validation, delegate to the per-tier skill). Start here.
-- `bs-validate` — the mandatory validation cycle after any change.
-- `bs-version-bump` — bump and check the framework version: single source `core/version.sh`, CHANGELOG heading, en/ru docs, hardcoded no-bash test output.
-- `bs-docs-sync` — keep `documentation/en/` and `documentation/ru/` in sync.
-- `bs-commit-style` — commit message conventions and history-safety rules.
-- `bs-commit-pro` — professional commit engineering (atomic intent, staging discipline, bisect/revert safety, series ordering).
-- `bs-audit` — full project audit as a chain of stages: validation cycle, docs-code snippets, AI-artifact scan, en/ru docs sync, skeptical module review, triaged verdict (report first, fix only on request).
-- `bs-check-docs-code` — verify that bash snippets in README, `documentation/` and `examples/*.md` match framework reality (conventions, `load` paths, real module APIs, matching example files); backs `tests/validatedocscode.sh`.
-- `bs-check-artifacts` — scan for traces of unfinished AI generation and leakage of request/prompt text into code and docs.
-- `bs-ai-toolchain` — operate BS as an AI toolbox (discovery ladder, verification loops, generation contracts).
-- `bs-code-design` — the BS-adapted code-design chain (brainstorm → map → plan → TDD → verify → review → commit) over the imported methodology skills, with the tier/namespace rules, the validation cycle and the honesty principles (verify before abstracting; no lowest-common-denominator abstractions).
-
-### Imported shell-safety skills (external)
-
-- `bash-defensive-patterns` — defensive Bash patterns (strict mode, quoting, traps, temp files, idempotency); [wshobson/agents](https://github.com/wshobson/agents), MIT, verbatim + `UPSTREAM.md` with BS notes (BS rules win: strict mode only in entry points).
-- `posix-shell` — portable POSIX `sh` discipline, multi-shell Docker test helpers and `checkbashisms` workflow; [f-steff/POSIX_Shell_Skill](https://github.com/f-steff/POSIX_Shell_Skill), MIT, verbatim + `UPSTREAM.md` (closest external skill to the `posix` tier; its ASCII-only rule does not apply to bilingual BS comments).
-- `shell` — cited, test-enforced shell rules and reference files (POSIX/Bash/Zsh/Nushell, streams, shebangs); [posidoni/shell-skill](https://github.com/posidoni/shell-skill), MIT, verbatim except link paths + `UPSTREAM.md` (use its POSIX section for `core/`; Bash-only rules do not apply there).
-- `doc-coauthoring` — three-stage doc workflow (context gathering, section-by-section refinement, reader testing); [anthropics/skills](https://github.com/anthropics/skills), verbatim + `UPSTREAM.md` (license: see there).
-- `bs-code-review-security` — security-first review (injection, quoting, paths, temp files, privilege, `@shell` tier, tests, P0–P3 report); adapted from [DataDog/rshell](https://github.com/DataDog/rshell) `code-review`, Apache-2.0; report-only.
-
-### Imported methodology skills (external, verbatim)
-
-General agent-workflow skills imported from [obra/superpowers](https://github.com/obra/superpowers)
-(MIT) and [anthropics/skills](https://github.com/anthropics/skills) (Apache-2.0);
-kept as-is, cross-references between them are intact:
-
-- `brainstorming` — refine intent/design before writing code
-- `writing-plans` — bite-sized implementation plans (file paths, verification steps)
-- `executing-plans` — inline plan execution with review
-- `test-driven-development` — RED-GREEN-REFACTOR cycle
-- `requesting-code-review` / `receiving-code-review` — review workflow by severity
-- `systematic-debugging` — 4-phase root-cause process
-- `verification-before-completion` — prove the fix, then finish
-- `writing-skills` — authoring skills as TDD over process documentation
-- `using-superpowers` — meta intro (required background for the others)
-- `dispatching-parallel-agents` — concurrent subagent workflows
-- `subagent-driven-development` — per-task subagents with two-stage review
-- `using-git-worktrees` / `finishing-a-development-branch` — branch hygiene
-
-### Imported engineering skills (external; helper scripts rewritten to BS)
-
-Imported from [alirezarezvani/claude-skills](https://github.com/alirezarezvani/claude-skills).
-The repo is **Python-free**: helper scripts of these skills were ported from
-Python to BS-native Bash (`scripts/*.sh`, same CLI/exit-code contract, invoked
-as `bash scripts/<name>.sh`); skills whose tooling is inherently Python-bound
-were removed (2026-10-07):
-
-- `zero-hallucination-coder` — Discuss→Map→Decompose→Execute→Verify discipline
-- `named-persona-adversarial-review` — code review through named, sourced engineering philosophies
-- `pr-review-expert` — blast radius, security scan, coverage delta PR review
-- `changelog-generator` — Conventional Commits → CHANGELOG.md (used for `CHANGELOG.md`; bash scripts)
-- `write-a-skill` / `grill-me` / `handoff` — skill authoring, plan review, work handoff (bash scripts)
-- `git-worktree-manager` — worktree lifecycle with automation scripts (bash scripts)
-- removed: `skill-creator` (eval machinery), `skill-doctor` (Claude/Codex log
-  parsing), `ci-cd-pipeline-builder`, `codebase-onboarding`,
-  `tech-debt-tracker`, `mcp-server-builder`, `skill-security-auditor`
-
-## MCP / API provider suggestions
-
-- **MCP**: expose `bs` CLI commands (`bs doctor`, `bs list`, `bs run`) plus the validator/test scripts as tools.
-- **API providers**: any LLM with function-calling / tool-use support can invoke the validation tools to verify generated code. Examples: OpenAI GPT, Anthropic Claude, Kimi, DeepSeek, Google Gemini, and local models via Ollama/vLLM.
-- **Context compression**: when the full repo is too large, provide only `AGENTS.md`, the target module, its tests, and `code-style-guide.md`.
+> EN: imported skills are kept verbatim from upstream (licenses in the per-skill
+> `UPSTREAM.md`); where they conflict with BS rules, BS wins. Expose the `bs` CLI
+> and the test validators as MCP tools so any LLM can verify generated code. When
+> the repo is too large for context, provide only this file, the target module,
+> its tests, and the relevant code-style-guide chapter.
