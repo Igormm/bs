@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.33.0] - 2026-12-28 "tui"
+
+### Added
+- feat(tui): тематическая система `tui::theme::*` — реестр `TUI_THEME` семантических слотов и состояний (`border`, `title`, `label`, `sel`, `menu`, `button`, `ok`, `warn`, `err`, …×`normal/focus/disabled`), `set/get/out/reset/use`, пресет `light`; fork-free чтение через `tui::theme::out` с кешем по `TUI_THEME_EPOCH`. Виджеты (кнопки, модалки, статус-бар) переведены на темы — хардкод-цветов в отрисовке нет. `tests/unit/testthemeunit.sh` (23 проверки).
+- feat(tui): `lib/tui/layout.sh` — целочисленная математика раскладки без субшеллов: `tui::layout::clamp/inner/anchor/split/pane/fit` (фрейм «R C W H», nine-point позиции, спеки отношений с gap и остатком, вписывание в экран). `tests/unit/testlayoutunit.sh` (34 проверки).
+- feat(tui): `tui::box` — лейблы заголовка (`labelpos`: left/center/right) со своим стилем (`label_style`) и варианты рамки (`variant`: rounded/single/double/dashed/thick/none); вариант подменяется в локалах, глобалы `TUI_BORDER_*` не мутируются. `tests/unit/testtuiunit.sh` (99 проверок).
+- feat(tui): `lib/tui/panel.sh` — фокусируемые панели: `tui::panel::define/content/focus/next/prev/state/draw`; циклический фокус по порядку объявления, фокусируемая панель — двойная рамка + тема-слот `label`. `tests/unit/testpanelunit.sh` (37 проверок).
+- feat(tui): фокус окон и кнопок в `tui::app` — общий порядок `[окна…, кнопки…]`, TAB/shift-TAB/стрелки, детерминированный порядок отрисовки окон, дедупликация при переопределении, `tui::app::focus`; фокусированный виджет — двойная рамка, unfocused байт-в-байт совместим. `tests/unit/testappunit.sh` (71 проверка).
+- feat(util): `lib/util/journal.sh` — NDJSON-журнал действий инструментов: `journal::log/path/dir/tail`, хранение `${BS_JOURNAL_DIR}` или `${XDG_STATE_HOME:-${HOME}/.local/state}/bs/journal/<tool>.jsonl`, только дозапись, вызывающий не падает никогда. `tests/unit/testjournalunit.sh` (38 проверок).
+- test(tui): e2e-тесты TUI-слоя через настоящий pty — харнесс `tests/tui_pty.sh` (`tui_pty::available/run/dump/plain` поверх util-linux `script(1)`), витрина `examples/tui_showcase.sh` (окна, кнопки, статус-бар, draw-хук, модалка с журналом колбэков), тесты `tests/e2e/testtuiptye2e.sh` (18 проверок: загрузка/дамп, TAB-фокус, стрелка-назад, ENTER-модалка, timeout-убийство idle-приложения) и хук `run_test_dir "e2e"` в `tests/runalltests.sh`; graceful skip без `script`/`timeout`.
+
+### Changed
+- docs(tui): `documentation/{ru,en}/03-modules/tui.md` — модуль TUI-слоя (координаты, рамки/лейблы, темы, раскладка, панели, приложения, тесты); `util-journal.md` — журнал действий; обзор lib-модулей дополнён разделами tui-0.33 и util.
+
 ## [0.32.0] - 2026-12-28 "атрибуты"
 
 ### Added
