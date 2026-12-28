@@ -67,6 +67,12 @@ test_no_dc() {
     ln -sf "$(type -P printf)" "${T}/empty/printf"
     while IFS= read -r sh_bin; do
         sh_name="${sh_bin##*/}"
+        # У busybox ash dc встроен, поэтому «PATH без dc» для него не лишает калькулятор dc /
+        # busybox ash has dc built in, so a dc-less PATH does not deprive its calculator of dc
+        if env -i PATH="${T}/empty" "${sh_bin}" -c 'command -v dc >/dev/null 2>&1'; then
+            testframework::skip "${sh_name}: without dc — a message and exit 1" "the shell has a built-in dc / у оболочки встроен dc"
+            continue
+        fi
         rc=0; out="$(probe "${sh_bin}" "${T}/empty" 'bs_calc_main 1 2 +; echo "rc=$?"' )" || rc=$?
         [[ "${out}" == *"dc not found"* ]] && out="found-message rc=${out##*rc=}" || out="no-message ${out}"
         eq "found-message rc=1" "${out}" "${sh_name}: without dc — a message and exit 1"

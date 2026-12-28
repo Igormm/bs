@@ -20,5 +20,13 @@ mt_case "S3 autop on trailing n" "5" 0 bs_calc_eval "5 n"
 # S4
 mt_nz "S4 eval without expression" bs_calc_eval
 mt_nz "S4 main with --unknown-ish empty" bs_calc_eval ""
-mt_case "S4 half expression leaves operand" "" 0 bs_calc_eval "+" 2>/dev/null || true
+# Висячий оператор: код возврата зависит от реализации dc — GNU dc даёт 0, busybox dc — 1
+# («stack has too few elements»); calc.sh честно прокидывает код dc (docblock «@return код
+# возврата dc»). Проверяем пустой вывод и любой из двух кодов.
+# A dangling operator: the exit code is dc-implementation-dependent — GNU dc gives 0, busybox
+# dc gives 1 («stack has too few elements»); calc.sh passes dc's status through faithfully.
+# We check empty output and either of the two codes.
+mt_rc=0; mt_out=$(bs_calc_eval "+" 2>/dev/null) || mt_rc=$?
+if [ "$mt_out" = "" ] && { [ "$mt_rc" = 0 ] || [ "$mt_rc" = 1 ]; }; then mt_ok
+else mt_bad "S4 half expression leaves operand" "-> out=[$mt_out] rc=$mt_rc, expected out=[] rc=0 (GNU dc) or 1 (busybox dc)"; fi
 mt_done

@@ -268,7 +268,13 @@ EOF
     testframework::assert_false "printf '%s' '${out}' | grep -q glmark2" "available excludes missing tool"
 
     rc=0
-    out="$(PATH="${root}/bin:/usr/bin:/bin" gpu::check_dependencies 1 2>&1)" || rc=$?
+    # PATH только с фиктивными бинарниками: nvidia-smi обязан отсутствовать для этой проверки,
+    # даже если он установлен на хосте (иначе проверка тривиально проходит); внутри функции
+    # только встроенные команды, внешние утилиты не нужны /
+    # PATH with the fake binaries only: nvidia-smi must be absent for this check even if it is
+    # installed on the host (otherwise the check passes trivially); the function only uses
+    # builtins, no external utilities needed
+    out="$(PATH="${root}/bin" gpu::check_dependencies 1 2>&1)" || rc=$?
     testframework::assert_equal "${LIB_ERROR_DEPENDENCY_MISSING}" "${rc}" "tier 1 missing nvidia-smi → dependency code"
     testframework::assert_true "'${out}' =~ \[MISS\]" "check reports MISS lines"
     testframework::assert_true "'${out}' =~ nvidia-smi" "check names the missing tool"

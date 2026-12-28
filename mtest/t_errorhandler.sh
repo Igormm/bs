@@ -17,7 +17,10 @@ mt_eq "S1 cleanup runs LIFO" "cleanup2 cleanup1" "$(tr '\n' ' ' < "$T/log" | sed
 mt_both "S2 try failure message" "[ERROR] Command failed: false" 1 bs_error_try false
 mt_rc "S2 try keeps the status" 7 bs_error_try sh -c 'exit 7'
 mt_both "S2 retry gives up" "[ERROR] Command failed after 3 attempts: false" 1 bs_error_retry 3 false
-mt_rc "S2 timeout fires" 124 bs_error_with_timeout 1 sleep 3
+# Coreutils-ный timeout возвращает 124, встроенный busybox-ный — 143 (128+SIGTERM)
+( bs_error_with_timeout 1 sleep 3 ) >/dev/null 2>&1; mt_to_rc=$?
+if [ "$mt_to_rc" = 124 ] || [ "$mt_to_rc" = 143 ]; then mt_ok
+else mt_bad "S2 timeout fires" "-> rc=$mt_to_rc, expected 124 (coreutils timeout) or 143 (busybox timeout)"; fi
 mt_rc "S2 fallback when both fail" 1 bs_error_try_with_fallback false false
 mt_both "S2 error_log" "[ERROR] hi" 0 bs_error_log hi
 

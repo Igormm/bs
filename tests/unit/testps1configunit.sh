@@ -84,11 +84,15 @@ main() {
     # Тест 4: SSH обнаружение
     testframework::section "SSH Detection / Обнаружение SSH"
     
-    # Сохраняем исходное значение
+    # detect_ssh смотрит на SSH_CLIENT и SSH_TTY; их могло принести внешнее SSH-окно,
+    # из которого запущен тест, — сохраняем и снимаем оба, иначе «без SSH» ложно /
+    # detect_ssh looks at SSH_CLIENT and SSH_TTY; an outer SSH window running the tests
+    # may leak them in — save and unset both, or "without SSH" is a lie
     local original_ssh_client="${SSH_CLIENT:-}"
+    local original_ssh_tty="${SSH_TTY:-}"
     
     # Тестируем без SSH
-    utils::quiet_err unset SSH_CLIENT || true
+    unset SSH_CLIENT SSH_TTY
     ps1config::detect_ssh
     testframework::assert_equal "" "$PS1_CONFIG_SSH_INFO" "No SSH detected"
     
@@ -97,11 +101,16 @@ main() {
     ps1config::detect_ssh
     testframework::assert_true "${#PS1_CONFIG_SSH_INFO} -gt 0" "SSH detected"
     
-    # Восстанавливаем исходное значение
+    # Восстанавливаем исходные значения
     if [[ -n "$original_ssh_client" ]]; then
         export SSH_CLIENT="$original_ssh_client"
     else
         unset SSH_CLIENT
+    fi
+    if [[ -n "$original_ssh_tty" ]]; then
+        export SSH_TTY="$original_ssh_tty"
+    else
+        unset SSH_TTY
     fi
     
     # Тест 5: Виртуальное окружение

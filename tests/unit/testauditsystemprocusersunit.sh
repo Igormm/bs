@@ -178,9 +178,18 @@ main() {
     "${victim_dir}/longnamedprocess_x" 61 &
     local v2=$!
     sleep 0.3
-    check "is_running matches a name longer than 15 chars" system::processes::is_running longnamedprocess_x
-    out="$(system::processes::find longnamedprocess_x 2>&1 || true)"
-    eq "3" "$(printf '%s\n' "${out}" | grep -c .)" "find lists header + both processes"
+    # Если sleep — обёртка-диспетчер (cargo-coreutils), копия под другим именем не
+    # запускается (обёртка выбирает программу по своему имени) — жертвы нет /
+    # If sleep is a dispatcher wrapper (cargo-coreutils), a copy under another name does not
+    # start (the wrapper picks its program by its own name) — there is no victim
+    if kill -0 "${v1}" 2>/dev/null && kill -0 "${v2}" 2>/dev/null; then
+        check "is_running matches a name longer than 15 chars" system::processes::is_running longnamedprocess_x
+        out="$(system::processes::find longnamedprocess_x 2>&1 || true)"
+        eq "3" "$(printf '%s\n' "${out}" | grep -c .)" "find lists header + both processes"
+    else
+        testframework::skip "is_running matches a name longer than 15 chars" "sleep is a dispatcher wrapper: a copied name does not start / sleep — обёртка-диспетчер: копия под другим именем не запускается"
+        testframework::skip "find lists header + both processes" "sleep is a dispatcher wrapper: no victim process / sleep — обёртка-диспетчер: нет процесса-жертвы"
+    fi
     kill "${v1}" "${v2}" 2>/dev/null || true
     wait "${v1}" "${v2}" 2>/dev/null || true
     sandbox_drop

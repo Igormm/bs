@@ -84,12 +84,32 @@ test_waiting_and_progress() {
 
 test_interrupt_stops_curl() {
     local tmp rc=0 pid="" bs_pid curl_pid=""
+    # If the test shell was entered with INT ignored (e.g. the suite runs as a
+    # background job without job control), the whole run chain inherits the
+    # ignore and bash cannot install the INT trap — an honest skip instead of a
+    # mystical failure. / Если тестовый шелл вошёл с игнорируемым INT (напр.,
+    # набор запущен фоновой задачей без job control), вся цепочка запуска
+    # наследует игнор, и bash не может поставить INT-ловушку — честный skip
+    # вместо мистического провала.
+    if testframework::signal_ignored_on_entry INT; then
+        testframework::skip "interrupt stops the background curl" \
+            "INT is ignored on entry to the test shell — the trap cannot be installed / INT игнорируется на входе тестового шелла — ловушку не установить"
+        return 0
+    fi
     tmp="$(mktemp -d)"
     mkdir -p "${tmp}/work" "${tmp}/home"
     make_fake_curl "${tmp}/fakebin"
     ffmpeg -loglevel error -f lavfi -i sine=d=4 "${tmp}/work/clip.wav"
 
-    ( SLOW_S=30 run_send_audio "${tmp}" --file clip.wav --segment 4 ) &
+    # `trap - INT` resets the INT disposition inherited from the test shell (a
+    # forked subshell keeps the parent's traps) so the backgrounded chain starts
+    # from a clean default and send_audio.sh installs its own handler. This only
+    # works when INT is not ignored on entry — that case is guarded above.
+    # / `trap - INT` сбрасывает унаследованное от тестового шелла состояние INT
+    # (forked-субшелл сохраняет ловушки родителя), чтобы фоновая цепочка стартовала
+    # с чистого default и send_audio.sh поставила свой обработчик. Работает только
+    # когда INT не игнорируется на входе — этот случай защищён гардом выше.
+    ( trap - INT; SLOW_S=30 run_send_audio "${tmp}" --file clip.wav --segment 4 ) &
     bs_pid=$!
     # Wait until the fake curl is running, then interrupt the script itself
     local -i n
@@ -98,7 +118,13 @@ test_interrupt_stops_curl() {
         sleep 0.5
     done
     curl_pid="$(cat "${tmp}/curl.pid" 2>/dev/null || true)"
-    pid="$(pgrep -f "send_audio.sh --output ${tmp}/out" | head -n 1 || true)"
+    # The script's process is the direct parent of the backgrounded curl (send_audio.sh
+    # runs it as `curl … &`), and that is where the INT trap lives. Killing the
+    # `timeout` wrapper instead (old pgrep | head -n 1) never reaches the trap. /
+    # Процесс скрипта — прямой родитель фонового curl (send_audio.sh запускает его как
+    # `curl … &`), там и живёт INT-ловушка; убивать обёртку `timeout` (старый
+    # pgrep | head -n 1) — сигнал до ловушки не доходит.
+    pid="$(ps -o ppid= -p "${curl_pid}" 2>/dev/null | tr -d ' ')"
     testframework::assert_true "-n '${curl_pid}' && -n '${pid}'" "the run and its curl are up"
     kill -INT "${pid}" 2>/dev/null || true
     wait "${bs_pid}" 2>/dev/null || rc=$?

@@ -188,10 +188,15 @@ EOF
     has "Available modules:" "dash: bs list prints modules"
     no_bash "dash: bs list does not start bash"
 
-    call_entry "${dash_bin}" ./bs calc '2 3 + 4 *'
-    eq "0" "${RC}" "dash: bs calc exit 0"
-    eq "20" "${OUT}" "dash: bs calc computes in the POSIX kernel"
-    no_bash "dash: bs calc does not start bash"
+    # bs calc ведёт к dc / bs calc ends in dc
+    if utils::has dc; then
+        call_entry "${dash_bin}" ./bs calc '2 3 + 4 *'
+        eq "0" "${RC}" "dash: bs calc exit 0"
+        eq "20" "${OUT}" "dash: bs calc computes in the POSIX kernel"
+        no_bash "dash: bs calc does not start bash"
+    else
+        testframework::skip "dash: bs calc exit 0" "dc is not installed / dc не установлен"
+    fi
 
     call_entry "${dash_bin}" ./bs call bs_utils_human_size 1536000
     eq "0" "${RC}" "dash: bs call with no --load exit 0"

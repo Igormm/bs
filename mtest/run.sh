@@ -11,7 +11,13 @@ for entry in "bash:bash" "zsh:zsh" "ash:busybox ash" "dash:dash"; do
   name="${entry%%:*}"; read -ra cmd <<< "${entry#*:}"
   if ! command -v "${cmd[0]}" >/dev/null 2>&1; then echo "SKIP $name: not installed"; continue; fi
   for f in "${root}"/mtest/${glob}; do
-    out="$(cd "${root}" && env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin MT_ROOT="${root}" MT_SHELL="${name}" MT_FILE="$(basename "$f")" "${cmd[@]}" "$f" 2>&1)"; rc=$?
+    fname="$(basename "$f")"
+    # t_calc.sh требует dc: у busybox ash он встроен, в bash/dash/zsh нужен установленный /
+    # t_calc.sh needs dc: busybox ash has it built in, bash/dash/zsh need it installed
+    if [ "${fname}" = "t_calc.sh" ] && ! env -i PATH=/usr/bin:/bin "${cmd[@]}" -c 'command -v dc >/dev/null 2>&1'; then
+      echo "SKIP ${name} ${fname}: dc is not available / dc недоступен"; continue
+    fi
+    out="$(cd "${root}" && env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin MT_ROOT="${root}" MT_SHELL="${name}" MT_FILE="${fname}" "${cmd[@]}" "$f" 2>&1)"; rc=$?
     total=$((total + 1))
     [ "${rc}" -ne 0 ] && fail=$((fail + 1))
     if [ "${rc}" -ne 0 ] || [ "${verbose}" = 1 ]; then printf '%s\n' "${out}"; fi

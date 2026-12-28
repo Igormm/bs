@@ -98,7 +98,15 @@ test_running() {
         eq "3" "$(probe "${sh_bin}" 'n=0; f() { n=$((n+1)); [ "$n" -ge 3 ]; }; bs_error_retry 08 f 2>/dev/null; echo $n')" "${sh_name}: retry stops at the first success (a leading zero is decimal)"
         eq "rc=0" "$(probe "${sh_bin}" 'bs_error_ignore false; echo rc=$?')" "${sh_name}: ignore always succeeds"
         eq "ok" "$(probe "${sh_bin}" 'bs_error_with_timeout 5 echo ok')" "${sh_name}: with_timeout runs the command"
-        eq "rc=124" "$(probe "${sh_bin}" 'bs_error_with_timeout 1 sleep 3; echo rc=$?')" "${sh_name}: with_timeout stops a slow command"
+        # Coreutils-ный timeout возвращает 124, встроенный busybox-ный — 143 (128+SIGTERM) /
+        # a coreutils timeout returns 124, the busybox built-in one returns 143 (128+SIGTERM)
+        local to_rc
+        # probe склеивает stderr (2>&1): busybox timeout печатает «Terminated», поэтому
+        # сравниваем последнюю строку / probe merges stderr (2>&1): busybox timeout prints
+        # «Terminated», so compare only the last line
+        to_rc="$(probe "${sh_bin}" 'bs_error_with_timeout 1 sleep 3; echo rc=$?')"
+        to_rc="${to_rc##*$'\n'}"
+        testframework::assert_true "'${to_rc}' = 'rc=124' || '${to_rc}' = 'rc=143'" "${sh_name}: with_timeout stops a slow command (124, or 143 from a busybox timeout)"
         eq "WARN-ok" "$(probe "${sh_bin}" 'yes() { return 0; }; bs_error_conditional_warning yes careful 2>&1 | sed "s/.*careful/WARN-ok/"')" "${sh_name}: conditional_warning warns when the predicate holds"
         eq "" "$(probe "${sh_bin}" 'no() { return 1; }; bs_error_conditional_warning no careful 2>&1')" "${sh_name}: conditional_warning is silent otherwise"
         eq "rc=9" "$(probe "${sh_bin}" 'yes() { return 0; }; ( bs_error_conditional yes boom 9 ) >/dev/null 2>&1; echo rc=$?')" "${sh_name}: conditional exits when the predicate holds"

@@ -33,6 +33,7 @@ probe() {
 test_parse_and_result_names() {
     local sh_bin out
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         out="$(probe "$sh_bin" -- '
             io::parallel::__parse --jobs 2 --out-dir "$HOME/results" -- \
                 first "two words" $'"'"'line1\nline2'"'"'
@@ -49,6 +50,7 @@ test_parse_and_result_names() {
 test_invalid_arguments() {
     local sh_bin jobs rc out
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for jobs in 0 2147483648 9999999999 18446744073709551616; do
             rc=0
             out="$(probe "$sh_bin" -- 'io::parallel::map --jobs "$1" --out-dir "$HOME/r" -- true a' _ "$jobs")" || rc=$?
@@ -63,6 +65,7 @@ test_invalid_arguments() {
 test_help_keeps_stdout_clean() {
     local sh_bin out rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         rc=0
         out="$(probe "$sh_bin" -- '
             io::parallel::map --help > "$HOME/help.out" 2> "$HOME/help.err"
@@ -86,6 +89,7 @@ parallel_test_worker() {
 test_pid_map_contract() {
     local sh_bin out_dir out rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         out_dir="$T/${sh_bin}-pid"
         out="$(probe "$sh_bin" -- '
             parallel_test_worker() {
@@ -113,6 +117,7 @@ test_pid_map_contract() {
 test_pid_map_concurrency_limit() {
     local sh_bin out_dir out rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         out_dir="$T/${sh_bin}-limit"
         out="$(probe "$sh_bin" -- '
             slow_worker() {
@@ -133,6 +138,7 @@ test_pid_map_concurrency_limit() {
 test_run_task_file() {
     local sh_bin out_dir tasks rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         out_dir="$T/${sh_bin}-tasks"
         tasks="$T/${sh_bin}-tasks.txt"
         cat > "$tasks" <<'TASKS'
@@ -167,6 +173,7 @@ exec /usr/bin/mkfifo "$@"
 WRAPPER
     chmod +x "$T/home/bin/mkfifo"
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         rm -f "$marker"
         out_dir="$T/${sh_bin}-fifo"
         out="$(probe "$sh_bin" -- '
@@ -193,6 +200,7 @@ test_fifo_requires_mkfifo() {
     ln -s "$(command -v mktemp)" "$T/home/no-mkfifo-bin/mktemp"
     ln -s "$(command -v rm)" "$T/home/no-mkfifo-bin/rm"
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         rc=0
         out="$(probe "$sh_bin" -- '
             mkdir -p "$HOME/r"
@@ -216,6 +224,7 @@ exec /usr/bin/mkfifo "$@"
 WRAPPER
     chmod +x "$T/home/bin/mkfifo"
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         rm -f "$marker"
         out_dir="$T/${sh_bin}-fifo-tasks"
         tasks="$T/${sh_bin}-fifo-tasks.txt"
@@ -239,6 +248,7 @@ TASKS
 test_fifo_burst_completion() {
     local sh_bin out_dir out rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         out_dir="$T/${sh_bin}-fifo-burst"
         rc=0
         out="$(probe "$sh_bin" -- '
@@ -260,6 +270,7 @@ test_fifo_burst_completion() {
 test_xargs_stub() {
     local sh_bin out_dir tasks out rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         out_dir="$T/${sh_bin}-xargs-stub"
         rc=0
         out="$(probe "$sh_bin" -- '
@@ -296,6 +307,7 @@ TASKS
 test_empty_and_clean_output() {
     local sh_bin scheduler out_dir tasks out rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for scheduler in pid fifo; do
             out_dir="$T/${sh_bin}-${scheduler}-empty"
             rc=0
@@ -327,6 +339,7 @@ test_special_items() {
     local sh_bin scheduler out_dir rc=0
     local newline_item=$'line1\nline2'
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for scheduler in pid fifo; do
             out_dir="$T/${sh_bin}-${scheduler}-special"
             rc=0
@@ -348,8 +361,22 @@ test_special_items() {
 test_cancel_cleans_workers() {
     local sh_bin scheduler signal out_dir out worker_pid rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for scheduler in pid fifo; do
             for signal in INT TERM; do
+                # io::parallel installs its INT trap via bs_signal_on; when INT is
+                # ignored on entry (e.g. the suite runs as a background job without
+                # job control), bash cannot install it — the signal would be silently
+                # dropped. Honest skip instead of a mystical failure.
+                # io::parallel ставит INT-ловушку через bs_signal_on; если INT
+                # игнорируется на входе (напр., набор запущен фоновой задачей без
+                # job control), bash не может её поставить — сигнал молча теряется.
+                # Честный skip вместо мистического провала.
+                if [[ "${signal}" == "INT" ]] && testframework::signal_ignored_on_entry INT; then
+                    testframework::skip "${sh_bin}/${scheduler}: INT cancellation" \
+                        "INT is ignored on entry to the test shell — the INT trap cannot be installed / INT игнорируется на входе тестового шелла — INT-ловушку не поставить"
+                    continue
+                fi
                 out_dir="$T/${sh_bin}-${scheduler}-${signal}-cancel"
                 rc=0
                 out="$(probe "$sh_bin" -- '
@@ -403,6 +430,7 @@ test_programmatic_cancel() {
     local sh_bin mode out_dir tasks out worker_pid rc=0
     local PROBE_TIMEOUT=5
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for mode in map run; do
             out_dir="$T/${sh_bin}-fifo-cancel-${mode}"
             tasks="$T/${sh_bin}-fifo-cancel-${mode}.txt"
@@ -472,6 +500,7 @@ test_result_persistence_failures() {
     local sh_bin scheduler mode out_dir tasks out rc=0
     local PROBE_TIMEOUT=5
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for scheduler in pid fifo; do
             for mode in map run; do
                 out_dir="$T/${sh_bin}-${scheduler}-${mode}-persist"
@@ -510,6 +539,7 @@ test_result_persistence_failures() {
 test_result_symlinks_replaced() {
     local sh_bin scheduler out_dir victim_out victim_err victim_rc rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for scheduler in pid fifo; do
             out_dir="$T/${sh_bin}-${scheduler}-symlink"
             mkdir -p "$out_dir"
@@ -543,8 +573,20 @@ test_result_symlinks_replaced() {
 test_signal_handlers_restored() {
     local sh_bin scheduler disposition out rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for scheduler in pid fifo; do
             for disposition in custom ignored default; do
+                # The custom case installs a caller INT handler and expects it to
+                # fire after map returns; with INT ignored on entry bash cannot
+                # install it, so the case is not exercisable — honest skip.
+                # Собственный INT-обработчик вызова ставится и должен сработать
+                # после map; при игнорируемом на входе INT bash не может его
+                # поставить — случай не проверяем, честный skip.
+                if [[ "${disposition}" == "custom" ]] && testframework::signal_ignored_on_entry INT; then
+                    testframework::skip "${sh_bin}/${scheduler}: custom INT handler restoration" \
+                        "INT is ignored on entry to the test shell — a custom INT handler cannot be installed / INT игнорируется на входе тестового шелла — собственный INT-обработчик не поставить"
+                    continue
+                fi
                 out="$T/${sh_bin}-${scheduler}-${disposition}-results"
                 rc=0
                 out="$(probe "$sh_bin" -- '
@@ -583,6 +625,7 @@ test_signal_handlers_restored() {
 test_option_like_output_directory() {
     local sh_bin scheduler dir_name base out_dir rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for scheduler in pid fifo; do
             for dir_name in --help -results; do
                 base="$T/${sh_bin}-${scheduler}-${dir_name#-}"
@@ -610,6 +653,7 @@ test_callback_exit_exec() {
     local sh_bin scheduler mode out_dir tasks out rc=0
     local PROBE_TIMEOUT=5
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for scheduler in pid fifo; do
             for mode in map run; do
                 out_dir="$T/${sh_bin}-${scheduler}-${mode}-exit-exec"
@@ -659,6 +703,7 @@ exec "$REAL_MV" "$@"
 WRAPPER
     chmod +x "$T/home/race-bin/mv"
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for scheduler in pid fifo; do
             out_dir="$T/${sh_bin}-${scheduler}-race"
             victim="$T/${sh_bin}-${scheduler}-race-victim"
@@ -695,6 +740,7 @@ WRAPPER
 test_empty_read_only_directory() {
     local sh_bin scheduler mode out_dir tasks rc=0
     for sh_bin in bash zsh; do
+        command -v "${sh_bin}" >/dev/null 2>&1 || continue # shell не установлен / shell not installed
         for scheduler in pid fifo; do
             for mode in map run; do
                 out_dir="$T/${sh_bin}-${scheduler}-${mode}-readonly"

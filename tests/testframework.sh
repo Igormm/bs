@@ -241,6 +241,30 @@ testframework::is_root() {
   [[ "${EUID:-$(id -u)}" -eq 0 ]]
 }
 
+# @description True when a signal is ignored on entry to this shell (a bit in the
+#   SigIgn mask of /proc/<pid>/status). Bash cannot trap or reset a signal that
+#   is ignored on entry: `trap - SIG` and `trap handler SIG` are silent no-ops
+#   there. Without /proc, or for an unknown signal name, the answer is unknown
+#   and 1 is returned (the signal counts as deliverable, so tests still run).
+# @description Истина, если сигнал игнорируется на входе этого шелла (бит в маске
+#   SigIgn из /proc/<pid>/status). Сигнал, игнорируемый на входе, нельзя затрепить
+#   или сбросить: `trap - SIG` и `trap handler SIG` в таком контексте — тихие
+#   no-op. Без /proc или при неизвестном имени сигнала ответ неизвестен —
+#   возвращается 1 (считаем сигнал достижимым, тесты выполняются).
+# @param $1 Signal name, e.g. INT / Имя сигнала, напр. INT
+# @returns 0 when ignored on entry, 1 when deliverable or unknown / 0 если игнорируется на входе, 1 если достижим или неизвестно
+# @example testframework::signal_ignored_on_entry INT && testframework::skip "interrupt case" "INT cannot be trapped here"
+testframework::signal_ignored_on_entry() {
+  local sig_name="${1:-INT}"
+  local sig_num mask bit
+  sig_num="$(kill -l "${sig_name}" 2>/dev/null)" || return 1
+  [[ "${sig_num}" =~ ^[0-9]+$ ]] || return 1
+  mask="$(sed -n 's/^SigIgn:[[:space:]]*//p' "/proc/$$/status" 2>/dev/null)" || return 1
+  [[ "${mask}" =~ ^[0-9a-fA-F]+$ ]] || return 1
+  bit=$((1 << (sig_num - 1)))
+  ((16#${mask} & bit))
+}
+
 # Функция проверки равенства
 # @description Assert that two values are equal
 # @param $1 Expected value / Ожидаемое значение
