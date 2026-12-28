@@ -37,6 +37,22 @@ current_codename() {
     sed -n 's/^: "${BS_CODENAME:=\([^}]*\)}".*/\1/p' "${VERSION_FILE}" | head -n 1
 }
 
+codename_ok() {
+    # Letters of any script are allowed — the repo has Cyrillic code names
+    # («тишина», «контракт», «параллель», «ключи» in 0.24.0–0.27.0). In the C
+    # locale [[:alpha:]] matches ASCII only, so a non-ASCII name is retried in
+    # C.UTF-8; if that locale is unavailable the name is rejected with a clear
+    # message instead of a mangled sed write.
+    # Буквы любого алфавита разрешены — в репозитории есть кириллические имена
+    # («тишина», «контракт», «параллель», «ключи» в 0.24.0–0.27.0). В локали C
+    # [[:alpha:]] совпадает только с ASCII, поэтому не-ASCII имя повторяется в
+    # C.UTF-8; если локали нет — имя отвергается с понятным сообщением, а не
+    # пишется в sed искажённо.
+    printf '%s\n' "$1" | grep -Eq '^[[:alpha:][:digit:]._-]+$' && return 0
+    printf '%s\n' "$1" | LC_ALL=C.UTF-8 grep -Eq '^[[:alpha:][:digit:]._-]+$' 2>/dev/null && return 0
+    return 1
+}
+
 FAILS=0
 
 ok() {
@@ -174,8 +190,8 @@ bump() {
     if ! printf '%s' "${new}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
         die "not a SemVer version: ${new}"
     fi
-    if [ -n "${codename}" ] && ! printf '%s' "${codename}" | grep -Eq '^[A-Za-z0-9._-]+$'; then
-        die "code name may use only letters, digits, dot, underscore and dash: ${codename}"
+    if [ -n "${codename}" ] && ! codename_ok "${codename}"; then
+        die "code name may use only letters (any script), digits, dot, underscore and dash: ${codename}"
     fi
 
     local old
