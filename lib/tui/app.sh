@@ -30,15 +30,16 @@ bs::source_relative "tui.sh"
 #
 # The app layer provides: windows (titled boxes, focusable), buttons with
 # keyboard focus, tables (static rows or a command data source), global key
-# bindings, message/input/confirm/picker modals, a statusbar and the main
-# loop. Explicit bindings always win over default keys.
+# bindings, message/input/confirm/picker/form modals, a statusbar and the
+# main loop. Explicit bindings always win over default keys.
 #
 # Высокоуровневый слой поверх lib/tui. Позволяет новичкам собирать
 # небольшие TUI без ручного цикла, диспатча клавиш и модалок:
 # окна (рамки с заголовком, фокусируемые), кнопки с фокусом, таблицы
 # (статические строки или источник-команда), глобальные биндинги
-# клавиш, модалки сообщения/ввода/подтверждения/мультивыбора, статус-бар и цикл.
-# Явные биндинги всегда имеют приоритет над клавишами по умолчанию.
+# клавиш, модалки сообщения/ввода/подтверждения/мультивыбора/формы,
+# статус-бар и цикл. Явные биндинги всегда имеют приоритет над
+# клавишами по умолчанию.
 #
 # Default keys / Клавиши по умолчанию:
 #   TAB/стрелки — следующий/предыдущий фокус: окна и кнопки, циклично
@@ -47,6 +48,9 @@ bs::source_relative "tui.sh"
 #   ESC          — закрыть открытую модалку
 #   В таблице под фокусом: UP/DOWN/PGUP/PGDN/HOME/END — курсор по строкам,
 #   ENTER — колбэк с ячейками строки, F5 — перезапуск команды-источника
+#   В форме: TAB/UP/DOWN — следующее/предыдущее поле, пробел — checkbox,
+#   LEFT/RIGHT — каретка (текст) или вариант (select), ENTER — отправить,
+#   ESC — отмена
 
 # @global TUI_APP_WINDOWS — Tui: window registry (category: state)
 # @global TUI_APP_WINDOWS — Tui: реестр окон (категория: state)
@@ -116,6 +120,32 @@ declare -gi TUI_APP_PICKER_FILTER_MODE=0
 # @global TUI_APP_PICKER_CURSOR — Tui: cursor row inside the filtered view (category: state)
 # @global TUI_APP_PICKER_CURSOR — строка курсора внутри отфильтрованного вида (категория: state)
 declare -gi TUI_APP_PICKER_CURSOR=0
+# @global TUI_APP_FORM_FIELDS — Tui: form field definitions, \x1f-joined
+#   entries "type\x1fname\x1flabel\x1fextra" (category: state)
+# @global TUI_APP_FORM_FIELDS — Tui: определения полей формы, записи
+#   \x1f-joined "type\x1fname\x1flabel\x1fextra" (категория: state)
+declare -ga TUI_APP_FORM_FIELDS=()
+# @global TUI_APP_FORM_VALUES — Tui: form field values by name; survives
+#   close so tui::app::form::value works after submit (category: state)
+# @global TUI_APP_FORM_VALUES — Tui: значения полей формы по имени;
+#   переживает close, чтобы tui::app::form::value читалось после
+#   отправки (категория: state)
+declare -gA TUI_APP_FORM_VALUES=()
+# @global TUI_APP_FORM_CURSOR — Tui: focused form field index (category: state)
+# @global TUI_APP_FORM_CURSOR — Tui: индекс сфокусированного поля формы (категория: state)
+declare -gi TUI_APP_FORM_CURSOR=0
+# @global TUI_APP_FORM_SCROLL — Tui: first visible form field index (category: state)
+# @global TUI_APP_FORM_SCROLL — Tui: индекс первого видимого поля формы (категория: state)
+declare -gi TUI_APP_FORM_SCROLL=0
+# @global TUI_APP_FORM_ICOL — Tui: caret column inside the focused text value (category: state)
+# @global TUI_APP_FORM_ICOL — Tui: колонка каретки внутри значения focused-текстового поля (категория: state)
+declare -gi TUI_APP_FORM_ICOL=0
+# @global TUI_APP_FORM_VALIDATE — Tui: form validation callback name (category: state)
+# @global TUI_APP_FORM_VALIDATE — Tui: имя колбэка валидации формы (категория: state)
+declare -g TUI_APP_FORM_VALIDATE=""
+# @global TUI_APP_FORM_ERR — Tui: form validation error message shown in the modal (category: state)
+# @global TUI_APP_FORM_ERR — Tui: сообщение об ошибке валидации, показывается в модалке (категория: state)
+declare -g TUI_APP_FORM_ERR=""
 # @global TUI_APP_INPUT — Tui: input modal buffer (category: state)
 # @global TUI_APP_INPUT — Tui: буфер ввода модалки (категория: state)
 declare -g TUI_APP_INPUT=""
@@ -191,6 +221,13 @@ tui::app::__reset() {
     TUI_APP_PICKER_FILTER=""
     TUI_APP_PICKER_FILTER_MODE=0
     TUI_APP_PICKER_CURSOR=0
+    TUI_APP_FORM_FIELDS=()
+    TUI_APP_FORM_VALUES=()
+    TUI_APP_FORM_CURSOR=0
+    TUI_APP_FORM_SCROLL=0
+    TUI_APP_FORM_ICOL=0
+    TUI_APP_FORM_VALIDATE=""
+    TUI_APP_FORM_ERR=""
     TUI_APP_TABLE_HEADS=()
     TUI_APP_TABLE_ROWS=()
     TUI_APP_TABLE_CMD=()
@@ -407,6 +444,148 @@ tui::app::picker_modal() {
     return "${E_SUCCESS:-0}"
 }
 
+# @description Open a form modal. Fields are declared as "type:name:label"
+# @description or "type:name:label:extra" strings:
+# @description   text:name:label[:initial]  — single-line text;
+# @description   password:name:label[:init] — text shown as asterisks;
+# @description   select:name:label:a,b,c    — choose one of a/b/c (initial = first);
+# @description   checkbox:name:label        — toggled with space (initial = off).
+# @description TAB/UP/DOWN move between fields; in a text field LEFT/RIGHT
+# @description move the caret, HOME/END jump to its ends; in a select LEFT/RIGHT
+# @description cycle options; space toggles a checkbox. ENTER validates (see
+# @description tui::app::form::validate) and submits: the callback receives
+# @description name=value pairs in field order; ESC cancels. Field values stay
+# @description readable with tui::app::form::value after the modal closes.
+# @description Открыть модалку формы. Поля объявляются строками
+# @description "type:name:label" или "type:name:label:extra":
+# @description   text:name:label[:initial]  — строка в одну строку;
+# @description   password:name:label[:init] — текст, отображаемый звёздочками;
+# @description   select:name:label:a,b,c    — выбор одного из a/b/c (начальное — первое);
+# @description   checkbox:name:label        — переключается пробелом (начальное — выкл).
+# @description TAB/UP/DOWN переключают поля; в текстовом поле LEFT/RIGHT двигают
+# @description каретку, HOME/END — в начало/конец; в select LEFT/RIGHT перебирают
+# @description варианты; пробел переключает checkbox. ENTER проверяет (см.
+# @description tui::app::form::validate) и отправляет: колбэк получает пары
+# @description name=value в порядке полей; ESC отменяет. Значения полей доступны
+# @description через tui::app::form::value и после закрытия модалки.
+# @param $1 title, $2 submit callback, $3 [cancel callback, only if it names an
+# @param existing function], $4.. field specs
+tui::app::form() {
+    local -r title="${1:?form title required}" submit="${2:?submit callback required}"
+    # Третий аргумент — колбэк отмены, только если это имя существующей
+    # функции; иначе это первое описание поля (см. док-блок).
+    # The third argument is the cancel callback only when it names an
+    # existing function; otherwise it is the first field spec (see docblock).
+    local cancel=""
+    if [[ -n "${3-}" ]] && is::function "${3-}"; then
+        cancel="$3"
+        if (( $# > 3 )); then shift 3; else shift $#; fi
+    else
+        shift 2
+    fi
+    TUI_APP_FORM_FIELDS=()
+    TUI_APP_FORM_VALUES=()
+    TUI_APP_FORM_ERR=""
+    local spec type rest name label extra initial
+    while (( $# )); do
+        spec="$1"; shift
+        type="${spec%%:*}"
+        rest="${spec#*:}"
+        name="${rest%%:*}"
+        rest="${rest#*:}"
+        if [[ "${spec}" == *:*:*:* ]]; then
+            label="${rest%%:*}"
+            extra="${rest#*:}"
+        else
+            label="${rest}"
+            extra=""
+        fi
+        if [[ -z "${name}" ]]; then
+            log::warn "tui::app::form: field \"$spec\" has no name, skipped"
+            continue
+        fi
+        case "${type}" in
+            text|password)
+                TUI_APP_FORM_VALUES["${name}"]="${extra}"
+                ;;
+            select)
+                local -a opts=()
+                IFS=',' read -ra opts <<< "${extra}"
+                TUI_APP_FORM_VALUES["${name}"]="${opts[0]:-}"
+                ;;
+            checkbox)
+                TUI_APP_FORM_VALUES["${name}"]="0"
+                ;;
+            *)
+                log::warn "tui::app::form: unknown field type \"${type}\" in \"$spec\", skipped"
+                continue
+                ;;
+        esac
+        TUI_APP_FORM_FIELDS+=("${type}"$'\x1f'"${name}"$'\x1f'"${label}"$'\x1f'"${extra}")
+    done
+    TUI_APP_MODAL="form"
+    TUI_APP_MODAL_TITLE="${title}"
+    TUI_APP_MODAL_SUBMIT="${submit}"
+    TUI_APP_MODAL_CANCEL="${cancel}"
+    TUI_APP_FORM_CURSOR=0
+    TUI_APP_FORM_SCROLL=0
+    TUI_APP_FORM_ICOL=0
+    return "${E_SUCCESS:-0}"
+}
+
+# @description Read a form field value (works while the form modal is open and
+# @description after it closes, until the next tui::app::form call or __reset).
+# @description Прочитать значение поля формы (работает, пока модалка открыта,
+# @description и после её закрытия, до следующего вызова tui::app::form или
+# @description __reset).
+# @param $1 field name
+tui::app::form::value() {
+    local -r name="${1:?field name required}"
+    printf '%s' "${TUI_APP_FORM_VALUES["${name}"]-}"
+    return "${E_SUCCESS:-0}"
+}
+
+# @description Set a form field value by name (use before or while the form is
+# @description open; the field must be declared by tui::app::form).
+# @description Задать значение поля формы по имени (до открытия или пока форма
+# @description открыта; поле должно быть объявлено в tui::app::form).
+# @param $1 field name, $2 value
+tui::app::form::set() {
+    local -r name="${1:?field name required}" value="${2-}"
+    local f fname
+    local -a fparts=()
+    local found=0
+    for f in "${TUI_APP_FORM_FIELDS[@]}"; do
+        IFS=$'\x1f' read -ra fparts <<< "${f}"
+        fname="${fparts[1]:-}"
+        if [[ "${fname}" == "${name}" ]]; then
+            found=1
+            break
+        fi
+    done
+    if (( found == 0 )); then
+        log::warn "tui::app::form::set: unknown field \"${name}\", declare it with tui::app::form first"
+        return "${E_BAD_ARG:-1}"
+    fi
+    TUI_APP_FORM_VALUES["${name}"]="${value}"
+    return "${E_SUCCESS:-0}"
+}
+
+# @description Set the form validation callback. It runs on ENTER with no
+# @description arguments; a zero exit status accepts the form, non-zero keeps
+# @description it open and shows TUI_APP_FORM_ERR (the callback may set it to a
+# @description custom message; default: "validation failed").
+# @description Задать колбэк валидации формы. Вызывается на ENTER без
+# @description аргументов; нулевой код возврата принимает форму, ненулевой
+# @description оставляет форму открытой и показывает TUI_APP_FORM_ERR (колбэк
+# @description может задать его в своё сообщение; по умолчанию "validation
+# @description failed").
+# @param $1 callback name
+tui::app::form::validate() {
+    TUI_APP_FORM_VALIDATE="${1:?callback required}"
+    return "${E_SUCCESS:-0}"
+}
+
 # @description Declare a table widget inside a window. The table creates a
 #   window (box + focus), so TAB/ENTER and focus navigation work as usual.
 #   Columns are optional arguments; without them the table has a single
@@ -509,6 +688,7 @@ tui::app::close_modal() {
     TUI_APP_PICKER_FILTER=""
     TUI_APP_PICKER_FILTER_MODE=0
     TUI_APP_PICKER_CURSOR=0
+    TUI_APP_FORM_ERR=""
     return "${E_SUCCESS:-0}"
 }
 
@@ -640,6 +820,76 @@ tui::app::__draw_modal() {
                 fi
                 tui::put "${r}" $(( TUI_CENTER_X + 3 )) "${mark}${text}" "${rst}"
             done
+            ;;
+        form)
+            # Height: top border + a spacer row + one row per visible field +
+            #   optional error row + bottom border, clamped like the picker
+            #   (fh <= TUI_LINES - 2 so the statusbar stays visible).
+            # Высота: верхняя рамка + строка-отступ + по строке на видимое
+            #   поле + строка ошибки (опционально) + нижняя рамка, с зажимом
+            #   как у picker'а (fh <= TUI_LINES - 2, статус-бар виден).
+            local -i i r fh vis err_row=0
+            local ftype fname flabel fextra line rst mark
+            local -a fp=()
+            [[ -n "${TUI_APP_FORM_ERR}" ]] && err_row=1
+            vis=$(( TUI_LINES - 6 ))
+            (( vis < 1 )) && vis=1
+            (( ${#TUI_APP_FORM_FIELDS[@]} < vis )) && vis=${#TUI_APP_FORM_FIELDS[@]}
+            fh=$(( vis + 3 + err_row ))
+            if (( fh > TUI_LINES - 2 )); then
+                vis=$(( TUI_LINES - 5 - err_row ))
+                (( vis < 1 )) && vis=1
+                fh=$(( vis + 3 + err_row ))
+            fi
+            # Прокрутка к сфокусированному полю / Scroll to the focused field
+            if (( TUI_APP_FORM_CURSOR < TUI_APP_FORM_SCROLL )); then
+                TUI_APP_FORM_SCROLL="${TUI_APP_FORM_CURSOR}"
+            elif (( TUI_APP_FORM_CURSOR >= TUI_APP_FORM_SCROLL + vis )); then
+                TUI_APP_FORM_SCROLL=$(( TUI_APP_FORM_CURSOR - vis + 1 ))
+            fi
+            (( TUI_APP_FORM_SCROLL < 0 )) && TUI_APP_FORM_SCROLL=0
+            tui::center 56 "${fh}"
+            tui::box "${TUI_CENTER_Y}" "${TUI_CENTER_X}" 56 "${fh}" \
+                "${TUI_APP_MODAL_TITLE}" "${st}"
+            for (( i = TUI_APP_FORM_SCROLL; i < ${#TUI_APP_FORM_FIELDS[@]}; i++ )); do
+                (( i - TUI_APP_FORM_SCROLL >= vis )) && break
+                r=$(( TUI_CENTER_Y + 2 + i - TUI_APP_FORM_SCROLL ))
+                IFS=$'\x1f' read -ra fp <<< "${TUI_APP_FORM_FIELDS[${i}]}"
+                ftype="${fp[0]:-text}" fname="${fp[1]:-}" \
+                    flabel="${fp[2]:-}" fextra="${fp[3]:-}"
+                line="${TUI_APP_FORM_VALUES[${fname}]:-}"
+                case "${ftype}" in
+                    password)
+                        line="$(printf '%*s' "${#line}" '' | tr ' ' '*')"
+                        ;;
+                    select)
+                        line="◂ ${line} ▸"
+                        ;;
+                    checkbox)
+                        if [[ "${TUI_APP_FORM_VALUES[${fname}]:-}" == "1" ]]; then
+                            line="[x] ${flabel}"
+                        else
+                            line="[ ] ${flabel}"
+                        fi
+                        ;;
+                    *)
+                        line="${flabel}: ${line}"
+                        ;;
+                esac
+                if (( i == TUI_APP_FORM_CURSOR )); then
+                    rst="$(tui::theme::get sel)"
+                    mark="▸ "
+                else
+                    rst=""
+                    mark="  "
+                fi
+                tui::put "${r}" $(( TUI_CENTER_X + 2 )) \
+                    "${mark}${line:0:52}" "${rst}"
+            done
+            if (( err_row )); then
+                tui::put $(( TUI_CENTER_Y + fh - 2 )) $(( TUI_CENTER_X + 2 )) \
+                    "${TUI_APP_FORM_ERR:0:52}" "$(tui::theme::get err)"
+            fi
             ;;
     esac
     return 0
@@ -821,6 +1071,164 @@ tui::app::__key_picker() {
         ESC|q|Q|й|Й)
             tui::app::close_modal
             is::not_empty "${TUI_APP_MODAL_CANCEL}" && "${TUI_APP_MODAL_CANCEL}"
+            ;;
+    esac
+    return 0
+}
+
+# @private
+# @description Key handling for the form modal: TAB/BTAB/UP/DOWN move between
+#   fields (wrapping); select fields cycle options with UP/DOWN/LEFT/RIGHT;
+#   checkboxes toggle with space (LEFT sets off, RIGHT sets on); text and
+#   password fields insert printable keys at the caret, BACKSPACE deletes,
+#   LEFT/RIGHT/HOME/END move the caret. ENTER validates and submits
+#   name=value pairs, ESC cancels. Any field edit clears the error message.
+# @description Обработка клавиш модалки формы: TAB/BTAB/UP/DOWN переключают
+#   поля (по кругу); select перебирает варианты UP/DOWN/LEFT/RIGHT; checkbox
+#   переключается пробелом (LEFT снимает, RIGHT ставит); текстовые поля и
+#   password вводят печатаемые клавиши в позицию каретки, BACKSPACE удаляет,
+#   LEFT/RIGHT/HOME/END двигают каретку. ENTER проверяет и отправляет пары
+#   name=value, ESC отменяет. Любое редактирование поля очищает ошибку.
+tui::app::__key_form() {
+    local -i n=${#TUI_APP_FORM_FIELDS[@]}
+    if (( n == 0 )); then
+        tui::app::close_modal
+        return 0
+    fi
+    local -a fp=()
+    IFS=$'\x1f' read -ra fp <<< "${TUI_APP_FORM_FIELDS[${TUI_APP_FORM_CURSOR}]}"
+    local ftype="${fp[0]:-text}" fname="${fp[1]:-}" fextra="${fp[3]:-}"
+    local val="${TUI_APP_FORM_VALUES[${fname}]:-}"
+
+    case "${TUI_KEY}" in
+        TAB)
+            TUI_APP_FORM_CURSOR=$(( (TUI_APP_FORM_CURSOR + 1) % n ))
+            TUI_APP_FORM_ICOL=0
+            TUI_APP_FORM_ERR=""
+            ;;
+        BTAB)
+            TUI_APP_FORM_CURSOR=$(( (TUI_APP_FORM_CURSOR + n - 1) % n ))
+            TUI_APP_FORM_ICOL=0
+            TUI_APP_FORM_ERR=""
+            ;;
+        UP|DOWN)
+            if [[ "${ftype}" == "select" ]]; then
+                local -a opts=()
+                IFS=',' read -ra opts <<< "${fextra}"
+                if (( ${#opts[@]} > 0 )); then
+                    local -i oi=0 i
+                    for (( i = 0; i < ${#opts[@]}; i++ )); do
+                        [[ "${opts[i]}" == "${val}" ]] && oi="${i}"
+                    done
+                    if [[ "${TUI_KEY}" == "UP" ]]; then
+                        oi=$(( (oi + ${#opts[@]} - 1) % ${#opts[@]} ))
+                    else
+                        oi=$(( (oi + 1) % ${#opts[@]} ))
+                    fi
+                    TUI_APP_FORM_VALUES["${fname}"]="${opts[oi]}"
+                fi
+            elif [[ "${TUI_KEY}" == "UP" ]]; then
+                TUI_APP_FORM_CURSOR=$(( (TUI_APP_FORM_CURSOR + n - 1) % n ))
+                TUI_APP_FORM_ICOL=0
+            else
+                TUI_APP_FORM_CURSOR=$(( (TUI_APP_FORM_CURSOR + 1) % n ))
+                TUI_APP_FORM_ICOL=0
+            fi
+            TUI_APP_FORM_ERR=""
+            ;;
+        LEFT|RIGHT)
+            if [[ "${ftype}" == "select" ]]; then
+                local -a opts=()
+                IFS=',' read -ra opts <<< "${fextra}"
+                if (( ${#opts[@]} > 0 )); then
+                    local -i oi=0 i
+                    for (( i = 0; i < ${#opts[@]}; i++ )); do
+                        [[ "${opts[i]}" == "${val}" ]] && oi="${i}"
+                    done
+                    if [[ "${TUI_KEY}" == "LEFT" ]]; then
+                        oi=$(( (oi + ${#opts[@]} - 1) % ${#opts[@]} ))
+                    else
+                        oi=$(( (oi + 1) % ${#opts[@]} ))
+                    fi
+                    TUI_APP_FORM_VALUES["${fname}"]="${opts[oi]}"
+                fi
+            elif [[ "${ftype}" == "checkbox" ]]; then
+                if [[ "${TUI_KEY}" == "LEFT" ]]; then
+                    TUI_APP_FORM_VALUES["${fname}"]="0"
+                else
+                    TUI_APP_FORM_VALUES["${fname}"]="1"
+                fi
+            else
+                if [[ "${TUI_KEY}" == "LEFT" ]]; then
+                    (( TUI_APP_FORM_ICOL > 0 )) && TUI_APP_FORM_ICOL=$(( TUI_APP_FORM_ICOL - 1 ))
+                elif (( TUI_APP_FORM_ICOL < ${#val} )); then
+                    TUI_APP_FORM_ICOL=$(( TUI_APP_FORM_ICOL + 1 ))
+                fi
+            fi
+            TUI_APP_FORM_ERR=""
+            ;;
+        HOME)
+            TUI_APP_FORM_ICOL=0
+            TUI_APP_FORM_ERR=""
+            ;;
+        END)
+            TUI_APP_FORM_ICOL=${#val}
+            TUI_APP_FORM_ERR=""
+            ;;
+        ' ')
+            if [[ "${ftype}" == "checkbox" ]]; then
+                if [[ "${val}" == "1" ]]; then
+                    TUI_APP_FORM_VALUES["${fname}"]="0"
+                else
+                    TUI_APP_FORM_VALUES["${fname}"]="1"
+                fi
+            else
+                val="${val:0:TUI_APP_FORM_ICOL} ${val:TUI_APP_FORM_ICOL}"
+                TUI_APP_FORM_VALUES["${fname}"]="${val}"
+                TUI_APP_FORM_ICOL=$(( TUI_APP_FORM_ICOL + 1 ))
+            fi
+            TUI_APP_FORM_ERR=""
+            ;;
+        BACKSPACE)
+            if [[ "${ftype}" == "text" || "${ftype}" == "password" ]] \
+                && (( TUI_APP_FORM_ICOL > 0 )); then
+                val="${val:0:TUI_APP_FORM_ICOL-1}${val:TUI_APP_FORM_ICOL}"
+                TUI_APP_FORM_VALUES["${fname}"]="${val}"
+                TUI_APP_FORM_ICOL=$(( TUI_APP_FORM_ICOL - 1 ))
+            fi
+            TUI_APP_FORM_ERR=""
+            ;;
+        ENTER)
+            TUI_APP_FORM_ERR=""
+            if is::not_empty "${TUI_APP_FORM_VALIDATE}"; then
+                if ! "${TUI_APP_FORM_VALIDATE}"; then
+                    [[ -z "${TUI_APP_FORM_ERR}" ]] && TUI_APP_FORM_ERR="validation failed"
+                    return 0
+                fi
+            fi
+            local -a pairs=()
+            local f
+            for f in "${TUI_APP_FORM_FIELDS[@]}"; do
+                IFS=$'\x1f' read -ra fp <<< "${f}"
+                pairs+=("${fp[1]:-}=${TUI_APP_FORM_VALUES[${fp[1]:-}]:-}")
+            done
+            tui::app::close_modal
+            "${TUI_APP_MODAL_SUBMIT}" ${pairs[@]+"${pairs[@]}"}
+            ;;
+        ESC)
+            tui::app::close_modal
+            is::not_empty "${TUI_APP_MODAL_CANCEL}" && "${TUI_APP_MODAL_CANCEL}"
+            ;;
+        *)
+            # Печатаемый символ — в текст или пароль
+            # Printable character — into a text or password field
+            if [[ "${ftype}" == "text" || "${ftype}" == "password" ]] \
+                && (( ${#TUI_KEY} == 1 )); then
+                val="${val:0:TUI_APP_FORM_ICOL}${TUI_KEY}${val:TUI_APP_FORM_ICOL}"
+                TUI_APP_FORM_VALUES["${fname}"]="${val}"
+                TUI_APP_FORM_ICOL=$(( TUI_APP_FORM_ICOL + 1 ))
+                TUI_APP_FORM_ERR=""
+            fi
             ;;
     esac
     return 0
@@ -1120,6 +1528,10 @@ tui::app::key() {
             ;;
         picker)
             tui::app::__key_picker
+            return 0
+            ;;
+        form)
+            tui::app::__key_form
             return 0
             ;;
     esac

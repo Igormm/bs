@@ -424,6 +424,302 @@ test_picker_filter_mode_keys() {
     testframework::assert_equal "" "${TUI_APP_PICKER_FILTER}" "ENTER is not typed into the filter"
 }
 
+declare -g TEST_FORM_ARGS=""
+
+test_form_submit() {
+    local IFS=' '
+    TEST_FIRED="yes"
+    TEST_FORM_ARGS="$*"
+}
+
+test_form_validate_ok() {
+    return 0
+}
+
+test_form_validate_fail_custom() {
+    TUI_APP_FORM_ERR="name too short"
+    return 1
+}
+
+test_form_validate_fail_default() {
+    return 1
+}
+
+test_form_register() {
+    tui::app::__reset
+    tui::app::form "New task" test_form_submit test_cb \
+        "text:name:Task" \
+        "password:pass:Secret:hunter2" \
+        "select:prio:Prio:low,high" \
+        "checkbox:notify:Notify"
+
+    testframework::assert_equal "form" "${TUI_APP_MODAL}" "form modal opens"
+    testframework::assert_equal "4" "${#TUI_APP_FORM_FIELDS[@]}" "four fields stored"
+    testframework::assert_equal $'text\x1fname\x1fTask\x1f' "${TUI_APP_FORM_FIELDS[0]}" \
+        "field record: type, name, label, extra"
+    testframework::assert_equal "" "${TUI_APP_FORM_VALUES[name]}" "text starts empty"
+    testframework::assert_equal "hunter2" "${TUI_APP_FORM_VALUES[pass]}" "password initial value"
+    testframework::assert_equal "low" "${TUI_APP_FORM_VALUES[prio]}" "select starts at the first option"
+    testframework::assert_equal "0" "${TUI_APP_FORM_VALUES[notify]}" "checkbox starts off"
+    testframework::assert_equal "0" "${TUI_APP_FORM_CURSOR}" "cursor starts at the first field"
+
+    # Битые спеки пропускаются с предупреждением
+    # Bad specs are skipped with a warning
+    tui::app::form "T" test_form_submit "text::NoName" "widget:x:Why" "text:ok:Ok"
+    testframework::assert_equal "1" "${#TUI_APP_FORM_FIELDS[@]}" "nameless and unknown-type fields are skipped"
+    testframework::assert_equal $'text\x1fok\x1fOk\x1f' "${TUI_APP_FORM_FIELDS[0]}" \
+        "valid field survives"
+}
+
+test_form_navigation() {
+    tui::app::__reset
+    tui::app::form "T" test_form_submit "text:a:A" "text:b:B" "text:c:C"
+
+    tui::app::key TAB
+    testframework::assert_equal "1" "${TUI_APP_FORM_CURSOR}" "TAB moves to the next field"
+    tui::app::key TAB
+    tui::app::key TAB
+    testframework::assert_equal "0" "${TUI_APP_FORM_CURSOR}" "TAB wraps around"
+    tui::app::key BTAB
+    testframework::assert_equal "2" "${TUI_APP_FORM_CURSOR}" "BTAB wraps backwards"
+
+    # UP/DOWN ходят по полям не-select типа
+    # UP/DOWN walk non-select fields
+    tui::app::key UP
+    testframework::assert_equal "1" "${TUI_APP_FORM_CURSOR}" "UP moves to the previous field"
+    tui::app::key DOWN
+    testframework::assert_equal "2" "${TUI_APP_FORM_CURSOR}" "DOWN moves to the next field"
+
+    # В select UP/DOWN перебирают варианты, а не поля
+    # In a select, UP/DOWN cycle options instead of fields
+    tui::app::form "T" test_form_submit "select:p:P:a,b,c"
+    tui::app::key DOWN
+    testframework::assert_equal "b" "${TUI_APP_FORM_VALUES[p]}" "DOWN cycles the select option"
+    testframework::assert_equal "0" "${TUI_APP_FORM_CURSOR}" "select keys do not move the field cursor"
+    tui::app::key UP
+    tui::app::key UP
+    testframework::assert_equal "c" "${TUI_APP_FORM_VALUES[p]}" "UP cycles the select option backwards"
+}
+
+test_form_text_editing() {
+    tui::app::__reset
+    tui::app::form "T" test_form_submit "text:t:Text"
+
+    tui::app::key a
+    tui::app::key b
+    testframework::assert_equal "ab" "${TUI_APP_FORM_VALUES[t]}" "printable chars are inserted"
+    testframework::assert_equal "2" "${TUI_APP_FORM_ICOL}" "caret follows the inserted chars"
+
+    tui::app::key LEFT
+    testframework::assert_equal "1" "${TUI_APP_FORM_ICOL}" "LEFT moves the caret left"
+    tui::app::key X
+    testframework::assert_equal "aXb" "${TUI_APP_FORM_VALUES[t]}" "char is inserted at the caret"
+    tui::app::key RIGHT
+    tui::app::key END
+    testframework::assert_equal "3" "${TUI_APP_FORM_ICOL}" "END jumps to the end of the value"
+    tui::app::key Z
+    testframework::assert_equal "aXbZ" "${TUI_APP_FORM_VALUES[t]}" "char appended after END"
+
+    tui::app::key HOME
+    testframework::assert_equal "0" "${TUI_APP_FORM_ICOL}" "HOME jumps to the start"
+    tui::app::key BACKSPACE
+    testframework::assert_equal "0" "${TUI_APP_FORM_ICOL}" "BACKSPACE at column 0 is a no-op"
+    testframework::assert_equal "aXbZ" "${TUI_APP_FORM_VALUES[t]}" "value unchanged at column 0"
+
+    tui::app::key END
+    tui::app::key BACKSPACE
+    testframework::assert_equal "aXb" "${TUI_APP_FORM_VALUES[t]}" "BACKSPACE deletes before the caret"
+    testframework::assert_equal "3" "${TUI_APP_FORM_ICOL}" "caret moves left after BACKSPACE"
+
+    # Правее длины значения каретка не уходит
+    # The caret never passes the value length
+    tui::app::key RIGHT
+    testframework::assert_equal "3" "${TUI_APP_FORM_ICOL}" "RIGHT clamps at the value end"
+}
+
+test_form_select_and_checkbox() {
+    tui::app::__reset
+    tui::app::form "T" test_form_submit "select:p:P:a,b" "checkbox:c:C"
+
+    tui::app::key RIGHT
+    testframework::assert_equal "b" "${TUI_APP_FORM_VALUES[p]}" "RIGHT cycles the select forward"
+    tui::app::key RIGHT
+    testframework::assert_equal "a" "${TUI_APP_FORM_VALUES[p]}" "select cycles around"
+    tui::app::key LEFT
+    testframework::assert_equal "b" "${TUI_APP_FORM_VALUES[p]}" "LEFT cycles the select backward"
+
+    tui::app::key TAB
+    testframework::assert_equal "1" "${TUI_APP_FORM_CURSOR}" "TAB leaves the select"
+    tui::app::key ' '
+    testframework::assert_equal "1" "${TUI_APP_FORM_VALUES[c]}" "space turns the checkbox on"
+    tui::app::key ' '
+    testframework::assert_equal "0" "${TUI_APP_FORM_VALUES[c]}" "space turns the checkbox off"
+    tui::app::key RIGHT
+    testframework::assert_equal "1" "${TUI_APP_FORM_VALUES[c]}" "RIGHT sets a checkbox to on"
+    tui::app::key LEFT
+    testframework::assert_equal "0" "${TUI_APP_FORM_VALUES[c]}" "LEFT sets a checkbox to off"
+
+    # q в форме не выходит из приложения и не печатается в не-текст
+    # q in a form neither quits nor types into non-text fields
+    tui::app::key q
+    testframework::assert_equal "0" "${TUI_APP_STOP}" "q does not quit while the form is open"
+    testframework::assert_equal "form" "${TUI_APP_MODAL}" "q does not close the form"
+    testframework::assert_equal "0" "${TUI_APP_FORM_VALUES[c]}" "q is ignored by a checkbox"
+}
+
+test_form_submit_and_values() {
+    tui::app::__reset
+    tui::app::form "T" test_form_submit test_cb "text:a:A" "text:b:B"
+
+    TEST_FIRED=""
+    TEST_FORM_ARGS=""
+    tui::app::key x
+    tui::app::key TAB
+    tui::app::key z
+    tui::app::key ENTER
+    testframework::assert_equal "yes" "${TEST_FIRED}" "ENTER submits the form"
+    testframework::assert_equal "a=x b=z" "${TEST_FORM_ARGS}" "submit receives name=value pairs in field order"
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "form modal closed after submit"
+
+    # Значения читаются и после закрытия
+    # Values stay readable after the modal closes
+    testframework::assert_equal "x" "$(tui::app::form::value a)" "form::value works after submit"
+    testframework::assert_equal "z" "$(tui::app::form::value b)" "form::value reads the typed value"
+
+    # form::set задаёт значение объявленного поля
+    # form::set assigns a declared field value
+    tui::app::form::set a "new"
+    testframework::assert_equal "new" "$(tui::app::form::value a)" "form::set updates the value"
+
+    # Неизвестное поле — ошибка с предупреждением
+    # Unknown field is an error with a warning
+    local rc=0
+    tui::app::form::set nope v || rc=$?
+    testframework::assert_true '"${rc}" != "0"' "form::set on an unknown field fails"
+
+    # Следующий вызов формы очищает старые значения
+    # The next form call clears previous values
+    tui::app::form "T2" test_form_submit "text:q:Q"
+    testframework::assert_equal "" "$(tui::app::form::value a)" "old values are gone after a new form"
+    tui::app::__reset
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "__reset clears the modal"
+    testframework::assert_equal "0" "${#TUI_APP_FORM_FIELDS[@]}" "__reset clears the fields"
+}
+
+test_form_cancel() {
+    tui::app::__reset
+    tui::app::form "T" test_form_submit test_cb "text:a:A"
+
+    TEST_FIRED=""
+    TEST_FORM_ARGS=""
+    tui::app::key ESC
+    testframework::assert_equal "yes" "${TEST_FIRED}" "ESC runs the cancel callback"
+    testframework::assert_equal "" "${TEST_FORM_ARGS}" "cancel does not submit values"
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "form modal closed after cancel"
+}
+
+test_form_validation() {
+    tui::app::__reset
+    tui::app::form "T" test_form_submit "text:a:A"
+    tui::app::form::validate test_form_validate_fail_custom
+
+    TEST_FIRED=""
+    tui::app::key ENTER
+    testframework::assert_equal "" "${TEST_FIRED}" "a failing validation does not submit"
+    testframework::assert_equal "form" "${TUI_APP_MODAL}" "the form stays open on validation failure"
+    testframework::assert_equal "name too short" "${TUI_APP_FORM_ERR}" "the callback message is shown"
+
+    # Любая правка поля убирает ошибку
+    # Any field edit clears the error
+    tui::app::key x
+    testframework::assert_equal "" "${TUI_APP_FORM_ERR}" "editing a field clears the error"
+
+    # Колбэк без своего сообщения — дефолтный текст
+    # A callback without its own message gets the default text
+    tui::app::form::validate test_form_validate_fail_default
+    tui::app::key ENTER
+    testframework::assert_equal "validation failed" "${TUI_APP_FORM_ERR}" "default error message"
+
+    # Валидная валидация принимает форму
+    # A passing validation accepts the form
+    tui::app::form::validate test_form_validate_ok
+    TEST_FIRED=""
+    tui::app::key ENTER
+    testframework::assert_equal "yes" "${TEST_FIRED}" "passing validation submits the form"
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "form closed after a passing validation"
+
+    # Без колбэка валидации ENTER принимает сразу
+    # Without a validation callback, ENTER accepts immediately
+    tui::app::__reset
+    tui::app::form "T" test_form_submit "text:a:A"
+    testframework::assert_equal "" "${TUI_APP_FORM_VALIDATE}" "no validation callback by default"
+    TEST_FIRED=""
+    tui::app::key ENTER
+    testframework::assert_equal "yes" "${TEST_FIRED}" "ENTER submits without validation"
+}
+
+test_form_draw() {
+    test_app_setup_draw
+    tui::app::form "New" test_form_submit \
+        "text:name:Task:hi" \
+        "password:pass:Secret:abc" \
+        "select:p:P:a,b" \
+        "checkbox:c:Notify"
+    tui::app::__draw_modal
+
+    # Тестовый экран 60x8: 4 поля → vis=2, fh=5, центр (Y=1, X=2) в
+    # 1-основанных координатах; put-строки 3 и 4 → cell-строки 2 и 3,
+    # контент с cell-колонки 3 (mark «▸ » занитает колонки 3–4)
+    # Test screen 60x8: 4 fields → vis=2, fh=5, centre (Y=1, X=2) in
+    # 1-based coords; put rows 3 and 4 → cell rows 2 and 3, content
+    # starts at cell column 3 (the «▸ » mark takes columns 3–4)
+    testframework::assert_equal "1" "${TUI_CENTER_Y}" "modal vertically centred"
+    testframework::assert_equal "2" "${TUI_CENTER_X}" "modal horizontally centred"
+
+    # Focused-поле: «▸ Task: hi» на cell-строке 2
+    testframework::assert_equal "▸" "$(tui::cell 2 3)" "focused field mark"
+    testframework::assert_equal "T" "$(tui::cell 2 5)" "field label drawn"
+    testframework::assert_equal "h" "$(tui::cell 2 11)" "field value drawn"
+
+    # Пароль — звёздочки той же длины, без метки
+    # Password shown as same-length asterisks, without the label
+    testframework::assert_equal "*" "$(tui::cell 3 5)" "password masked"
+    testframework::assert_equal "*" "$(tui::cell 3 7)" "password mask length matches the value"
+    testframework::assert_equal " " "$(tui::cell 3 8)" "password mask does not leak the value"
+
+    #TAB×2 → focus на select; скролл подтягивает его на cell-строку 3.
+    #Focused-поле рисуется как «▸ ◂ a ▸»: mark — cell-колонки 3–4
+    #TAB×2 → focus on the select; scroll pulls it onto cell row 3.
+    #A focused field draws «▸ ◂ a ▸»: the mark takes cell columns 3–4
+    tui::app::key TAB
+    tui::app::key TAB
+    tui::app::__draw_modal
+    testframework::assert_equal "1" "${TUI_APP_FORM_SCROLL}" "scroll follows the focused field"
+    testframework::assert_equal "◂" "$(tui::cell 3 5)" "select arrow drawn"
+    testframework::assert_equal "a" "$(tui::cell 3 7)" "select value drawn"
+
+    #TAB → focus на checkbox; скролл=2; «▸ [ ] Notify» на cell-строке 3
+    #TAB → focus on the checkbox; scroll=2; «▸ [ ] Notify» on cell row 3
+    tui::app::key TAB
+    tui::app::__draw_modal
+    testframework::assert_equal "2" "${TUI_APP_FORM_SCROLL}" "scroll keeps the focused field visible"
+    testframework::assert_equal "[" "$(tui::cell 3 5)" "checkbox box drawn"
+    testframework::assert_equal "]" "$(tui::cell 3 7)" "checkbox box closed"
+    tui::app::key ' '
+    tui::app::__draw_modal
+    testframework::assert_equal "x" "$(tui::cell 3 6)" "checked checkbox drawn"
+
+    # Строка ошибки — в теме err
+    # Error line uses the err theme
+    tui::app::__reset
+    tui::app::form "T" test_form_submit "text:a:A"
+    TUI_APP_FORM_ERR="boom"
+    tui::app::__draw_modal
+    testframework::assert_equal "b" "$(tui::cell 3 3)" "error message drawn"
+    testframework::assert_equal "$(tui::theme::get err)" "$(tui::cell_style 3 3)" \
+        "error message uses the err theme"
+}
+
 declare -g TEST_TABLE_ARGS=""
 
 test_table_pick() {
@@ -630,6 +926,16 @@ main() {
     test_picker_modal
     test_picker_modal_empty_and_cancel
     test_picker_filter_mode_keys
+
+    testframework::section "Form modal / Модалка формы"
+    test_form_register
+    test_form_navigation
+    test_form_text_editing
+    test_form_select_and_checkbox
+    test_form_submit_and_values
+    test_form_cancel
+    test_form_validation
+    test_form_draw
 
     testframework::section "Table / Таблица"
     test_table_register
