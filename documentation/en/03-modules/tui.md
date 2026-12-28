@@ -113,7 +113,7 @@ the declaration order.
 ```bash
 tui::panel::define side "Files" 2 2 40 20      # id, [title], [R C W H], [style]
 tui::panel::define main "Preview" 2 44 80 20
-tui::panel::content side tui_demo::draw_side   # callback receives the inner «R C W H»
+tui::panel::content side draw_side             # callback receives the inner «R C W H»
 tui::panel::focus main
 tui::panel::next                               # cyclically forward
 tui::panel::prev                               # cyclically backward

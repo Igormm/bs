@@ -112,7 +112,7 @@ tui::layout::fit    f "18 76 8 4"               # вписать в экран (
 ```bash
 tui::panel::define side "Файлы" 2 2 40 20      # id, [title], [R C W H], [style]
 tui::panel::define main "Просмотр" 2 44 80 20
-tui::panel::content side tui_demo::draw_side   # колбэк получает «R C W H» внутренний
+tui::panel::content side draw_side             # колбэк получает «R C W H» внутренний
 tui::panel::focus main
 tui::panel::next                               # циклически вперёд
 tui::panel::prev                               # циклически назад
