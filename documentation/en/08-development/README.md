@@ -86,7 +86,7 @@ modules in its registry (`bs_load_is_loaded`) and skips duplicates.
 
 Public functions are documented with `@`-annotations directly above the
 function (the hybrid style from the
-[code style guide](../../code-style-guide.md)):
+[code style guide](../code-style-guide.md)):
 
 ```bash
 # @description Check if a package is installed / Проверить, установлен ли пакет

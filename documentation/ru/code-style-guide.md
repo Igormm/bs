@@ -42,7 +42,7 @@ IFS=$'\n\t'
 
 - Скрипты `#!/usr/bin/env bs` получают строгий режим от интерпретатора:
   `bs run` включает `set -euo pipefail` **до** source вашего скрипта —
-  строка не нужна (см. [getting-started](../01-getting-started/README.md)).
+  строка не нужна (см. [getting-started](01-getting-started/README.md)).
 - Вместо рукописного `set -euo pipefail` точка входа под bs может вызвать
   `strict::enable` (`core/strict.sh`, грузится ядром автоматически): одной
   строкой — флаги по возможностям оболочки (pipefail там, где он есть),

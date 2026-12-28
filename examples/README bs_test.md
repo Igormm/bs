@@ -86,7 +86,7 @@ The script includes a fallback mechanism in case the BS framework is not install
 
 ### Что делает скрипт
 
-Скрипт [bs_test.sh](file:///home/igor/bs/example/bs_test.sh) выполняет следующие проверки:
+Скрипт [bs_test.sh](bs_test.sh) выполняет следующие проверки:
 
 1. **Версия фреймворка** - загружает модуль `core/version` и выводит версию фреймворка
 2. **Модуль логирования** - загружает модуль `core/logger` и тестирует разные типы сообщений

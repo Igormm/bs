@@ -40,7 +40,7 @@ IFS=$'\n\t'
 
 - `#!/usr/bin/env bs` scripts get strict mode from the interpreter: `bs run`
   enables `set -euo pipefail` **before** the script is sourced — no strict
-  line needed (see [getting-started](../01-getting-started/README.md)).
+  line needed (see [getting-started](01-getting-started/README.md)).
 - Instead of a hand-written `set -euo pipefail`, an entry point under bs may
   call `strict::enable` (`core/strict.sh`, auto-loaded by the kernel): one
   line gives the flags per the shell's abilities (pipefail where it exists),

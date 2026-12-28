@@ -22,5 +22,7 @@ jobs:
         run: bash .agents/skills/bs-version-bump/scripts/version.sh check
       - name: Docs code snippet validation
         run: bash tests/validatedocscode.sh
+      - name: Docs structure lint
+        run: bash tests/validatedocs.sh
       - name: Full test suite
         run: bash tests/runalltests.sh
