@@ -157,6 +157,62 @@ redefining a window/button overwrites the data without duplicating the entry.
 Callbacks (`tui::app::on`, `tui::app::bind`, modal close callbacks) are run
 as a command — pass a function name, not multi-line text.
 
+## Widgets: picker, table, form
+
+### Picker — `tui::app::picker_modal`
+
+```bash
+tui::app::picker_modal "Pick tasks" my_submit my_cancel alpha beta gamma
+```
+
+The third argument counts as the cancel callback only when it names an
+existing function; otherwise it is the first item. `SPACE` toggles the item
+under the cursor, arrows/`PGUP`/`PGDN`/`HOME`/`END` navigate the list, `/`
+enters filter mode (`ESC` clears the filter and stays in the picker), `ENTER`
+confirms — the callback receives the selected values as arguments in the
+original order; `ESC`/`q` cancel (the cancel callback runs when set).
+
+### Table — `tui::app::table`
+
+```bash
+tui::app::table t1 "Files" 2 2 60 12 name size    # columns
+tui::app::table::add t1 etc 4K
+tui::app::table::cmd t1 ls -la                    # command source (TSV)
+tui::app::on t1 row_selected                      # ENTER — the row's cells
+```
+
+While a table has focus, `UP`/`DOWN`/`PGUP`/`PGDN`/`HOME`/`END` move the row
+cursor (scrolling kicks in automatically), `ENTER` sends the selected row's
+cells as arguments to the callback, `F5` reloads a command-backed table.
+Explicit bindings still win. `tui::app::table::cmd` splits TSV output into
+cells; the first TSV line becomes the headers when no columns are declared.
+
+### Form — `tui::app::form`
+
+```bash
+tui::app::form::validate my_validate               # rc≠0 — keep the form open
+tui::app::form "New task" my_submit my_cancel \
+    "text:name:Name" "password:pass:Password" \
+    "select:prio:Priority:low,high" "checkbox:notify:Notify me"
+```
+
+Fields are passed as arguments after the callbacks (the third argument is the
+cancel callback only when it names an existing function). A field spec is
+`type:name:label[:extra]`, where `type` = `text`|`password`|`select`|
+`checkbox`; `extra` holds the select options or the initial value.
+`ENTER` collects `name=value` pairs and passes them to the submit callback in
+field order (the submit helper needs `local IFS=' '`); validation runs before
+the callback, and on `rc≠0` the form stays open with an error message (the
+callback may set `TUI_APP_FORM_ERR`).
+
+`TAB`/`BTAB`/`UP`/`DOWN` move between fields; in text fields `LEFT`/`RIGHT`/
+`HOME`/`END` move the caret and `SPACE` inserts a character; in a `select`,
+`LEFT`/`RIGHT` cycle the options; a `checkbox` toggles with `SPACE`. The `q`
+character is typed into text instead of quitting. `ESC` closes the form;
+field values stay readable later via `tui::app::form::value` (until the next
+`form` call). `tui::app::form::set name value` sets a field value
+(unknown field — a warning and `E_BAD_ARG`).
+
 ## Tests
 
 - Unit suites: `tests/unit/testtuiunit.sh`, `testthemeunit.sh`,
