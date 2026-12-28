@@ -26,6 +26,13 @@ test_cb_with_arg() {
     TEST_ARGS="${1}"
 }
 
+declare -g TEST_PICKER_ARGS=""
+
+test_picker_submit() {
+    TEST_FIRED="yes"
+    TEST_PICKER_ARGS="$*"
+}
+
 test_register() {
     tui::app::__reset
     tui::app::window main "Hello" 2 2 30 9
@@ -322,6 +329,95 @@ test_message_modal() {
     tui::app::message_modal "Hello" "message text"
     tui::app::key q
     testframework::assert_equal "" "${TUI_APP_MODAL}" "q closes the message modal"
+}
+
+test_picker_modal() {
+    tui::app::__reset
+    tui::app::picker_modal "Pick tasks" test_picker_submit test_cb alpha beta gamma
+
+    testframework::assert_equal "picker" "${TUI_APP_MODAL}" "picker modal opens"
+    testframework::assert_equal "3" "${#TUI_APP_PICKER_ITEMS[@]}" "items stored"
+    testframework::assert_equal "3" "${#TUI_APP_PICKER_VIEW[@]}" "full view initially"
+
+    tui::app::key DOWN
+    testframework::assert_equal "1" "${TUI_APP_PICKER_CURSOR}" "DOWN moves the cursor"
+    tui::app::key ' '
+    testframework::assert_equal "1" "${TUI_APP_PICKER_SEL[1]:-}" "space selects the item under the cursor"
+    tui::app::key ' '
+    testframework::assert_true '[[ -z "${TUI_APP_PICKER_SEL[1]:-}" ]]' "space toggles the selection off"
+
+    # Filter keeps the selection keyed by the original index
+    # Фильтр хранит выбор по исходному индексу
+    tui::app::key /
+    tui::app::key g
+    tui::app::key a
+    testframework::assert_equal "1" "${#TUI_APP_PICKER_VIEW[@]}" "filter narrows the view"
+    testframework::assert_equal "2" "${TUI_APP_PICKER_VIEW[0]}" "filtered view keeps original indices"
+    tui::app::key UP
+    testframework::assert_equal "0" "${TUI_APP_PICKER_CURSOR}" "cursor clamps into the narrowed view"
+    tui::app::key ' '
+    testframework::assert_equal "1" "${TUI_APP_PICKER_SEL[2]:-}" "space selects gamma while filtered"
+    tui::app::key BACKSPACE
+    tui::app::key BACKSPACE
+    testframework::assert_equal "3" "${#TUI_APP_PICKER_VIEW[@]}" "clearing the filter restores the view"
+    testframework::assert_equal "1" "${TUI_APP_PICKER_SEL[2]:-}" "selection survives filtering"
+
+    # ENTER submits the selected values in the original order
+    # ENTER отправляет выбранные значения в исходном порядке
+    tui::app::key ' '
+    testframework::assert_equal "1" "${TUI_APP_PICKER_SEL[0]:-}" "alpha selected at cursor 0"
+    TEST_FIRED=""
+    TEST_PICKER_ARGS=""
+    tui::app::key ENTER
+    testframework::assert_equal "yes" "${TEST_FIRED}" "ENTER submits the picker"
+    testframework::assert_equal "alpha gamma" "${TEST_PICKER_ARGS}" "submit receives values in original order"
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "picker modal closed after submit"
+}
+
+test_picker_modal_empty_and_cancel() {
+    tui::app::__reset
+    tui::app::picker_modal "Pick" test_picker_submit
+
+    testframework::assert_equal "0" "${#TUI_APP_PICKER_ITEMS[@]}" "picker accepts zero items"
+    TEST_FIRED=""
+    TEST_PICKER_ARGS=""
+    tui::app::key ENTER
+    testframework::assert_equal "yes" "${TEST_FIRED}" "ENTER with no selection still submits"
+    testframework::assert_equal "" "${TEST_PICKER_ARGS}" "empty selection submits no arguments"
+
+    tui::app::picker_modal "Pick" test_picker_submit test_cb x y
+    TEST_FIRED=""
+    tui::app::key ESC
+    testframework::assert_equal "yes" "${TEST_FIRED}" "ESC runs the cancel callback"
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "picker modal closed after cancel"
+
+    tui::app::picker_modal "Pick" test_picker_submit test_cb x y
+    TEST_FIRED=""
+    tui::app::key q
+    testframework::assert_equal "yes" "${TEST_FIRED}" "q cancels the picker instead of quitting"
+    testframework::assert_equal "0" "${TUI_APP_STOP}" "q inside the picker does not quit the app"
+}
+
+test_picker_filter_mode_keys() {
+    tui::app::__reset
+    tui::app::picker_modal "Pick" test_picker_submit test_cb alpha beta gamma
+
+    tui::app::key /
+    testframework::assert_equal "1" "${TUI_APP_PICKER_FILTER_MODE}" "/ enters filter mode"
+    tui::app::key UP
+    testframework::assert_equal "0" "${TUI_APP_PICKER_CURSOR}" "navigation keys are ignored in filter mode"
+    testframework::assert_equal "" "${TUI_APP_PICKER_FILTER}" "UP is not typed into the filter"
+    tui::app::key ESC
+    testframework::assert_equal "0" "${TUI_APP_PICKER_FILTER_MODE}" "ESC in filter mode leaves filter mode"
+    testframework::assert_equal "picker" "${TUI_APP_MODAL}" "ESC in filter mode does not close the picker"
+    testframework::assert_equal "" "${TUI_APP_PICKER_FILTER}" "ESC in filter mode clears the filter"
+
+    # Non-printable keys never leak into the filter
+    # Непечатываемые клавиши не протекают в фильтр
+    tui::app::key /
+    tui::app::key ENTER
+    testframework::assert_equal "0" "${TUI_APP_PICKER_FILTER_MODE}" "ENTER leaves filter mode"
+    testframework::assert_equal "" "${TUI_APP_PICKER_FILTER}" "ENTER is not typed into the filter"
 }
 
 test_quit() {

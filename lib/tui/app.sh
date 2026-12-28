@@ -29,13 +29,13 @@ bs::source_relative "tui.sh"
 #   main "$@"
 #
 # The app layer provides: windows (titled boxes, focusable), buttons with
-# keyboard focus, global key bindings, message/input/confirm modals, a
+# keyboard focus, global key bindings, message/input/confirm/picker modals, a
 # statusbar and the main loop. Explicit bindings always win over default keys.
 #
 # Высокоуровневый слой поверх lib/tui. Позволяет новичкам собирать
 # небольшие TUI без ручного цикла, диспатча клавиш и модалок:
 # окна (рамки с заголовком, фокусируемые), кнопки с фокусом, глобальные биндинги
-# клавиш, модалки сообщения/ввода/подтверждения, статус-бар и цикл.
+# клавиш, модалки сообщения/ввода/подтверждения/мультивыбора, статус-бар и цикл.
 # Явные биндинги всегда имеют приоритет над клавишами по умолчанию.
 #
 # Default keys / Клавиши по умолчанию:
@@ -92,6 +92,26 @@ declare -g TUI_APP_MODAL_YES=""
 # @global TUI_APP_MODAL_CLOSE — Tui: message modal close callback (category: state)
 # @global TUI_APP_MODAL_CLOSE — Tui: колбэк закрытия сообщения (категория: state)
 declare -g TUI_APP_MODAL_CLOSE=""
+# @global TUI_APP_PICKER_ITEMS — Tui: picker items, original order (category: state)
+# @global TUI_APP_PICKER_ITEMS — элементы пикера, исходный порядок (категория: state)
+declare -ga TUI_APP_PICKER_ITEMS=()
+# @global TUI_APP_PICKER_VIEW — Tui: filtered view — original indices matching
+#   the filter (category: state)
+# @global TUI_APP_PICKER_VIEW — отфильтрованный вид — исходные индексы,
+#   подходящие под фильтр (категория: state)
+declare -ga TUI_APP_PICKER_VIEW=()
+# @global TUI_APP_PICKER_SEL — Tui: selected original indices (category: state)
+# @global TUI_APP_PICKER_SEL — выбранные исходные индексы (категория: state)
+declare -gA TUI_APP_PICKER_SEL=()
+# @global TUI_APP_PICKER_FILTER — Tui: filter substring (category: state)
+# @global TUI_APP_PICKER_FILTER — подстрока фильтра (категория: state)
+declare -g TUI_APP_PICKER_FILTER=""
+# @global TUI_APP_PICKER_FILTER_MODE — Tui: 1 while typing the filter (category: state)
+# @global TUI_APP_PICKER_FILTER_MODE — 1 во время набора фильтра (категория: state)
+declare -gi TUI_APP_PICKER_FILTER_MODE=0
+# @global TUI_APP_PICKER_CURSOR — Tui: cursor row inside the filtered view (category: state)
+# @global TUI_APP_PICKER_CURSOR — строка курсора внутри отфильтрованного вида (категория: state)
+declare -gi TUI_APP_PICKER_CURSOR=0
 # @global TUI_APP_INPUT — Tui: input modal buffer (category: state)
 # @global TUI_APP_INPUT — Tui: буфер ввода модалки (категория: state)
 declare -g TUI_APP_INPUT=""
@@ -129,6 +149,12 @@ tui::app::__reset() {
     TUI_APP_MODAL_CANCEL=""
     TUI_APP_MODAL_YES=""
     TUI_APP_MODAL_CLOSE=""
+    TUI_APP_PICKER_ITEMS=()
+    TUI_APP_PICKER_VIEW=()
+    TUI_APP_PICKER_SEL=()
+    TUI_APP_PICKER_FILTER=""
+    TUI_APP_PICKER_FILTER_MODE=0
+    TUI_APP_PICKER_CURSOR=0
     return "${E_SUCCESS:-0}"
 }
 
@@ -293,6 +319,37 @@ tui::app::confirm_modal() {
     return "${E_SUCCESS:-0}"
 }
 
+# @description Open a multi-select picker modal. Items keep their original
+# @description order; the selection is keyed by original index, so it survives
+# @description filtering. `/` enters filter mode (case-insensitive substring);
+# @description space toggles the item under the cursor; ENTER submits (the
+# @description callback receives the selected values as arguments, in original
+# @description order); ESC/q cancels.
+# @description Открыть модалку мультивыбора. Элементы сохраняют исходный порядок;
+# @description выбор привязан к исходному индексу и переживает фильтрацию.
+# @description `/` включает режим фильтра (подстрока без учёта регистра);
+# @description space переключает элемент под курсором; ENTER подтверждает
+# @description (колбэк получает выбранные значения аргументами в исходном
+# @description порядке); ESC/q отменяет.
+# @param $1 title, $2 submit callback, $3 [cancel callback], $4.. items
+tui::app::picker_modal() {
+    local -r title="${1:?picker title required}" submit="${2:?submit callback required}"
+    local -r cancel="${3-}"
+    if (( $# > 3 )); then shift 3; else shift $#; fi
+    TUI_APP_PICKER_ITEMS=()
+    (($#)) && TUI_APP_PICKER_ITEMS=("$@")
+    TUI_APP_MODAL="picker"
+    TUI_APP_MODAL_TITLE="${title}"
+    TUI_APP_MODAL_SUBMIT="${submit}"
+    TUI_APP_MODAL_CANCEL="${cancel}"
+    TUI_APP_PICKER_FILTER=""
+    TUI_APP_PICKER_FILTER_MODE=0
+    TUI_APP_PICKER_CURSOR=0
+    TUI_APP_PICKER_SEL=()
+    tui::app::__picker_rebuild
+    return "${E_SUCCESS:-0}"
+}
+
 # @description Close the active modal.
 # @description Закрыть активную модалку.
 tui::app::close_modal() {
@@ -300,6 +357,12 @@ tui::app::close_modal() {
     TUI_APP_INPUT=""
     TUI_APP_INPUT_CURSOR=0
     TUI_APP_CONFIRM_SEL=0
+    TUI_APP_PICKER_ITEMS=()
+    TUI_APP_PICKER_VIEW=()
+    TUI_APP_PICKER_SEL=()
+    TUI_APP_PICKER_FILTER=""
+    TUI_APP_PICKER_FILTER_MODE=0
+    TUI_APP_PICKER_CURSOR=0
     return "${E_SUCCESS:-0}"
 }
 
@@ -391,6 +454,42 @@ tui::app::__draw_modal() {
             tui::confirm "${TUI_APP_MODAL_TITLE}" "${TUI_APP_MODAL_TEXT}" \
                 "${TUI_APP_CONFIRM_SEL}"
             ;;
+        picker)
+            # Height: top border + filter line + one row per visible item +
+            #   bottom border, clamped to the screen.
+            # Высота: верхняя рамка + строка фильтра + по строке на видимый
+            #   элемент + нижняя рамка, с зажимом по экрану.
+            local -i i r ph=$(( ${#TUI_APP_PICKER_VIEW[@]} + 4 ))
+            local mark text rst
+            (( ph > TUI_LINES - 2 )) && ph=$(( TUI_LINES - 2 ))
+            tui::center "${w}" "${ph}"
+            tui::box "${TUI_CENTER_Y}" "${TUI_CENTER_X}" "${w}" "${ph}" \
+                "${TUI_APP_MODAL_TITLE}" "${st}"
+            if (( TUI_APP_PICKER_FILTER_MODE )); then
+                tui::put $(( TUI_CENTER_Y + 2 )) $(( TUI_CENTER_X + 2 )) \
+                    "/ ${TUI_APP_PICKER_FILTER}▏"
+            elif is::not_empty "${TUI_APP_PICKER_FILTER}"; then
+                tui::put $(( TUI_CENTER_Y + 2 )) $(( TUI_CENTER_X + 2 )) \
+                    "/ ${TUI_APP_PICKER_FILTER}" "$(tui::theme::get accent)"
+            fi
+            for (( i = 0; i < ${#TUI_APP_PICKER_VIEW[@]}; i++ )); do
+                r=$(( TUI_CENTER_Y + 3 + i ))
+                (( r >= TUI_CENTER_Y + ph - 1 )) && break
+                if (( i == TUI_APP_PICKER_CURSOR )); then
+                    rst="$(tui::theme::get sel)"
+                else
+                    rst=""
+                fi
+                text="${TUI_APP_PICKER_ITEMS[${TUI_APP_PICKER_VIEW[${i}]}]}"
+                text="${text:0:$(( w - 8 ))}"
+                if [[ -n "${TUI_APP_PICKER_SEL[${TUI_APP_PICKER_VIEW[${i}]}]:-}" ]]; then
+                    mark="[x] "
+                else
+                    mark="[ ] "
+                fi
+                tui::put "${r}" $(( TUI_CENTER_X + 3 )) "${mark}${text}" "${rst}"
+            done
+            ;;
     esac
     return 0
 }
@@ -476,6 +575,106 @@ tui::app::__key_input() {
     return 0
 }
 
+# @private
+# @description Rebuild the picker view: original indices whose item matches
+# @description the filter as a case-insensitive substring (empty filter keeps
+# @description everything). Clamps the cursor into the new view.
+# @description Перестроить вид пикера: исходные индексы, у которых элемент
+# @description содержит фильтр как подстроку без учёта регистра (пустой фильтр
+# @description оставляет всё). Курсор зажимается в новый вид.
+tui::app::__picker_rebuild() {
+    TUI_APP_PICKER_VIEW=()
+    local -i i
+    local text
+    local -l fl="${TUI_APP_PICKER_FILTER}"
+    for (( i = 0; i < ${#TUI_APP_PICKER_ITEMS[@]}; i++ )); do
+        text="${TUI_APP_PICKER_ITEMS[${i}]}"
+        local -l low="${text}"
+        if [[ -z "${fl}" || "${low}" == *"${fl}"* ]]; then
+            TUI_APP_PICKER_VIEW+=("${i}")
+        fi
+    done
+    local -i n=${#TUI_APP_PICKER_VIEW[@]}
+    if (( n == 0 )); then
+        TUI_APP_PICKER_CURSOR=0
+    elif (( TUI_APP_PICKER_CURSOR >= n )); then
+        TUI_APP_PICKER_CURSOR=$(( n - 1 ))
+    fi
+    return 0
+}
+
+# @private
+# @description Handle one key in the picker modal.
+# @description Обработать одну клавишу в модалке пикера.
+tui::app::__key_picker() {
+    # Режим фильтра: всё печатаемое идёт в фильтр
+    # Filter mode: all printable keys go into the filter
+    if (( TUI_APP_PICKER_FILTER_MODE )); then
+        case "${TUI_KEY}" in
+            BACKSPACE)
+                TUI_APP_PICKER_FILTER="${TUI_APP_PICKER_FILTER%?}"
+                tui::app::__picker_rebuild
+                ;;
+            ENTER)
+                TUI_APP_PICKER_FILTER_MODE=0
+                ;;
+            ESC)
+                TUI_APP_PICKER_FILTER=""
+                TUI_APP_PICKER_FILTER_MODE=0
+                tui::app::__picker_rebuild
+                ;;
+            UP|DOWN|LEFT|RIGHT|TAB|BTAB) return 0 ;;
+            *)
+                [[ "${#TUI_KEY}" -eq 1 ]] || return 0
+                TUI_APP_PICKER_FILTER+="${TUI_KEY}"
+                tui::app::__picker_rebuild
+                ;;
+        esac
+        return 0
+    fi
+    case "${TUI_KEY}" in
+        UP)
+            (( TUI_APP_PICKER_CURSOR > 0 )) && \
+                TUI_APP_PICKER_CURSOR=$(( TUI_APP_PICKER_CURSOR - 1 ))
+            ;;
+        DOWN)
+            (( TUI_APP_PICKER_CURSOR + 1 < ${#TUI_APP_PICKER_VIEW[@]} )) && \
+                TUI_APP_PICKER_CURSOR=$(( TUI_APP_PICKER_CURSOR + 1 ))
+            ;;
+        ' ')
+            local -i idx=-1
+            (( ${#TUI_APP_PICKER_VIEW[@]} > 0 )) && \
+                idx="${TUI_APP_PICKER_VIEW[${TUI_APP_PICKER_CURSOR}]}"
+            (( idx < 0 )) && return 0
+            if [[ -n "${TUI_APP_PICKER_SEL[${idx}]:-}" ]]; then
+                unset "TUI_APP_PICKER_SEL[${idx}]"
+            else
+                TUI_APP_PICKER_SEL[${idx}]=1
+            fi
+            ;;
+        '/')
+            TUI_APP_PICKER_FILTER_MODE=1
+            ;;
+        ENTER)
+            # Значения фиксируются до сброса состояния
+            # Values are captured before the state reset
+            local -a sel_vals=()
+            local -i i
+            for (( i = 0; i < ${#TUI_APP_PICKER_ITEMS[@]}; i++ )); do
+                [[ -n "${TUI_APP_PICKER_SEL[${i}]:-}" ]] && \
+                    sel_vals+=("${TUI_APP_PICKER_ITEMS[${i}]}")
+            done
+            tui::app::close_modal
+            "${TUI_APP_MODAL_SUBMIT}" ${sel_vals[@]+"${sel_vals[@]}"}
+            ;;
+        ESC|q|Q|й|Й)
+            tui::app::close_modal
+            is::not_empty "${TUI_APP_MODAL_CANCEL}" && "${TUI_APP_MODAL_CANCEL}"
+            ;;
+    esac
+    return 0
+}
+
 # @description Dispatch one key to the app (used by run; testable directly).
 # @description Передать одну клавишу приложению (используется run; можно
 # @description вызывать напрямую в тестах).
@@ -520,6 +719,10 @@ tui::app::key() {
             esac
             return 0
             ;;
+        picker)
+            tui::app::__key_picker
+            return 0
+            ;;
     esac
 
     # Явные биндинги имеют приоритет / Explicit bindings take precedence
@@ -548,24 +751,35 @@ tui::app::key() {
     return 0
 }
 
+# @description Draw one frame: resize handling, buffer clear, windows, draw
+#   hooks, statusbar and the active modal, then flush to the screen. Usable
+#   outside the app loop (tests, one-shot redraws).
+# @description Отрисовать один кадр: обработка ресайза, очистка буфера, окна,
+#   draw-хуки, статус-бар и активная модалка, затем сброс на экран. Можно
+#   вызывать вне цикла приложения (тесты, разовая перерисовка).
+tui::app::render() {
+    tui::handle_resize
+    tui::buf::clear
+    tui::app::__draw
+    local hook
+    for hook in "${TUI_APP_DRAW_HOOKS[@]}"; do
+        is::function "${hook}" && "${hook}"
+    done
+    if is::not_empty "${TUI_APP_STATUS}"; then
+        tui::statusbar "  ${TUI_APP_STATUS}" "$(tui::style bg_black white)"
+    fi
+    tui::app::__draw_modal
+    tui::render
+    return 0
+}
+
 # @description Run the app loop (init, draw, key dispatch, quit).
 # @description Запустить цикл приложения (init, отрисовка, диспатч, выход).
 tui::app::run() {
     tui::init
     TUI_APP_STOP=0
     while (( TUI_APP_STOP == 0 )); do
-        tui::handle_resize
-        tui::buf::clear
-        tui::app::__draw
-        local hook
-        for hook in "${TUI_APP_DRAW_HOOKS[@]}"; do
-            is::function "${hook}" && "${hook}"
-        done
-        if is::not_empty "${TUI_APP_STATUS}"; then
-            tui::statusbar "  ${TUI_APP_STATUS}" "$(tui::style bg_black white)"
-        fi
-        tui::app::__draw_modal
-        tui::render
+        tui::app::render
         tui::key_read
         tui::app::key "${TUI_KEY}"
     done
