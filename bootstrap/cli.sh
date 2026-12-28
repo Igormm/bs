@@ -117,6 +117,22 @@ bs_cli_maybe_exec_script() {
   esac
   [ -n "$__bs_cli_es_script" ] || return 1
 
+  # Ранняя проверка tier: файл для другой оболочки (например, @shell nu) не должен
+  # попадать в source — иначе вместо понятной ошибки пользователь видит
+  # синтаксическую ошибку bash. Проверка до exec, поэтому дешёвая и точная.
+  # The early tier check: a file for another shell (for example, @shell nu) must not
+  # reach source — otherwise the user sees a bash syntax error instead of a clear
+  # message. The check runs before the exec, so it is cheap and precise.
+  __bs_cli_es_tier=$(bs_shell_file_tier "$__bs_cli_es_script")
+  __bs_cli_es_runtime=$(bs_shell_family)
+  if ! bs_shell_tier_allows "$__bs_cli_es_tier" "$__bs_cli_es_runtime"; then
+    printf '%s\n' \
+      "BS: [ERROR] файл '${__bs_cli_es_script}' предназначен для @shell ${__bs_cli_es_tier}, а текущий runtime — ${__bs_cli_es_runtime}" \
+      "BS: [ERROR] file '${__bs_cli_es_script}' is for @shell ${__bs_cli_es_tier}, but the current runtime is ${__bs_cli_es_runtime}" >&2
+    exit 2
+  fi
+  unset __bs_cli_es_tier __bs_cli_es_runtime
+
   # shellcheck disable=SC2034  # BS_RUN_SCRIPT читает bs::is_main в дочернем процессе / BS_RUN_SCRIPT is read by bs::is_main in the child
   BS_RUN_SCRIPT=$__bs_cli_es_script
   export BS_RUN_SCRIPT

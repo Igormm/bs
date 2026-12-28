@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- feat(bootstrap): early `@shell`-tier validation with `[ERROR]` before sourcing — a file for another shell no longer dies with a bash syntax error. `bs run script` and the shebang mode (`bs_cli_maybe_exec_script`, bootstrap/cli.sh) and `load` in the full kernel (`bs_load_full_tier_check`, bootstrap/loader.sh) refuse a file whose `# @shell` tier does not fit the runtime shell (for example, `@shell nu` in bash) with a bilingual `BS: [ERROR] …` message (exit 2 for `bs run`, return 1 for `load`). Files without `# @shell` (default bash4) and `@shell posix` files are unaffected; in POSIX mode `bs_load_posix_check` keeps doing that job. Tests: `tests/unit/testtiercheckunit.sh` (29 checks).
+
 ### Changed
 - tui(render contract): a dirty frame now re-emits the changed **row** from its first column (`\e[r;1H`) instead of jumping to each changed cell (`\e[r;cH`). The visible result is identical; `tests/unit/testtuiunit.sh` was updated to assert the row contract, and buffer-reading tests use `tui::cell`/`tui::cell_style`/`tui::cell_keys`. `tui::put` clips text that starts left of the screen instead of writing negative columns. Multibyte correctness still requires a UTF-8 `LC_CTYPE`; benchmarks must run with `LC_NUMERIC=C` because `EPOCHREALTIME` uses a comma in `ru_RU`.
 
@@ -149,7 +152,6 @@ out of scope.
 - refactor(cli): `bs_cli_where_main` (`bs where`, 383 lines) is split into 21 private helpers, one per section or step, and is now 32 lines: `bs_cli_where_parse_flags`, `_shell_section`, `_path_section` (`_path_hit`), `_collect` (`_rc_files`, `_rc_paths`, `_rc_line_path`, `_deep_search`), `_installs_section` (`_install_kind`, `_install_head`, `_install_wrapper`, `_install_state`), `_checkouts_section`, `_traces_section`, `_data_section`, `_env_section`, `_versions_check`, `_older_check`, `_verdict`. The code was moved, not rewritten: `continue` became `return` in the per-item helpers, `--help` sets `__bs_cli_wh_help`, the `__bs_cli_wh_*` names and every message are unchanged. `bs where` printed the same 83 lines before and after in dash, busybox ash, ksh93, mksh, zsh and bash on a sandbox with a broken wrapper, an install without a manifest or wrapper, leftovers, an older install and rc-file traces; `testwhereunit` passes; no public name changed.
 - feat(tui): the TUI frame is now the rounded single-line `╭─╮│╰╯` one from the `bs-cli-style` skill instead of the double `╔═╗║╚╝`. It is the default of `tui::border::set` and of the initial `TUI_BORDER_*`, so every TUI example (`tui_demo`, `todo`, `menu`, `netconn`, the wizards) gets it; the sshd and fail2ban wizards switch from `single` to `rounded`. `double` stays available by name.
 - docs(readme): new pictures of the new look in `documentation/assets/`: `tui-demo.gif`, `todo.gif`, `tui-sshd.gif`, `tui-locale.gif`, `bs-cli.gif` (`bs version`, `bs version --full`, `bs help`), `bs-help.png`, `bs-version.png`, `tui-menu.png`, `tui-netconn.png`, `tui-demo.png`, `tui-fail2ban.png`; the old `greet.png` and `tui-sshd.png` are gone (`greet.sh` output is shown as text). Every code line of the README examples, getting-started and the first-script tutorial (ru/en) now carries a short comment for beginners; `tests/validatedocscode.sh` ignores trailing ` # …` comments when it compares a snippet with its `examples/` file.
-
 ## [0.19.0] - 2026-11-11 "Purioa"
 
 ### Added

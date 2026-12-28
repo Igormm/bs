@@ -127,6 +127,15 @@ bs --strict-shell=bash run script.sh   # bash 4.2+ allows everything
 
 The installer understands the same option as the shell BS is installed **for** (the same as `--shell SHELL`, but a tier `unsupported` is refused).
 
+## Early tier check — `[ERROR]` before sourcing
+
+Independently of `--strict-shell`, a file whose `# @shell` tier does not fit the **runtime** shell is refused before it is sourced, with a bilingual `BS: [ERROR]` message:
+
+- `bs run script` and the shebang mode (`bs_cli_maybe_exec_script`, `bootstrap/cli.sh`) — exit code 2;
+- `load` in the full kernel (`bs_load_full_tier_check`, `bootstrap/loader.sh`) — return 1.
+
+A `@shell nu` script started in bash no longer dies with a bash syntax error; it gets a clear refusal naming both tiers. Files without `# @shell` (default `bash4`) and `@shell posix` files are unaffected; in POSIX mode `bs_load_posix_check` keeps doing that job. Tests: `tests/unit/testtiercheckunit.sh`.
+
 ## Where shell-specific checks may live
 
 Only in the abstraction layer: `bootstrap/bs.sh`, `bootstrap/shell.sh`, `bootstrap/trampoline.sh`. Anywhere else a direct use of `BASH_SOURCE`, `BASH_VERSION`, `FUNCNAME`, `ZSH_*`, `$SHELL`, `$0`-as-path must either call the layer (`bs::is_main`, `bs::script_dir`, `bs::func_name`, `bs::stack_*`, `bs_shell_host_ok`) or carry a `shell-gate` tag with the reason. `.agents/skills/bs-shell-abstraction/scripts/find_leaks.sh` checks this; the entry points share one prologue and read the bootstrap directory from `BS_ENTRY_DIR` / `BS_BOOTSTRAP_DIR`.
@@ -192,6 +201,7 @@ A POSIX command (`bs version`, `bs help`, …) stays in dash and does not use th
 
 - `tests/unit/testshellunit.sh` — registry; `testtrampolineunit.sh` — entry
   points under dash/zsh/bash-as-sh; `testshelltierunit.sh` — annotations;
+  `testtiercheckunit.sh` — the early tier check with `[ERROR]`;
   `tests/integration/testinstallshells.sh` — installer per shell.
 - `bash .agents/skills/bs-shell-portability/scripts/tier_scan.sh --check <paths>`
   — annotation vs. real constructs.

@@ -9,7 +9,8 @@
 #
 # ИМЕНА / NAMES
 #   Real functions: bs_load, bs_load_is_loaded, bs_load_stack_size (and the private
-#   bs_load_check_cycle, bs_load_deps, bs_load_dep_list, bs_load_strict_check); `load` is
+#   bs_load_check_cycle, bs_load_deps, bs_load_dep_list, bs_load_strict_check,
+#   bs_load_full_tier_check); `load` is
 #   a plain POSIX function name and works in every shell; bs::load is the bash/zsh alias.
 #   Настоящие функции — bs_load, bs_load_is_loaded, bs_load_stack_size; `load` — обычное
 #   имя функции POSIX и работает в любой оболочке; bs::load — псевдоним для bash и zsh.
@@ -229,6 +230,32 @@ bs_load_strict_check() {
   return 1
 }
 
+# @private
+# @description В полном режиме ядра ранняя проверка tier: модуль для другой
+#   оболочки (например, @shell nu) не должен попадать в source — иначе вместо
+#   понятной ошибки пользователь видит синтаксическую ошибку bash. core/ и
+#   bootstrap/ — ядро, им tier всегда подходит.
+# @description In full kernel mode the early tier check: a module for another
+#   shell (for example, @shell nu) must not reach source — otherwise the user
+#   sees a bash syntax error instead of a clear message. core/ and bootstrap/
+#   are the kernel; their tier always fits.
+# @param $1 module path / путь модуля
+bs_load_full_tier_check() {
+  [ "${BS_KERNEL_MODE:-}" = full ] || return 0
+  command -v bs_shell_file_tier >/dev/null 2>&1 || return 0
+  __bs_lt_tier="$(bs_shell_file_tier "${BS_ROOT}/${1}.sh")"
+  __bs_lt_runtime="$(bs_shell_family)"
+  if bs_shell_tier_allows "$__bs_lt_tier" "$__bs_lt_runtime"; then
+    unset __bs_lt_tier __bs_lt_runtime
+    return 0
+  fi
+  printf '%s\n' \
+    "BS: [ERROR] модуль '${1}' (@shell ${__bs_lt_tier}) нельзя выполнить в runtime ${__bs_lt_runtime}" \
+    "BS: [ERROR] module '${1}' (@shell ${__bs_lt_tier}) cannot run in ${__bs_lt_runtime} runtime" >&2
+  unset __bs_lt_tier __bs_lt_runtime
+  return 1
+}
+
 # @description Загрузить модуль по пути относительно BS_ROOT
 # @description Load module by path relative to BS_ROOT
 # @param $1 Путь к модулю без расширения .sh (например: "core/logger")
@@ -258,6 +285,9 @@ bs_load() {
 
   # --strict-shell: tier модуля против исходной оболочки / module tier vs the origin shell
   bs_load_strict_check "$1" || return 1
+
+  # Полный режим: ранняя проверка tier против runtime / full mode: early tier check vs the runtime
+  bs_load_full_tier_check "$1" || return 1
 
   # Проверка циклических зависимостей / Check for circular dependencies
   bs_load_check_cycle "$1" || return 1
