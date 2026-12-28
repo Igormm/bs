@@ -495,6 +495,282 @@ test_picker_draw_scroll() {
     testframework::assert_equal "[" "$(tui::cell 3 4)" "item mark drawn at the scrolled position"
 }
 
+declare -g TEST_PALETTE_FIRED=""
+declare -g TEST_PALETTE_NAME=""
+
+test_palette_cb() {
+    TEST_PALETTE_FIRED="1"
+    TEST_PALETTE_NAME="${1:-}"
+}
+
+test_palette_bound() {
+    TEST_PALETTE_FIRED="bound"
+}
+
+test_palette_add_and_open() {
+    tui::app::__reset
+    tui::app::palette::add save "Save file" test_palette_cb
+    tui::app::palette::add open "Open file" test_palette_cb
+
+    testframework::assert_equal "2" "${#TUI_APP_PALETTE_CMDS[@]}" "commands registered"
+    testframework::assert_equal "Save file"$'\x1f'"test_palette_cb" \
+        "${TUI_APP_PALETTE_CMDS[save]}" "registry entry is desc\x1fcb"
+    testframework::assert_equal "save" "${TUI_APP_PALETTE_ORDER[0]}" "first declaration first"
+    testframework::assert_equal "open" "${TUI_APP_PALETTE_ORDER[1]}" "declaration order kept"
+
+    # Переопределение имени обновляет запись и сохраняет позицию
+    # Redefining a name updates the entry and keeps the position
+    tui::app::palette::add save "Save now" test_palette_cb
+    testframework::assert_equal "2" "${#TUI_APP_PALETTE_ORDER[@]}" "redefining does not duplicate"
+    testframework::assert_equal "save" "${TUI_APP_PALETTE_ORDER[0]}" "redefining keeps position"
+    testframework::assert_equal "Save now"$'\x1f'"test_palette_cb" \
+        "${TUI_APP_PALETTE_CMDS[save]}" "redefining updates the entry"
+
+    tui::app::palette::open "Run"
+    testframework::assert_equal "palette" "${TUI_APP_MODAL}" "palette modal opens"
+    testframework::assert_equal "Run" "${TUI_APP_MODAL_TITLE}" "custom title"
+    testframework::assert_equal "2" "${#TUI_APP_PALETTE_VIEW[@]}" "view lists commands"
+    testframework::assert_equal "save" "${TUI_APP_PALETTE_VIEW[0]}" "view follows declaration order"
+
+    # close_modal чистит состояние, но не реестр
+    # close_modal clears the state but keeps the registry
+    tui::app::close_modal
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "palette closes"
+    testframework::assert_equal "0" "${#TUI_APP_PALETTE_VIEW[@]}" "close clears the view"
+    testframework::assert_equal "2" "${#TUI_APP_PALETTE_CMDS[@]}" "close keeps the registry"
+
+    tui::app::palette::open
+    testframework::assert_equal "Commands" "${TUI_APP_MODAL_TITLE}" "default title"
+    tui::app::close_modal
+}
+
+test_palette_filter_ranking() {
+    tui::app::__reset
+    tui::app::palette::add find-file "Find a file" test_palette_cb
+    tui::app::palette::add new-file "Create a new file" test_palette_cb
+    tui::app::palette::add next-fix "Fix next issue" test_palette_cb
+    tui::app::palette::add build "Build" test_palette_cb
+    tui::app::palette::open
+
+    # fuzzy-подпоследовательность: «nf» совпадает с new-file (n@0),
+    # next-fix (n@0) и find-file (n@2); более раннее первое совпадение
+    # выше, при равенстве сохраняется порядок объявления
+    # fuzzy subsequence: «nf» matches new-file (n@0), next-fix (n@0) and
+    # find-file (n@2); the earlier first match ranks higher, ties keep the
+    # declaration order
+    tui::app::key n
+    tui::app::key f
+    testframework::assert_equal "nf" "${TUI_APP_PALETTE_FILTER}" "typing filters"
+    testframework::assert_equal "3" "${#TUI_APP_PALETTE_VIEW[@]}" "only subsequence matches survive"
+    testframework::assert_equal "new-file" "${TUI_APP_PALETTE_VIEW[0]}" "earliest first match ranks first"
+    testframework::assert_equal "next-fix" "${TUI_APP_PALETTE_VIEW[1]}" "ties keep declaration order"
+    testframework::assert_equal "find-file" "${TUI_APP_PALETTE_VIEW[2]}" "later first match ranks lower"
+
+    # Фильтр без учёта регистра
+    # The filter is case-insensitive
+    tui::app::key BACKSPACE
+    tui::app::key BACKSPACE
+    tui::app::key N
+    tui::app::key F
+    testframework::assert_equal "NF" "${TUI_APP_PALETTE_FILTER}" "uppercase filter typed"
+    testframework::assert_equal "new-file" "${TUI_APP_PALETTE_VIEW[0]}" "uppercase filter matches too"
+
+    # Нет совпадений — пустой вид, курсор сброшен
+    # No matches — empty view, cursor reset
+    tui::app::key z
+    testframework::assert_equal "0" "${#TUI_APP_PALETTE_VIEW[@]}" "no match yields empty view"
+    testframework::assert_equal "0" "${TUI_APP_PALETTE_CURSOR}" "cursor resets on filter change"
+
+    # Напрямую: ранг — позиция первого совпадения, -1 — нет совпадения
+    # Directly: the rank is the first match position, -1 means no match
+    tui::app::__palette_match "Git-Commit" "gc"
+    testframework::assert_equal "0" "${REPLY}" "rank is the first match position"
+    tui::app::__palette_match "build" "bc"
+    testframework::assert_equal "-1" "${REPLY}" "non-subsequence does not match"
+    tui::app::__palette_match "" "a"
+    testframework::assert_equal "-1" "${REPLY}" "empty name does not match"
+}
+
+test_palette_navigate_and_run() {
+    TUI_COLS=60
+    TUI_LINES=8
+    tui::app::__reset
+    tui::app::palette::add c1 "one" test_palette_cb
+    tui::app::palette::add c2 "two" test_palette_cb
+    tui::app::palette::add c3 "three" test_palette_cb
+    tui::app::palette::add c4 "four" test_palette_cb
+    tui::app::palette::add c5 "five" test_palette_cb
+    tui::app::palette::open
+    # Видимая ёмкость = TUI_LINES-6 = 2
+    # Visible capacity = TUI_LINES-6 = 2
+
+    tui::app::key DOWN
+    testframework::assert_equal "1" "${TUI_APP_PALETTE_CURSOR}" "DOWN moves down"
+    testframework::assert_equal "0" "${TUI_APP_PALETTE_SCROLL}" "scroll stays inside the window"
+    tui::app::key DOWN
+    testframework::assert_equal "2" "${TUI_APP_PALETTE_CURSOR}" "DOWN twice"
+    testframework::assert_equal "1" "${TUI_APP_PALETTE_SCROLL}" "scroll follows past the window"
+    tui::app::key PGDN
+    testframework::assert_equal "4" "${TUI_APP_PALETTE_CURSOR}" "PGDN jumps a page"
+    testframework::assert_equal "3" "${TUI_APP_PALETTE_SCROLL}" "scroll follows PGDN"
+    tui::app::key PGUP
+    testframework::assert_equal "2" "${TUI_APP_PALETTE_CURSOR}" "PGUP jumps back a page"
+    testframework::assert_equal "2" "${TUI_APP_PALETTE_SCROLL}" "scroll follows PGUP"
+    tui::app::key END
+    testframework::assert_equal "4" "${TUI_APP_PALETTE_CURSOR}" "END jumps to the last command"
+    testframework::assert_equal "3" "${TUI_APP_PALETTE_SCROLL}" "scroll follows END"
+    tui::app::key HOME
+    testframework::assert_equal "0" "${TUI_APP_PALETTE_CURSOR}" "HOME jumps to the first command"
+    testframework::assert_equal "0" "${TUI_APP_PALETTE_SCROLL}" "scroll resets on HOME"
+
+    # Курсор не уходит за границы
+    # The cursor never leaves the bounds
+    tui::app::key UP
+    testframework::assert_equal "0" "${TUI_APP_PALETTE_CURSOR}" "UP does not go below zero"
+    local -i i
+    for (( i = 0; i < 5; i++ )); do
+        tui::app::key DOWN
+    done
+    testframework::assert_equal "4" "${TUI_APP_PALETTE_CURSOR}" "DOWN clamps at the end"
+
+    # ENTER выполняет команду под курсором и закрывает палитру
+    # ENTER runs the command under the cursor and closes the palette
+    TEST_PALETTE_FIRED=""
+    TEST_PALETTE_NAME=""
+    tui::app::key ENTER
+    testframework::assert_equal "1" "${TEST_PALETTE_FIRED}" "ENTER runs the callback"
+    testframework::assert_equal "c5" "${TEST_PALETTE_NAME}" "callback receives the command name"
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "ENTER closes the palette"
+}
+
+test_palette_typing_and_esc() {
+    tui::app::__reset
+    tui::app::palette::add alpha "a" test_palette_cb
+    tui::app::palette::add beta "b" test_palette_cb
+    tui::app::palette::open
+
+    tui::app::key b
+    testframework::assert_equal "b" "${TUI_APP_PALETTE_FILTER}" "printable key extends the filter"
+    testframework::assert_equal "1" "${#TUI_APP_PALETTE_VIEW[@]}" "filter narrows the view"
+    testframework::assert_equal "beta" "${TUI_APP_PALETTE_VIEW[0]}" "matching command stays"
+
+    # Управляющие символы не попадают в фильтр
+    # Control chars never leak into the filter
+    tui::app::key $'\x01'
+    testframework::assert_equal "b" "${TUI_APP_PALETTE_FILTER}" "control char is ignored"
+
+    tui::app::key BACKSPACE
+    testframework::assert_equal "" "${TUI_APP_PALETTE_FILTER}" "BACKSPACE deletes"
+    testframework::assert_equal "2" "${#TUI_APP_PALETTE_VIEW[@]}" "empty filter restores the full list"
+
+    # q печатается в фильтр (в отличие от пикера, где закрывает)
+    # q goes into the filter (unlike the picker, where it closes)
+    tui::app::key q
+    testframework::assert_equal "q" "${TUI_APP_PALETTE_FILTER}" "q goes into the filter"
+    testframework::assert_equal "palette" "${TUI_APP_MODAL}" "q does not close the palette"
+
+    tui::app::key ESC
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "ESC closes the palette"
+    testframework::assert_equal "2" "${#TUI_APP_PALETTE_CMDS[@]}" "registry survives closing"
+}
+
+test_palette_ctrl_p_hook() {
+    tui::app::__reset
+    tui::app::key $'\x10'
+    testframework::assert_equal "palette" "${TUI_APP_MODAL}" "Ctrl-P opens the palette"
+    testframework::assert_equal "" "${TUI_APP_PALETTE_FILTER}" "fresh open has an empty filter"
+    tui::app::close_modal
+
+    # Явный биндинг на Ctrl-P приоритетнее палитры
+    # An explicit binding on Ctrl-P wins over the palette
+    TEST_PALETTE_FIRED=""
+    tui::app::bind $'\x10' test_palette_bound
+    tui::app::key $'\x10'
+    testframework::assert_equal "bound" "${TEST_PALETTE_FIRED}" "binding wins over Ctrl-P"
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "palette does not open over a binding"
+}
+
+test_palette_empty_and_enter() {
+    tui::app::__reset
+    tui::app::palette::open
+    testframework::assert_equal "0" "${#TUI_APP_PALETTE_VIEW[@]}" "empty registry yields empty view"
+    TEST_PALETTE_FIRED=""
+    tui::app::key ENTER
+    testframework::assert_equal "" "${TEST_PALETTE_FIRED}" "ENTER on an empty palette does nothing"
+    testframework::assert_equal "palette" "${TUI_APP_MODAL}" "palette stays open on empty ENTER"
+    tui::app::key ESC
+    testframework::assert_equal "" "${TUI_APP_MODAL}" "ESC closes the empty palette"
+}
+
+test_palette_draw() {
+    test_app_setup_draw
+    tui::app::palette::add alpha "first" test_palette_cb
+    tui::app::palette::add beta "second" test_palette_cb
+    tui::app::palette::add gamma "third" test_palette_cb
+    tui::app::palette::open
+    tui::app::__draw_modal
+
+    # Экран 60x8: w=56, ph=3+4 зажат до 6, vis=2, центр (Y=1, X=2);
+    # фильтр — put-строка 3 → cell-строка 2; команда i на put-строке 4+i
+    # → cell-строка 3+i; «▸ » занитает cell-колонки 4–5, имя — с колонки 6
+    # Screen 60x8: w=56, ph=3+4 clamped to 6, vis=2, centre (Y=1, X=2);
+    # the filter sits on put row 3 → cell row 2; command i on put row 4+i
+    # → cell row 3+i; «▸ » takes cell columns 4–5, the name starts at 6
+    testframework::assert_equal "1" "${TUI_CENTER_Y}" "palette vertically centred"
+    testframework::assert_equal "2" "${TUI_CENTER_X}" "palette horizontally centred"
+    testframework::assert_equal "/" "$(tui::cell 2 3)" "filter prompt drawn"
+    testframework::assert_equal "▸" "$(tui::cell 3 4)" "cursor mark on the first row"
+    testframework::assert_equal "$(tui::theme::get sel)" "$(tui::cell_style 3 4)" \
+        "cursor row styled with the sel theme"
+    testframework::assert_equal "a" "$(tui::cell 3 6)" "command name drawn after the mark"
+    testframework::assert_equal "—" "$(tui::cell 3 12)" "description separator drawn"
+    testframework::assert_equal "f" "$(tui::cell 3 14)" "description drawn after the dash"
+    testframework::assert_equal "b" "$(tui::cell 4 6)" "second command drawn"
+    testframework::assert_equal " " "$(tui::cell 4 4)" "non-cursor row has no mark"
+
+    # gamma (i=2) вне видимого окна (vis=2) — на его месте нижняя рамка;
+    # левый угол — put-строка 6, put-колонка 2 → cell(5, 1), рамка round
+    # gamma (i=2) is outside the visible window (vis=2) — the bottom border
+    # sits on its row; the left corner is put row 6, put column 2 → cell(5, 1),
+    # the border variant is the rounded default
+    testframework::assert_equal "╰" "$(tui::cell 5 1)" "bottom border where the third row would be"
+}
+
+test_palette_draw_scroll() {
+    test_app_setup_draw
+    tui::app::palette::add alpha "" test_palette_cb
+    tui::app::palette::add beta "" test_palette_cb
+    tui::app::palette::add gamma "" test_palette_cb
+    tui::app::palette::add delta "" test_palette_cb
+    tui::app::palette::add epsilon "" test_palette_cb
+    tui::app::palette::open
+    tui::app::key END
+    testframework::assert_equal "4" "${TUI_APP_PALETTE_CURSOR}" "END at the last command"
+    testframework::assert_equal "3" "${TUI_APP_PALETTE_SCROLL}" "window scrolled to the end"
+    tui::app::__draw_modal
+
+    # ph=6 (зажат), vis=2: delta (i=3) — cell-строка 3, epsilon (i=4,
+    # курсор) — cell-строка 4; имя начинается с cell-колонки 6
+    # ph=6 (clamped), vis=2: delta (i=3) on cell row 3, epsilon (i=4,
+    # cursor) on cell row 4; the name starts at cell column 6
+    testframework::assert_equal "d" "$(tui::cell 3 6)" "first visible row shows delta"
+    testframework::assert_equal "e" "$(tui::cell 4 6)" "last command drawn above the bottom border"
+    testframework::assert_equal "▸" "$(tui::cell 4 4)" "cursor mark on the last row"
+}
+
+test_palette_reset() {
+    tui::app::__reset
+    tui::app::palette::add x "y" test_palette_cb
+    tui::app::palette::open
+    tui::app::__reset
+    testframework::assert_equal "0" "${#TUI_APP_PALETTE_CMDS[@]}" "__reset clears the registry"
+    testframework::assert_equal "0" "${#TUI_APP_PALETTE_ORDER[@]}" "__reset clears the order"
+    testframework::assert_equal "0" "${#TUI_APP_PALETTE_VIEW[@]}" "__reset clears the view"
+    testframework::assert_equal "" "${TUI_APP_PALETTE_FILTER}" "__reset clears the filter"
+    testframework::assert_equal "0" "${TUI_APP_PALETTE_CURSOR}" "__reset clears the cursor"
+    testframework::assert_equal "0" "${TUI_APP_PALETTE_SCROLL}" "__reset clears the scroll"
+}
+
 declare -g TEST_FORM_ARGS=""
 
 test_form_submit() {
@@ -1006,6 +1282,17 @@ main() {
     test_picker_filter_mode_keys
     test_picker_scroll_and_page_keys
     test_picker_draw_scroll
+
+    testframework::section "Command palette / Палитра команд"
+    test_palette_add_and_open
+    test_palette_filter_ranking
+    test_palette_navigate_and_run
+    test_palette_typing_and_esc
+    test_palette_ctrl_p_hook
+    test_palette_empty_and_enter
+    test_palette_draw
+    test_palette_draw_scroll
+    test_palette_reset
 
     testframework::section "Form modal / Модалка формы"
     test_form_register

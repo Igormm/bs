@@ -30,16 +30,17 @@ bs::source_relative "tui.sh"
 #
 # The app layer provides: windows (titled boxes, focusable), buttons with
 # keyboard focus, tables (static rows or a command data source), global key
-# bindings, message/input/confirm/picker/form modals, a statusbar and the
-# main loop. Explicit bindings always win over default keys.
+# bindings, message/input/confirm/picker/form modals, a command palette
+# (Ctrl-P), a statusbar and the main loop. Explicit bindings always win
+# over default keys.
 #
 # Высокоуровневый слой поверх lib/tui. Позволяет новичкам собирать
 # небольшие TUI без ручного цикла, диспатча клавиш и модалок:
 # окна (рамки с заголовком, фокусируемые), кнопки с фокусом, таблицы
 # (статические строки или источник-команда), глобальные биндинги
 # клавиш, модалки сообщения/ввода/подтверждения/мультивыбора/формы,
-# статус-бар и цикл. Явные биндинги всегда имеют приоритет над
-# клавишами по умолчанию.
+# палитра команд (Ctrl-P), статус-бар и цикл. Явные биндинги всегда
+# имеют приоритет над клавишами по умолчанию.
 #
 # Default keys / Клавиши по умолчанию:
 #   TAB/стрелки — следующий/предыдущий фокус: окна и кнопки, циклично
@@ -51,6 +52,9 @@ bs::source_relative "tui.sh"
 #   В форме: TAB/UP/DOWN — следующее/предыдущее поле, пробел — checkbox,
 #   LEFT/RIGHT — каретка (текст) или вариант (select), ENTER — отправить,
 #   ESC — отмена
+#   Ctrl-P       — палитра команд: ввод фильтрует список, PGUP/PGDN/HOME/END
+#                  и стрелки ходят по нему, ENTER — выполняет команду под
+#                  курсором, ESC — закрывает
 
 # @global TUI_APP_WINDOWS — Tui: window registry (category: state)
 # @global TUI_APP_WINDOWS — Tui: реестр окон (категория: state)
@@ -124,6 +128,31 @@ declare -gi TUI_APP_PICKER_CURSOR=0
 #   (category: state)
 # @global TUI_APP_PICKER_SCROLL — первая видимая строка вида пикера (категория: state)
 declare -gi TUI_APP_PICKER_SCROLL=0
+# @global TUI_APP_PALETTE_CMDS — Tui: command palette registry, name →
+#   "description\x1fcallback" (category: state)
+# @global TUI_APP_PALETTE_CMDS — реестр команд палитры, имя →
+#   «описание\x1fколбэк» (категория: state)
+declare -gA TUI_APP_PALETTE_CMDS=()
+# @global TUI_APP_PALETTE_ORDER — Tui: command palette declaration order
+#   (category: state)
+# @global TUI_APP_PALETTE_ORDER — порядок объявления команд палитры (категория: state)
+declare -ga TUI_APP_PALETTE_ORDER=()
+# @global TUI_APP_PALETTE_FILTER — Tui: palette filter text (category: state)
+# @global TUI_APP_PALETTE_FILTER — текст фильтра палитры (категория: state)
+declare -g TUI_APP_PALETTE_FILTER=""
+# @global TUI_APP_PALETTE_VIEW — Tui: filtered and ranked command names
+#   (category: state)
+# @global TUI_APP_PALETTE_VIEW — отфильтрованные и ранжированные имена команд
+#   (категория: state)
+declare -ga TUI_APP_PALETTE_VIEW=()
+# @global TUI_APP_PALETTE_CURSOR — Tui: cursor row inside the palette view
+#   (category: state)
+# @global TUI_APP_PALETTE_CURSOR — строка курсора внутри вида палитры (категория: state)
+declare -gi TUI_APP_PALETTE_CURSOR=0
+# @global TUI_APP_PALETTE_SCROLL — Tui: first visible row of the palette view
+#   (category: state)
+# @global TUI_APP_PALETTE_SCROLL — первая видимая строка вида палитры (категория: state)
+declare -gi TUI_APP_PALETTE_SCROLL=0
 # @global TUI_APP_FORM_FIELDS — Tui: form field definitions, \x1f-joined
 #   entries "type\x1fname\x1flabel\x1fextra" (category: state)
 # @global TUI_APP_FORM_FIELDS — Tui: определения полей формы, записи
@@ -226,6 +255,12 @@ tui::app::__reset() {
     TUI_APP_PICKER_FILTER_MODE=0
     TUI_APP_PICKER_CURSOR=0
     TUI_APP_PICKER_SCROLL=0
+    TUI_APP_PALETTE_CMDS=()
+    TUI_APP_PALETTE_ORDER=()
+    TUI_APP_PALETTE_FILTER=""
+    TUI_APP_PALETTE_VIEW=()
+    TUI_APP_PALETTE_CURSOR=0
+    TUI_APP_PALETTE_SCROLL=0
     TUI_APP_FORM_FIELDS=()
     TUI_APP_FORM_VALUES=()
     TUI_APP_FORM_CURSOR=0
@@ -593,6 +628,55 @@ tui::app::form::validate() {
     return "${E_SUCCESS:-0}"
 }
 
+# @description Register a command for the command palette (opened with
+# @description Ctrl-P or tui::app::palette::open). The callback is invoked
+# @description with the command name as its argument when the user confirms
+# @description the entry. Redefining a name keeps its position in the list.
+# @description Зарегистрировать команду для палитры команд (открывается
+# @description Ctrl-P или tui::app::palette::open). Колбэк вызывается с именем
+# @description команды аргументом при подтверждении записи. Переопределение
+# @description имени сохраняет позицию в списке.
+# @param $1 command name, $2 description, $3 callback name
+tui::app::palette::add() {
+    local -r name="${1:?palette command name required}" desc="${2:-}"
+    local -r cb="${3:?palette command callback required}"
+    TUI_APP_PALETTE_CMDS["${name}"]="${desc}"$'\x1f'"${cb}"
+    # Новое имя добавляется в конец; переопределение сохраняет позицию
+    # A new name joins the end; redefining keeps the position
+    local -i i
+    for (( i = 0; i < ${#TUI_APP_PALETTE_ORDER[@]}; i++ )); do
+        [[ "${TUI_APP_PALETTE_ORDER[i]}" == "${name}" ]] && return "${E_SUCCESS:-0}"
+    done
+    TUI_APP_PALETTE_ORDER+=("${name}")
+    return "${E_SUCCESS:-0}"
+}
+
+# @description Open the command palette modal. It lists the registered
+# @description commands (tui::app::palette::add); typing filters them (case-
+# @description insensitive subsequence, commands whose first match comes
+# @description earlier rank higher), UP/DOWN/PGUP/PGDN/HOME/END navigate the
+# @description list (long lists scroll), ENTER runs the command under the
+# @description cursor (its callback receives the command name), ESC closes.
+# @description Открыть модалку палитры команд. Показывает зарегистрированные
+# @description команды (tui::app::palette::add); ввод фильтрует их
+# @description (подпоследовательность без учёта регистра, выше команды с более
+# @description ранним первым совпадением), UP/DOWN/PGUP/PGDN/HOME/END ходят по
+# @description списку (длинный список прокручивается), ENTER выполняет команду
+# @description под курсором (её колбэк получает имя команды аргументом), ESC
+# @description закрывает палитру.
+# @param $1 [title, default "Commands"]
+tui::app::palette::open() {
+    TUI_APP_MODAL="palette"
+    TUI_APP_MODAL_TITLE="${1:-Commands}"
+    TUI_APP_MODAL_SUBMIT=""
+    TUI_APP_MODAL_CANCEL=""
+    TUI_APP_PALETTE_FILTER=""
+    TUI_APP_PALETTE_CURSOR=0
+    TUI_APP_PALETTE_SCROLL=0
+    tui::app::__palette_rebuild
+    return "${E_SUCCESS:-0}"
+}
+
 # @description Declare a table widget inside a window. The table creates a
 #   window (box + focus), so TAB/ENTER and focus navigation work as usual.
 #   Columns are optional arguments; without them the table has a single
@@ -696,6 +780,10 @@ tui::app::close_modal() {
     TUI_APP_PICKER_FILTER_MODE=0
     TUI_APP_PICKER_CURSOR=0
     TUI_APP_PICKER_SCROLL=0
+    TUI_APP_PALETTE_FILTER=""
+    TUI_APP_PALETTE_VIEW=()
+    TUI_APP_PALETTE_CURSOR=0
+    TUI_APP_PALETTE_SCROLL=0
     TUI_APP_FORM_ERR=""
     return "${E_SUCCESS:-0}"
 }
@@ -834,6 +922,47 @@ tui::app::__draw_modal() {
                     mark="[ ] "
                 fi
                 tui::put "${r}" $(( TUI_CENTER_X + 3 )) "${mark}${text}" "${rst}"
+            done
+            ;;
+        palette)
+            # Высота: как у пикера — верхняя рамка + строка фильтра + по
+            #   строке на видимую команду + нижняя рамка, с зажимом по экрану.
+            # Высота палитры: как у пикера.
+            # Height: like the picker — top border + filter line + one row
+            #   per visible command + bottom border, clamped to the screen.
+            local -i i r ph vis scroll
+            local name desc line rst mark
+            ph=$(( ${#TUI_APP_PALETTE_VIEW[@]} + 4 ))
+            (( ph > TUI_LINES - 2 )) && ph=$(( TUI_LINES - 2 ))
+            vis=$(( ph - 4 ))
+            (( vis < 0 )) && vis=0
+            scroll="${TUI_APP_PALETTE_SCROLL}"
+            (( scroll < 0 )) && scroll=0
+            tui::center "${w}" "${ph}"
+            tui::box "${TUI_CENTER_Y}" "${TUI_CENTER_X}" "${w}" "${ph}" \
+                "${TUI_APP_MODAL_TITLE}" "${st}"
+            # Строка фильтра видна всегда: ввод сразу фильтрует список
+            # The filter line is always visible: typing filters at once
+            tui::put $(( TUI_CENTER_Y + 2 )) $(( TUI_CENTER_X + 2 )) \
+                "/ ${TUI_APP_PALETTE_FILTER}▏"
+            for (( i = scroll; i < ${#TUI_APP_PALETTE_VIEW[@]}; i++ )); do
+                (( i - scroll >= vis )) && break
+                r=$(( TUI_CENTER_Y + 3 + i - scroll ))
+                name="${TUI_APP_PALETTE_VIEW[${i}]}"
+                desc="${TUI_APP_PALETTE_CMDS[${name}]:-}"
+                desc="${desc%%$'\x1f'*}"
+                if (( i == TUI_APP_PALETTE_CURSOR )); then
+                    rst="$(tui::theme::get sel)"
+                    mark="▸ "
+                else
+                    rst=""
+                    mark="  "
+                fi
+                line="${name}"
+                is::not_empty "${desc}" && line="${name} — ${desc}"
+                line="${mark}${line}"
+                line="${line:0:$(( w - 6 ))}"
+                tui::put "${r}" $(( TUI_CENTER_X + 3 )) "${line}" "${rst}"
             done
             ;;
         form)
@@ -1122,6 +1251,165 @@ tui::app::__key_picker() {
         TUI_APP_PICKER_SCROLL="${TUI_APP_PICKER_CURSOR}"
     elif (( TUI_APP_PICKER_CURSOR >= TUI_APP_PICKER_SCROLL + vvis )); then
         TUI_APP_PICKER_SCROLL=$(( TUI_APP_PICKER_CURSOR - vvis + 1 ))
+    fi
+    return 0
+}
+
+# @private
+# @description Check whether the filter is a case-insensitive subsequence of
+# @description the name; on success sets REPLY to the 0-based index of the
+# @description first matched character (the ranking key: earlier is better),
+# @description otherwise REPLY=-1. An empty filter matches at rank 0.
+# @description Проверить, является ли фильтр подпоследовательностью имени без
+# @description учёта регистра; при успехе кладёт в REPLY 0-основанный индекс
+# @description первого совпавшего символа (ключ ранжирования: раньше — выше),
+# @description иначе REPLY=-1. Пустой фильтр совпадает с рангом 0.
+# @param $1 command name, $2 filter text; result in REPLY
+tui::app::__palette_match() {
+    local -r name_l="${1,,}" filt_l="${2,,}"
+    if is::empty "${filt_l}"; then
+        REPLY=0
+        return 0
+    fi
+    local -i fi=0 i first=-1
+    for (( i = 0; i < ${#name_l} && fi < ${#filt_l}; i++ )); do
+        if [[ "${name_l:i:1}" == "${filt_l:fi:1}" ]]; then
+            (( first < 0 )) && first=$i
+            # fi=$(( fi + 1 )), а не (( fi++ )): пост-инкремент из нуля даёт
+            # статус 1 и под errexit убивает оболочку
+            fi=$(( fi + 1 ))
+        fi
+    done
+    if (( fi == ${#filt_l} )); then
+        REPLY=$first
+    else
+        REPLY=-1
+    fi
+    return 0
+}
+
+# @private
+# @description Rebuild the palette view: with an empty filter it is the full
+# @description registry in declaration order; otherwise the commands whose
+# @description name contains the filter as a case-insensitive subsequence,
+# @description ranked by the position of their first match (ties keep the
+# @description declaration order). Resets the cursor and the scroll.
+# @description Перестроить вид палитры: при пустом фильтре — весь реестр в
+# @description порядке объявления; иначе команды, имя которых содержит фильтр
+# @description как подпоследовательность без учёта регистра, отсортированные
+# @description по позиции первого совпадения (при равенстве сохраняется
+# @description порядок объявления). Сбрасывает курсор и прокрутку.
+tui::app::__palette_rebuild() {
+    TUI_APP_PALETTE_VIEW=()
+    TUI_APP_PALETTE_CURSOR=0
+    TUI_APP_PALETTE_SCROLL=0
+    local name
+    if is::empty "${TUI_APP_PALETTE_FILTER}"; then
+        if (( ${#TUI_APP_PALETTE_ORDER[@]} > 0 )); then
+            TUI_APP_PALETTE_VIEW=("${TUI_APP_PALETTE_ORDER[@]}")
+        fi
+        return 0
+    fi
+    # Кандидаты «ранг\x1fимя», затем устойчивая сортировка вставками по
+    # рангу: одинаковые ранги сохраняют порядок объявления
+    # Candidates "rank\x1fname", then a stable insertion sort by rank: equal
+    # ranks keep the declaration order
+    local -a cand=() sorted=()
+    for name in ${TUI_APP_PALETTE_ORDER[@]+"${TUI_APP_PALETTE_ORDER[@]}"}; do
+        tui::app::__palette_match "${name}" "${TUI_APP_PALETTE_FILTER}"
+        (( REPLY >= 0 )) && cand+=("${REPLY}"$'\x1f'"${name}")
+    done
+    local -i i j rank jrank
+    for (( i = 0; i < ${#cand[@]}; i++ )); do
+        rank="${cand[i]%%$'\x1f'*}"
+        j=${#sorted[@]}
+        while (( j > 0 )); do
+            jrank="${sorted[j-1]%%$'\x1f'*}"
+            (( jrank <= rank )) && break
+            sorted[j]="${sorted[j-1]}"
+            j=$(( j - 1 ))
+        done
+        sorted[j]="${cand[i]}"
+    done
+    for (( i = 0; i < ${#sorted[@]}; i++ )); do
+        TUI_APP_PALETTE_VIEW+=("${sorted[i]#*$'\x1f'}")
+    done
+    return 0
+}
+
+# @private
+# @description Handle one key in the command palette modal: printable keys
+# @description extend the filter (BACKSPACE deletes one character), UP/DOWN/
+# @description PGUP/PGDN/HOME/END navigate the ranked view, ENTER runs the
+# @description command under the cursor (its callback receives the command
+# @description name), ESC closes the palette.
+# @description Обработать одну клавишу в модалке палитры: печатаемые клавиши
+# @description дополняют фильтр (BACKSPACE удаляет один символ), UP/DOWN/
+# @description PGUP/PGDN/HOME/END ходят по ранжированному виду, ENTER
+# @description выполняет команду под курсором (её колбэк получает имя команды
+# @description аргументом), ESC закрывает палитру.
+tui::app::__key_palette() {
+    local -i n=${#TUI_APP_PALETTE_VIEW[@]}
+    local -i vis=$(( TUI_LINES - 6 ))
+    (( vis < 1 )) && vis=1
+    (( n < vis )) && vis=${n}
+    case "${TUI_KEY}" in
+        BACKSPACE)
+            TUI_APP_PALETTE_FILTER="${TUI_APP_PALETTE_FILTER%?}"
+            tui::app::__palette_rebuild
+            ;;
+        UP)
+            (( TUI_APP_PALETTE_CURSOR > 0 )) && \
+                TUI_APP_PALETTE_CURSOR=$(( TUI_APP_PALETTE_CURSOR - 1 ))
+            ;;
+        DOWN)
+            (( n > 0 && TUI_APP_PALETTE_CURSOR + 1 < n )) && \
+                TUI_APP_PALETTE_CURSOR=$(( TUI_APP_PALETTE_CURSOR + 1 ))
+            ;;
+        PGUP|PGDN|HOME|END)
+            if (( n == 0 )); then
+                TUI_APP_PALETTE_CURSOR=0
+            else
+                case "${TUI_KEY}" in
+                    PGUP) TUI_APP_PALETTE_CURSOR=$(( TUI_APP_PALETTE_CURSOR - vis )) ;;
+                    PGDN) TUI_APP_PALETTE_CURSOR=$(( TUI_APP_PALETTE_CURSOR + vis )) ;;
+                    HOME) TUI_APP_PALETTE_CURSOR=0 ;;
+                    END)  TUI_APP_PALETTE_CURSOR=$(( n - 1 )) ;;
+                esac
+                (( TUI_APP_PALETTE_CURSOR < 0 )) && TUI_APP_PALETTE_CURSOR=0
+                (( TUI_APP_PALETTE_CURSOR >= n )) && \
+                    TUI_APP_PALETTE_CURSOR=$(( n - 1 ))
+            fi
+            ;;
+        ENTER)
+            (( n == 0 )) && return 0
+            # Имя и колбэк фиксируются до сброса состояния
+            # Name and callback are captured before the state reset
+            local -r name="${TUI_APP_PALETTE_VIEW[${TUI_APP_PALETTE_CURSOR}]}"
+            local -r cdata="${TUI_APP_PALETTE_CMDS[${name}]:-}"
+            local -r cb="${cdata#*$'\x1f'}"
+            tui::app::close_modal
+            is::not_empty "${cb}" && "${cb}" "${name}"
+            ;;
+        ESC)
+            tui::app::close_modal
+            ;;
+        *)
+            # Только печатаемые символы идут в фильтр; управляющие
+            # (Ctrl-…) игнорируются
+            # Printable characters only; control chars (Ctrl-…) are ignored
+            [[ "${TUI_KEY}" == [[:print:]] ]] || return 0
+            TUI_APP_PALETTE_FILTER+="${TUI_KEY}"
+            tui::app::__palette_rebuild
+            ;;
+    esac
+    # Прокрутка следует за курсором / Scroll follows the cursor
+    if (( n == 0 )); then
+        TUI_APP_PALETTE_SCROLL=0
+    elif (( TUI_APP_PALETTE_CURSOR < TUI_APP_PALETTE_SCROLL )); then
+        TUI_APP_PALETTE_SCROLL="${TUI_APP_PALETTE_CURSOR}"
+    elif (( TUI_APP_PALETTE_CURSOR >= TUI_APP_PALETTE_SCROLL + vis )); then
+        TUI_APP_PALETTE_SCROLL=$(( TUI_APP_PALETTE_CURSOR - vis + 1 ))
     fi
     return 0
 }
@@ -1586,6 +1874,10 @@ tui::app::key() {
             tui::app::__key_form
             return 0
             ;;
+        palette)
+            tui::app::__key_palette
+            return 0
+            ;;
     esac
 
     # Явные биндинги имеют приоритет / Explicit bindings take precedence
@@ -1597,6 +1889,14 @@ tui::app::key() {
             IFS=$'\x1e' read -ra barg <<< "${bdata#*$'\x1e'}"
         fi
         "${bcb}" "${barg[@]}"
+        return 0
+    fi
+
+    # Ctrl-P открывает палитру команд; key_read отдаёт символ как есть,
+    # именованной клавиши у Ctrl-P нет / Ctrl-P opens the command palette;
+    # key_read passes the char through, Ctrl-P has no key name
+    if [[ "${TUI_KEY}" == $'\x10' ]]; then
+        tui::app::palette::open
         return 0
     fi
 
