@@ -11,7 +11,7 @@ Sources:
 - [lib/tui/tui.sh](../../../lib/tui/tui.sh) — engine: buffers, `tui::put`,
   `tui::box`, widgets, modals, themes, key parser.
 - [lib/tui/app.sh](../../../lib/tui/app.sh) — high-level application layer:
-  windows, buttons, bindings, statusbar, main loop.
+  windows, buttons, bindings, statusbar, main loop, widgets.
 - [lib/tui/layout.sh](../../../lib/tui/layout.sh) — integer frame geometry
   (clamp/inner/anchor/split/pane/fit).
 - [lib/tui/panel.sh](../../../lib/tui/panel.sh) — focusable panels.
@@ -130,7 +130,8 @@ position.
 ## Applications: `tui::app::*`
 
 The declarative layer: windows and buttons, key bindings, message/input/
-confirm modals, statusbar, `draw_hook` and the main loop.
+confirm modals, statusbar, `draw_hook`, the main loop and widgets (picker,
+table, form, command palette, tabs — see below).
 
 ```bash
 load "lib/tui/app"
@@ -145,11 +146,14 @@ tui::app::draw_hook my_hook
 tui::app::run
 ```
 
-Application focus is one combined order `[windows…, buttons…]` (declaration
-order within each group). Keys: `TAB`/right/down — next, `shift-TAB`/left/up —
-previous; the cycle is closed. From an empty focus: next → first, previous →
-last. A focused window/button gets a double border and the theme
-`button,focus` / `label` slot; unfocused ones are byte-identical to before.
+Application focus is one combined order `[windows…, buttons and tab strips…]`:
+first the windows in declaration order (a table is a window too), then the
+buttons and tab strips as one list in declaration order. Keys: `TAB`/right/
+down — next, `shift-TAB`/left/up — previous; the cycle is closed. From an
+empty focus: next → first, previous → last. The default quit key is `q`
+(also `Q`/`й`/`Й` — the Cyrillic layout). A focused window/button gets a
+double border and the theme `button,focus` / `label` slot; unfocused ones
+are byte-identical to before.
 
 The window draw order is the declaration order (deterministic overlap);
 redefining a window/button overwrites the data without duplicating the entry.
@@ -186,7 +190,8 @@ existing function; otherwise it is the first item. `SPACE` toggles the item
 under the cursor, arrows/`PGUP`/`PGDN`/`HOME`/`END` navigate the list, `/`
 enters filter mode (`ESC` clears the filter and stays in the picker), `ENTER`
 confirms — the callback receives the selected values as arguments in the
-original order; `ESC`/`q` cancel (the cancel callback runs when set).
+original order; `ESC`/`q` (also `Q`/`й`/`Й`) cancel (the cancel callback runs
+when set).
 
 ### Table — `tui::app::table`
 
@@ -219,15 +224,18 @@ cancel callback only when it names an existing function). A field spec is
 `ENTER` collects `name=value` pairs and passes them to the submit callback in
 field order (the submit helper needs `local IFS=' '`); validation runs before
 the callback, and on `rc≠0` the form stays open with an error message (the
-callback may set `TUI_APP_FORM_ERR`).
+callback may set `TUI_APP_FORM_ERR`; unset — «validation failed»).
 
-`TAB`/`BTAB`/`UP`/`DOWN` move between fields; in text fields `LEFT`/`RIGHT`/
-`HOME`/`END` move the caret and `SPACE` inserts a character; in a `select`,
-`LEFT`/`RIGHT` cycle the options; a `checkbox` toggles with `SPACE`. The `q`
-character is typed into text instead of quitting. `ESC` closes the form;
-field values stay readable later via `tui::app::form::value` (until the next
-`form` call). `tui::app::form::set name value` sets a field value
-(unknown field — a warning and `E_BAD_ARG`).
+`TAB`/`BTAB` move between fields (`UP`/`DOWN` do the same outside a
+`select`; in a `select` they cycle its options instead of moving); in text
+fields `LEFT`/`RIGHT`/`HOME`/`END` move the caret, `SPACE` inserts a
+character and `BACKSPACE` deletes; in a `select` the options cycle with
+`LEFT`/`RIGHT`/`UP`/`DOWN` (the first option
+is the initial value); a `checkbox` toggles with `SPACE`, `LEFT` clears it
+and `RIGHT` sets it (initially off). The `q` character is typed into text
+instead of quitting. `ESC` closes the form; field values stay readable later
+via `tui::app::form::value` (until the next `form` call). `tui::app::form::set
+name value` sets a field value (unknown field — a warning and `E_BAD_ARG`).
 
 ### Command palette — `Ctrl-P`
 
@@ -254,11 +262,12 @@ tui::app::on main tab_changed                       # tab switch and ENTER
 ```
 
 A tab strip is declared at an absolute screen position and joins the shared
-focus order with buttons (`TAB`/`BTAB`); redefining an id keeps its position
-without duplicating the entry. The active tab draws in the `sel` style, the
-others in `dim`, separator `│`; when focused, a `▌` marker in the `accent`
-style stands before the first label. While the strip has focus, `LEFT`/
-`RIGHT` (`h`/`l`) move the active tab clamped at the ends (the callback fires
+focus order with buttons (`TAB`/`BTAB`); redefining an id keeps its position,
+does not duplicate the entry and resets the active tab to the first one.
+The active tab draws in the `sel` style, the others in `dim`, separator
+`│`; when focused, a `▌` marker in the `accent` style stands before the
+first label. While the strip has focus, `LEFT`/`RIGHT` (`h`/`l`) move the
+active tab clamped at the ends (the callback fires
 only on change, with the tab label as the argument), digits `1-9` jump to a
 tab by number, and `ENTER` re-fires the callback with the active tab's label.
 The current label reads via `tui::app::tabs::active id` and is set via
@@ -272,8 +281,12 @@ The current label reads via `tui::app::tabs::active id` and is set via
   [tests/tui_pty.sh](../../../tests/tui_pty.sh) (`tui_pty::available/run/dump/plain`
   on top of util-linux `script(1)`), the showcase
   [examples/tui_showcase.sh](../../../examples/tui_showcase.sh) and the tests
-  [tests/e2e/testtuiptye2e.sh](../../../tests/e2e/testtuiptye2e.sh). The
-  tests skip gracefully when `script`/`timeout` are unavailable.
+  [tests/e2e/testtuiptye2e.sh](../../../tests/e2e/testtuiptye2e.sh); for the
+  widgets — the showcase
+  [examples/widgets_showcase.sh](../../../examples/widgets_showcase.sh) and
+  the e2e
+  [tests/e2e/testwidgetsptye2e.sh](../../../tests/e2e/testwidgetsptye2e.sh).
+  The tests skip gracefully when `script`/`timeout` are unavailable.
 
 ## See also
 
