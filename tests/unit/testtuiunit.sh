@@ -229,6 +229,113 @@ test_borders() {
     testframework::assert_equal "║" "$(tui::cell 1 0)" "box side drawn"
 }
 
+# @description Позиция лейбла $7: center / right / bottom. box — 1-основные
+#   координаты, tui::cell — 0-основные.
+# @description Label position $7: center / right / bottom. box takes 1-based
+#   coordinates, tui::cell reads 0-based.
+test_box_labelpos() {
+    TUI_COLS=20
+    TUI_LINES=4
+    tui::border::set
+
+    # center: w=20, «Hi» → блок « Hi » (4), leftH=(18-4)/2=7, блок на 0-based кол. 8
+    # center: w=20, "Hi" → block " Hi " (4), leftH=(18-4)/2=7, block at 0-based col 8
+    tui::buf::clear
+    tui::box 1 1 20 3 "Hi" "" center
+    testframework::assert_equal "╭" "$(tui::cell 0 0)" "center: TL drawn"
+    testframework::assert_equal "─" "$(tui::cell 0 1)" "center: left filler is border"
+    testframework::assert_equal " " "$(tui::cell 0 8)" "center: block starts at col 8"
+    testframework::assert_equal "H" "$(tui::cell 0 9)" "center: title char"
+    testframework::assert_equal " " "$(tui::cell 0 11)" "center: trailing space"
+    testframework::assert_equal "─" "$(tui::cell 0 18)" "center: right filler is border"
+    testframework::assert_equal "╮" "$(tui::cell 0 19)" "center: TR drawn"
+
+    # right: блок на 0-based кол. 14..17, один символ рамки перед TR
+    # right: block at 0-based cols 14..17, one border char before TR
+    tui::buf::clear
+    tui::box 1 1 20 3 "Hi" "" right
+    testframework::assert_equal "─" "$(tui::cell 0 13)" "right: filler before block"
+    testframework::assert_equal " " "$(tui::cell 0 14)" "right: block starts at col 14"
+    testframework::assert_equal "H" "$(tui::cell 0 15)" "right: title char"
+    testframework::assert_equal " " "$(tui::cell 0 17)" "right: trailing space"
+    testframework::assert_equal "─" "$(tui::cell 0 18)" "right: single filler before TR"
+    testframework::assert_equal "╮" "$(tui::cell 0 19)" "right: TR drawn"
+
+    # bottom: верхняя рамка сплошная, лейбл на нижней строке (0-based row 2)
+    # bottom: top frame solid, label on the bottom row (0-based row 2)
+    tui::buf::clear
+    tui::box 1 1 20 3 "Hi" "" bottom
+    testframework::assert_equal "─" "$(tui::cell 0 1)" "bottom: top frame solid"
+    testframework::assert_equal "─" "$(tui::cell 0 3)" "bottom: top frame has no label"
+    testframework::assert_equal "╰" "$(tui::cell 2 0)" "bottom: BL drawn"
+    testframework::assert_equal " " "$(tui::cell 2 2)" "bottom: block starts at col 2"
+    testframework::assert_equal "H" "$(tui::cell 2 3)" "bottom: title char"
+    testframework::assert_equal "─" "$(tui::cell 2 6)" "bottom: line continues after label"
+    testframework::assert_equal "╯" "$(tui::cell 2 19)" "bottom: BR drawn"
+}
+
+# @description Явный стиль лейбла $8 перекрывает стиль рамки только на клетках
+#   блока; пустой $8 — лейбл наследует стиль рамки (старое поведение).
+# @description The explicit label style $8 overrides the box style on the
+#   block cells only; an empty $8 makes the label inherit the box style.
+test_box_label_style() {
+    TUI_COLS=20
+    TUI_LINES=4
+    tui::border::set
+    local box_sty label_sty
+    box_sty="$(tui::style white)"
+    label_sty="$(tui::style bold cyan)"
+
+    # default left: блок « Hi » на 0-based кол. 2..5, символ заголовка на кол. 3
+    # default left: block " Hi " at 0-based cols 2..5, title char at col 3
+    tui::buf::clear
+    tui::box 1 1 20 3 "Hi" "${box_sty}" "" "${label_sty}"
+    testframework::assert_equal "${box_sty}" "$(tui::cell_style 0 1)" "label style: border keeps box style"
+    testframework::assert_equal "${label_sty}" "$(tui::cell_style 0 3)" "label style: title gets explicit style"
+    testframework::assert_equal "H" "$(tui::cell 0 3)" "label style: title char intact"
+
+    # пустой $8: лейбл наследует стиль рамки (байт-в-байт старое поведение)
+    # empty $8: label inherits the box style (byte-for-byte old behavior)
+    tui::buf::clear
+    tui::box 1 1 20 3 "Hi" "${box_sty}"
+    testframework::assert_equal "${box_sty}" "$(tui::cell_style 0 3)" "label style: empty \$8 inherits box style"
+}
+
+# @description Вариант рамки $9 меняет символы только этого box'а: глобалы
+#   TUI_BORDER_* не мутируются, неизвестный вариант игнорируется.
+# @description The border variant $9 changes this box only: TUI_BORDER_*
+#   globals are never mutated, an unknown variant is ignored.
+test_box_border_variant() {
+    TUI_COLS=20
+    TUI_LINES=4
+    tui::border::set   # rounded globals
+
+    # $9=double: box рисуется с двойными углами, глобалы не тронуты
+    # $9=double: box drawn with double corners, globals untouched
+    tui::buf::clear
+    tui::box 1 1 10 3 "" "" "" "" double
+    testframework::assert_equal "╔" "$(tui::cell 0 0)" "variant: double TL"
+    testframework::assert_equal "╗" "$(tui::cell 0 9)" "variant: double TR"
+    testframework::assert_equal "═" "$(tui::cell 0 1)" "variant: double top line"
+    testframework::assert_equal "║" "$(tui::cell 1 0)" "variant: double side"
+    testframework::assert_equal "╚" "$(tui::cell 2 0)" "variant: double BL"
+    testframework::assert_equal "╝" "$(tui::cell 2 9)" "variant: double BR"
+    testframework::assert_equal "╭" "${TUI_BORDER_TL}" "variant: globals not mutated"
+
+    # пустой $9: текущие глобалы (rounded) / empty $9: current globals
+    tui::buf::clear
+    tui::box 1 1 10 3 "" "" "" "" ""
+    testframework::assert_equal "╭" "$(tui::cell 0 0)" "variant: empty keeps globals"
+
+    # неизвестный вариант: игнорируется, рисуется текущая рамка, код возврата 0
+    # unknown variant: ignored, current border drawn, return code 0
+    tui::buf::clear
+    tui::box 1 1 10 3 "" "" "" "" bogus
+    local rc=$?
+    testframework::assert_equal "0" "${rc}" "variant: unknown variant returns 0"
+    testframework::assert_equal "╭" "$(tui::cell 0 0)" "variant: unknown ignored"
+}
+
 main() {
     print_header "TUI Unit Tests / Модульные тесты TUI"
 
@@ -252,6 +359,9 @@ main() {
 
     testframework::section "Box / Рамка"
     test_box_long_title
+    test_box_labelpos
+    test_box_label_style
+    test_box_border_variant
 
     testframework::section "Modals / Модальные окна"
     test_modal_stack

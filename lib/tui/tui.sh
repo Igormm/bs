@@ -1266,33 +1266,94 @@ tui::border::set() {
 
 # @description Bordered box with optional title.
 # @description Рамка с опциональным заголовком.
-#   Стили: double/single/rounded/dashed/thick/none (tui::border::set).
-#   Заголовок — «встроенный»: линия не прерывается, текст в середине.
-#   Title is inline: the line is unbroken, text sits in the middle.
-# @param $1 row, $2 col, $3 width, $4 height, $5 [title], $6 [style]
+#   Позиция лейбла ($7 labelpos): left (default — верхняя рамка от колонки +2,
+#   байт-в-байт старое поведение) / center (по центру верхней рамки) /
+#   right (у правого края верхней рамки) / bottom (нижняя рамка, от колонки +2).
+#   $8 — явный SGR-стиль лейбла; пусто — лейбл наследует стиль рамки ($6).
+#   $9 — вариант рамки только для этого box'а (rounded/single/double/dashed/
+#   thick/none, как tui::border::set); пусто — текущие глобалы TUI_BORDER_*.
+#   Вариант не мутирует глобалы, box'ы можно вкладывать; неизвестный вариант
+#   игнорируется (рисует текущей рамкой). Без заголовка labelpos игнорируется.
+#   Label position: left/center/right/bottom; $8 explicit label SGR (empty:
+#   inherits the box style); $9 per-box border variant (globals are never
+#   mutated; unknown variant is ignored). Title is inline: the line is unbroken.
+# @param $1 row, $2 col, $3 width, $4 height, $5 [title], $6 [style],
+#   $7 [labelpos], $8 [label style], $9 [border variant]
 tui::box() {
   local -r r="$1" c="$2" w="$3" h="$4" title="${5-}" style="${6-}"
-  local -i i
-  local top shown_title="${title}"
-  top="${TUI_BORDER_TL}${TUI_BORDER_H}"
+  local -r labelpos="${7:-left}" label_style="${8-}" variant="${9-}"
+  local -i i blocklen=0 lput=0 avail leftH rightH
+  local top shown_title="" label_block="" __box_rep
+  # Символы рамки: вариант подменяет их в локалах, глобалы TUI_BORDER_* не
+  # трогаем — вложенные и соседние box'ы не влияют друг на друга, без субшеллов.
+  # Border chars: a variant swaps them in locals; TUI_BORDER_* globals are never
+  # mutated, so nested and neighbouring boxes do not interfere, fork-free
+  local tl="${TUI_BORDER_TL}" tr="${TUI_BORDER_TR}"
+  local bl="${TUI_BORDER_BL}" br="${TUI_BORDER_BR}"
+  local bh="${TUI_BORDER_H}" bv="${TUI_BORDER_V}"
+  case "${variant}" in
+    ""|rounded) ;;
+    single)  tl="┌" tr="┐" bl="└" br="┘" bh="─" bv="│" ;;
+    double)  tl="╔" tr="╗" bl="╚" br="╝" bh="═" bv="║" ;;
+    dashed)  tl="┌" tr="┐" bl="└" br="┘" bh="┄" bv="┆" ;;
+    thick)   tl="┏" tr="┓" bl="┗" br="┛" bh="━" bv="┃" ;;
+    none)    tl="─" tr="─" bl="─" br="─" bh="─" bv="│" ;;
+    *)       ;; # неизвестный вариант — текущая рамка / unknown: keep current border
+  esac
+  # Лейбл: блок « текст » (пробелы по краям входят в блок) и его 1-основная
+  # колонка-старт lput. Длинный заголовок обрезаем по прежнему правилу w-5,
+  # тогда blocklen <= w-3 и все заполнители любой позиции остаются >= 0.
+  # Label: " text " block (edge spaces included) and its 1-based start column
+  # lput. Long titles are clamped by the usual w-5 rule, so blocklen <= w-3 and
+  # every filler of any position stays >= 0
   if is::not_empty "${title}"; then
-    # длинный заголовок обрезаем, чтобы не уйти в отрицательный repeat
-    # clamp long titles so the repeat count never goes negative
-    local -i avail=$(( w - 5 ))
+    shown_title="${title}"
+    avail=$(( w - 5 ))
     (( avail < 0 )) && avail=0
     (( ${#title} > avail )) && shown_title="${title:0:${avail}}"
-    top+=" ${shown_title} "
-  else
-    shown_title=""
+    # Крошечный box: обрезок пуст — лейбла нет, кроме legacy-left (как раньше)
+    # Tiny box: empty truncation means no label (except legacy-left, as before)
+    if is::not_empty "${shown_title}" || [[ "${labelpos}" == "left" ]]; then
+      label_block=" ${shown_title} "
+      blocklen=${#label_block}
+      lput=$(( c + 2 ))
+      case "${labelpos}" in
+        center) lput=$(( c + 1 + ( w - 2 - blocklen ) / 2 )) ;;
+        right)  lput=$(( c + w - 2 - blocklen )) ;;
+      esac
+    fi
   fi
-  # с заголовком в линии ещё два пробела вокруг него / a title adds two spaces around it
-  local -i fill=$(( w - 3 ))
-  is::not_empty "${shown_title}" && fill=$(( w - ${#shown_title} - 5 ))
-  (( fill < 0 )) && fill=0
-  local __box_rep
-  tui::__repeat "${TUI_BORDER_H}" "${fill}" __box_rep
-  top+="${__box_rep}${TUI_BORDER_TR}"
+  top="${tl}"
+  if [[ -n "${label_block}" && "${labelpos}" != "bottom" ]]; then
+    # Заполнители: left — 1 символ (как раньше), center — симметрично,
+    # right — 1 символ перед правым углом
+    # Fillers: one char on the left (as before), symmetric for center, one for right
+    case "${labelpos}" in
+      center) leftH=$(( ( w - 2 - blocklen ) / 2 )) ;;
+      right)  leftH=$(( w - 3 - blocklen )) ;;
+      *)      leftH=1 ;;
+    esac
+    (( leftH < 0 )) && leftH=0
+    rightH=$(( w - 2 - leftH - blocklen ))
+    (( rightH < 0 )) && rightH=0
+    tui::__repeat "${bh}" "${leftH}" __box_rep
+    top+="${__box_rep}${label_block}"
+    tui::__repeat "${bh}" "${rightH}" __box_rep
+    top+="${__box_rep}"
+  else
+    # без лейбла — сплошная линия / no label: solid line
+    tui::__repeat "${bh}" "$(( w - 2 ))" __box_rep
+    top+="${__box_rep}"
+  fi
+  top+="${tr}"
   tui::put "${r}" "${c}" "${top}" "${style}"
+  # Явный стиль лейбла: перекладываем его клетки после отрисовки рамки.
+  # put инлайн-смотрит палитру и перезаписывает SGR только этих клеток.
+  # Explicit label style: overwrite its cells after the frame is drawn; put
+  # looks the palette up inline and rewrites only these cells' SGR run
+  if [[ -n "${label_style}" && -n "${label_block}" && "${labelpos}" != "bottom" ]]; then
+    tui::put "${r}" "${lput}" "${label_block}" "${label_style}"
+  fi
   # Side borders without two put() calls per row. A wizard box is ~34 rows, and
   # two calls each used to cost more than everything else in the frame together.
   # The empty-row case (the usual one right after buf::clear) reuses one
@@ -1309,7 +1370,7 @@ tui::box() {
     fi
   fi
   local side_text side_sty
-  side_text="${TUI_SPACES:0:${cc0}}${TUI_BORDER_V}${TUI_SPACES:0:$(( rc0 - cc0 - 1 ))}${TUI_BORDER_V}"
+  side_text="${TUI_SPACES:0:${cc0}}${bv}${TUI_SPACES:0:$(( rc0 - cc0 - 1 ))}${bv}"
   side_sty="${TUI_SPACES:0:${cc0}}${sch}${TUI_SPACES:0:$(( rc0 - cc0 - 1 ))}${sch}"
   local row srow
   for (( i = 1; i < h - 1; i++ )); do
@@ -1323,13 +1384,20 @@ tui::box() {
     else
       (( ${#row} < rc0 + 1 )) && row+="${TUI_SPACES:0:$(( rc0 + 1 - ${#row} ))}"
       (( ${#srow} < rc0 + 1 )) && srow+="${TUI_SPACES:0:$(( rc0 + 1 - ${#srow} ))}"
-      TUI_ROW_TEXT[__tui_put_rr]="${row:0:${cc0}}${TUI_BORDER_V}${row:$(( cc0 + 1 )):$(( rc0 - cc0 - 1 ))}${TUI_BORDER_V}${row:$(( rc0 + 1 ))}"
+      TUI_ROW_TEXT[__tui_put_rr]="${row:0:${cc0}}${bv}${row:$(( cc0 + 1 )):$(( rc0 - cc0 - 1 ))}${bv}${row:$(( rc0 + 1 ))}"
       TUI_ROW_STY[__tui_put_rr]="${srow:0:${cc0}}${sch}${srow:$(( cc0 + 1 )):$(( rc0 - cc0 - 1 ))}${sch}${srow:$(( rc0 + 1 ))}"
     fi
     TUI_ROW_DIRTY[__tui_put_rr]=1
   done
-  tui::__repeat "${TUI_BORDER_H}" "$(( w - 2 ))" __box_rep
-  tui::put "$(( r + h - 1 ))" "${c}" "${TUI_BORDER_BL}${__box_rep}${TUI_BORDER_BR}" "${style}"
+  tui::__repeat "${bh}" "$(( w - 2 ))" __box_rep
+  tui::put "$(( r + h - 1 ))" "${c}" "${bl}${__box_rep}${br}" "${style}"
+  # Лейбл на нижней рамке: врезается поверх сплошной линии тем же правилом,
+  # что и верхний (блок от колонки +2); стиль — явный $8 либо стиль рамки.
+  # Bottom-frame label: cut into the solid line with the same rule as the top
+  # one (block from column +2); style is the explicit $8 or the box style
+  if [[ -n "${label_block}" && "${labelpos}" == "bottom" ]]; then
+    tui::put "$(( r + h - 1 ))" "$(( c + 2 ))" "${label_block}" "${label_style:-${style}}"
+  fi
 }
 
 # @description Text with clipping / Текст с обрезкой.
