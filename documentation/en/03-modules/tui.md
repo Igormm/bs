@@ -157,6 +157,22 @@ redefining a window/button overwrites the data without duplicating the entry.
 Callbacks (`tui::app::on`, `tui::app::bind`, modal close callbacks) are run
 as a command — pass a function name, not multi-line text.
 
+### Modals
+
+```bash
+tui::app::message_modal "Done" "Operation finished" [close_cb]
+tui::app::input_modal "Name?" my_submit [cancel_cb] [prefill]
+tui::app::confirm_modal "Delete?" "The file will be lost" my_yes [cancel_cb]
+tui::app::close_modal          # close the active modal
+```
+
+- `message_modal`: `Enter`/`Esc`/`q` close it, then the optional close
+  callback runs.
+- `input_modal`: on `Enter` the submit callback receives the text in `$1`;
+  on `Esc` the cancel callback (if any) runs; `$4` is the prefill text.
+- `confirm_modal`: `Enter`/`y` activate the selected option, `Esc`/`n`
+  cancel, `←`/`→`/`Tab` switch Yes/No.
+
 ## Widgets: picker, table, form, palette, tabs
 
 ### Picker — `tui::app::picker_modal`
@@ -218,6 +234,7 @@ field values stay readable later via `tui::app::form::value` (until the next
 ```bash
 tui::app::palette::add new-file "Create a new file" my_new_file
 tui::app::palette::add build    "Build the project" my_build
+tui::app::palette::open "Commands"   # open programmatically (title optional)
 ```
 
 `Ctrl-P` opens the palette modal listing the registered commands; typing

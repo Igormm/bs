@@ -155,6 +155,22 @@ tui::app::run
 Колбэки (`tui::app::on`, `tui::app::bind`, close-cb модалок) исполняются
 как команда — передавайте имя функции, не многострочный текст.
 
+### Модалки
+
+```bash
+tui::app::message_modal "Готово" "Операция завершена" [close_cb]
+tui::app::input_modal "Имя?" my_submit [cancel_cb] [prefill]
+tui::app::confirm_modal "Удалить?" "Файл будет потерян" my_yes [cancel_cb]
+tui::app::close_modal          # закрыть активную модалку
+```
+
+- `message_modal`: `Enter`/`Esc`/`q` закрывают, затем выполняется
+  необязательный колбэк закрытия.
+- `input_modal`: по `Enter` колбэк подтверждения получает текст в `$1`;
+  по `Esc` — колбэк отмены (если задан); `$4` — предзаполненный текст.
+- `confirm_modal`: `Enter`/`y` активируют выбранный вариант, `Esc`/`n`
+  отменяют, `←`/`→`/`Tab` переключают Да/Нет.
+
 ## Виджеты: picker, таблица, форма, палитра, табы
 
 ### Picker — `tui::app::picker_modal`
@@ -217,6 +233,7 @@ tui::app::form "Новая задача" my_submit my_cancel \
 ```bash
 tui::app::palette::add new-file "Создать новый файл" my_new_file
 tui::app::palette::add build    "Собрать проект"     my_build
+tui::app::palette::open "Команды"   # открыть программно (заголовок необязателен)
 ```
 
 `Ctrl-P` открывает модалку палитры со списком зарегистрированных команд;
