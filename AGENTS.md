@@ -179,6 +179,7 @@ Three questions in order; every answer is required BEFORE writing code.
 | Ситуация | Скиллы |
 |---|---|
 | Цикл валидации | `bs-validate` |
+| Экономия контекста, compaction, продолжение сессии | `bs-context-economy` |
 | Бамп версии (`core/version.sh` + CHANGELOG + доки) | `bs-version-bump` |
 | Синхронизация en/ru | `bs-docs-sync` |
 | Сниппеты доков против реальности кода | `bs-check-docs-code` |
@@ -263,7 +264,7 @@ bash-примитивы (`str::*`, `arr::*`, `map::*`, `deps::missing_tools`,
   `bs-cli-markdown-style`, `bs-scenario-audit`
 - **meta (процесс)**: `bs-write-code`, `bs-validate`, `bs-version-bump`, `bs-docs-sync`,
   `bs-commit-style`, `bs-commit-pro`, `bs-audit`, `bs-check-docs-code`, `bs-check-artifacts`,
-  `bs-ai-toolchain`, `bs-code-design`
+  `bs-ai-toolchain`, `bs-code-design`, `bs-context-economy`
 
 Новый скилл → `SKILL.md` с frontmatter (`name/description/type/whenToUse/arguments`,
 поле `tier:`) + регистрация в `.agents/skills/README.md` и в этом списке.

@@ -125,6 +125,7 @@ zsh исполняет posix-ярус: не делит `$var` на слова, `
 | `bs-check-artifacts` | следы AI-генерации и утечки текста запросов |
 | `bs-ai-toolchain` | BS как AI-toolbox: discovery, интроспекция, контракты генерации |
 | `bs-code-design` | цепочка дизайна кода BS поверх методических скиллов |
+| `bs-context-economy` | экономия контекста: точечное чтение, state-файлы `/home/ig/ai-context` между compaction, compaction-протокол с автономией, делегирование, гигиена вывода, prompt cache |
 
 ## Импортированные скиллы (verbatim, не редактируются)
 
