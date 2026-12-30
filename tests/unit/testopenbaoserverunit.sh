@@ -28,6 +28,9 @@ sandbox_new() {
     : > "${SANDBOX}/passwd.calls"
     : > "${SANDBOX}/systemctl.calls"
     : > "${SANDBOX}/curl.calls"
+    : > "${SANDBOX}/chown.calls"
+    : > "${SANDBOX}/runuser.calls"
+    : > "${SANDBOX}/su.calls"
 
     cat > "${SANDBOX}/bin/id" <<EOF
 #!/bin/bash
@@ -69,6 +72,27 @@ EOF
 printf '%s\n' "$@" >> "${FAKE_PASSWD_CALLS}"
 exit 0
 EOF
+    # Под root библиотека действительно вызывает chown/runuser/su от фейкового
+    # сервисного пользователя, которого в системе нет. Фальсифицируем их, чтобы
+    # под root и не-root песочница вела себя одинаково; вызовы логируются.
+    # Under root the library really calls chown/runuser/su as the fake service
+    # user, which does not exist on the system. Fake them so the sandbox
+    # behaves identically under root and non-root; calls are logged.
+    cat > "${SANDBOX}/bin/chown" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$@" >> "${FAKE_CHOWN_CALLS}"
+exit 0
+EOF
+    cat > "${SANDBOX}/bin/runuser" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$@" >> "${FAKE_RUNUSER_CALLS}"
+exit 0
+EOF
+    cat > "${SANDBOX}/bin/su" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$@" >> "${FAKE_SU_CALLS}"
+exit 0
+EOF
     cat > "${SANDBOX}/bin/systemctl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" >> "${FAKE_SYSTEMCTL_CALLS}"
@@ -102,6 +126,9 @@ EOF
     export FAKE_PASSWD_CALLS="${SANDBOX}/passwd.calls"
     export FAKE_SYSTEMCTL_CALLS="${SANDBOX}/systemctl.calls"
     export FAKE_CURL_CALLS="${SANDBOX}/curl.calls"
+    export FAKE_CHOWN_CALLS="${SANDBOX}/chown.calls"
+    export FAKE_RUNUSER_CALLS="${SANDBOX}/runuser.calls"
+    export FAKE_SU_CALLS="${SANDBOX}/su.calls"
 
     export BS_OPENBAO_BIN="${SANDBOX}/bin/bao"
     export BS_OPENBAO_CONFIG="${SANDBOX}/etc/openbao/openbao.hcl"

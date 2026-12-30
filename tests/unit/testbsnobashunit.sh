@@ -91,6 +91,23 @@ main() {
         testframework::summary
         return 0
     fi
+    if testframework::is_root; then
+        # Under `unshare -Urm` started as root only uid 0→0 is mapped, so files
+        # owned by the invoking user are unmapped: the namespace shells lose
+        # the capability overrides on them and cannot read the user-owned home
+        # tree (Permission denied on the repo). The "bs without bash" property
+        # is privilege-independent — skip under root rather than fake a pass.
+        # Под `unshare -Urm`, запущенным от root, маппится только uid 0→0,
+        # поэтому файлы пользователя остаются без отображения: шеллы в
+        # пространстве имён теряют обходы прав и не могут читать домашнее
+        # дерево пользователя (Permission denied на репозитории). Свойство
+        # «bs без bash» не зависит от привилегий — под root пропускаем, а не
+        # имитируем прохождение.
+        testframework::skip "the bs command without bash" "root: unshare -Urm maps only uid 0→0, the namespace shells cannot read the user-owned repo"
+        rm -rf "${T:?}"
+        testframework::summary
+        return 0
+    fi
     : > "${T}/nobash"; chmod +x "${T}/nobash"
     local sb="${T}/sb" tool p sh_name sh_bin out H
     mkdir -p "${sb}/bin"
@@ -104,6 +121,17 @@ main() {
         p="$(PATH="/usr/bin:/bin" type -P "${sh_name}" 2>/dev/null || true)"
         [[ -n "${p}" && "${p}" == /* ]] && ln -sf "${p}" "${sb}/bin/${sh_name}"
     done
+    # The host may have no dc binary while busybox carries a dc applet: link
+    # it so `bs calc` works under every sandbox shell. busybox ash falls back
+    # to its applets on its own, dash does not — without this link only the
+    # ash iteration would pass on hosts lacking dc.
+    # На хосте может не быть бинаря dc, но у busybox есть апплет dc: линкуем
+    # его, чтобы `bs calc` работал в любом шелле песочницы. busybox ash сам
+    # откатывается к своим апплетам, dash — нет: без этой ссылки на хостах
+    # без dc прошёл бы только прогон ash.
+    if [[ ! -e "${sb}/bin/dc" ]] && busybox --list 2>/dev/null | grep -qx dc; then
+        ln -sf "$(command -v busybox)" "${sb}/bin/dc"
+    fi
     write_runner "${sb}"
     for sh_name in ash dash ksh mksh zsh; do
         if [[ ! -x "${sb}/bin/${sh_name}" ]]; then echo "skip: ${sh_name} is not installed — NOT verified / не установлен — НЕ проверено" >&2; continue; fi

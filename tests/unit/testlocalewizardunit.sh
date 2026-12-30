@@ -229,10 +229,18 @@ main() {
         source "${BS_PROJECT_ROOT}/examples/locale_wizard.sh"
         # Simulate lib/system/keyboard not loaded
         unset -f system::keyboard::current
+        # A per-run file in the sandbox, not a fixed /tmp path: a stale
+        # /tmp/miss_err left by another user blocked the redirect under root
+        # (EACCES), leaking an error into the log and leaving stale content
+        # that broke the hint assertions below.
+        # Файл в песочнице на каждый прогон, не фиксированный путь /tmp:
+        # устаревший /tmp/miss_err, оставленный другим пользователем, под
+        # root блокировал редирект (EACCES), ронял ошибку в лог и оставлял
+        # устаревшее содержимое, ломая проверки подсказок ниже.
         rc=0
-        wiz::detect_current >/dev/null 2>/tmp/miss_err || rc=$?
+        wiz::detect_current >/dev/null 2>"${SANDBOX}/miss_err" || rc=$?
         printf 'rc=%d\n' "${rc}"
-        cat /tmp/miss_err
+        cat "${SANDBOX}/miss_err"
     )"
     testframework::assert_command "grep -qx 'rc=1' <<< \"\${miss}\"" \
         "missing keyboard module: wiz::detect_current exits 1"
@@ -253,9 +261,9 @@ main() {
         # Keyboard module IS loaded; only locale is missing
         unset -f system::locale::current
         rc=0
-        wiz::detect_current >/dev/null 2>/tmp/miss_err || rc=$?
+        wiz::detect_current >/dev/null 2>"${SANDBOX}/miss_err" || rc=$?
         printf 'rc=%d\n' "${rc}"
-        cat /tmp/miss_err
+        cat "${SANDBOX}/miss_err"
     )"
     testframework::assert_command "grep -qx 'rc=1' <<< \"\${miss}\"" \
         "missing locale module: wiz::detect_current exits 1"

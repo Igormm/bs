@@ -62,6 +62,18 @@ main() {
         testframework::summary
         return 0
     fi
+    if testframework::is_root; then
+        # Same as testbsnobashunit: `unshare -Urm` as root maps only uid 0→0,
+        # the namespace shells cannot read the user-owned repo, and the
+        # "install without bash" property is privilege-independent.
+        # Как и в testbsnobashunit: `unshare -Urm` от root мапит только
+        # uid 0→0, шеллы в пространстве имён не читают репозиторий
+        # пользователя, а свойство «установка без bash» не зависит от прав.
+        testframework::skip "the whole life cycle with no bash" "root: unshare -Urm maps only uid 0→0, the namespace shells cannot read the user-owned repo"
+        rm -rf "${T:?}"
+        testframework::summary
+        return 0
+    fi
     : > "${T}/nobash"; chmod +x "${T}/nobash"
     local sb="${T}/sb" tool p sh_name sh_bin out H
     mkdir -p "${sb}/bin"

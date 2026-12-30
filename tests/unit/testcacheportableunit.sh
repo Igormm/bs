@@ -117,10 +117,28 @@ test_review_regressions() {
         eq "FIRST" "$(probe "${sh_bin}" 'bs_cache_init; bs_cache_put ab c FIRST; bs_cache_put a bc SECOND; bs_map_clear cacheV; bs_map_clear cacheF; bs_cache_init; bs_cache_get ab c')" "${sh_name}: key|fp gluing does not collide (ab+c vs a+bc)"
         eq "ok
 rc=1" "$(probe "${sh_bin}" 'bs_cache_init; bs_cache_put good fp1 ok; printf "id=../../etc/passwd key=evil fp=f level=2 size=1 created=1 ttl=0 hits=0 used=1\n" >> "$BS_CACHE_DIR/manifest"; printf "garbage line\n" >> "$BS_CACHE_DIR/manifest"; printf "id=e9 key=k2 fp=f2 level=2\n" >> "$BS_CACHE_DIR/manifest"; bs_cache_init; bs_cache_get good fp1; bs_cache_get evil f 2>/dev/null; printf "rc=%s" "$?"')" "${sh_name}: garbage and traversal manifest lines are skipped"
-        eq "rc=3 alive" "$(probe "${sh_bin}" 'bs_cache_init; chmod 500 "$BS_CACHE_DIR"; bs_cache_put k fp1 x 2>/dev/null; printf "rc=%s " "$?"; chmod 700 "$BS_CACHE_DIR"; printf alive')" "${sh_name}: a read-only cache dir gives code 3, not a dead shell"
+        if testframework::is_root; then
+            # root ignores file modes: chmod 500 does not make the dir read-only,
+            # so the code-3 path cannot be exercised under root.
+            # root игнорирует режимы файлов: chmod 500 не делает каталог
+            # read-only, поэтому ветку с кодом 3 под root не воспроизвести.
+            testframework::skip "${sh_name}: a read-only cache dir gives code 3" "root ignores file modes (chmod 500 does not block writes)"
+        else
+            eq "rc=3 alive" "$(probe "${sh_bin}" 'bs_cache_init; chmod 500 "$BS_CACHE_DIR"; bs_cache_put k fp1 x 2>/dev/null; printf "rc=%s " "$?"; chmod 700 "$BS_CACHE_DIR"; printf alive')" "${sh_name}: a read-only cache dir gives code 3, not a dead shell"
+        fi
         eq "bytes=12" "$(probe "${sh_bin}" 'bs_cache_init; bs_cache_put k fp1 "Привет"; bs_cache_stats | grep "^bytes="')" "${sh_name}: size is bytes in every shell (Cyrillic)"
         eq "level=3" "$(probe "${sh_bin}" 'bs_cache_init; bs_cache_put k fp1 x; rm -f "$BS_CACHE_DIR"/v/*; bs_cache_get k fp1 >/dev/null; bs_cache_list | grep -o "level=[0-9]"')" "${sh_name}: an L1 hit without the L2 file keeps level=3 in the manifest"
-        eq "differs" "$(probe "${sh_bin}" 'printf one > "$D/f"; chmod 000 "$D/f"; a=$(bs_cache_fp_files "$D/f"); printf two > "$D/g"; chmod 000 "$D/g"; b=$(bs_cache_fp_files "$D/g"); chmod 600 "$D/f" "$D/g"; [ "$a" != "$b" ] && printf differs')" "${sh_name}: unreadable files get distinct fingerprints"
+        if testframework::is_root; then
+            # root reads chmod-000 files: the "unreadable" precondition does not
+            # hold, so the check would pass vacuously instead of testing the
+            # unreadable-file fingerprint fallback.
+            # root читает файлы с chmod 000: условие «нечитаемый файл» не
+            # выполняется, и проверка прошла бы фиктивно, а не проверила бы
+            # fallback-отпечаток для нечитаемых файлов.
+            testframework::skip "${sh_name}: unreadable files get distinct fingerprints" "root reads chmod-000 files, the check would be vacuous"
+        else
+            eq "differs" "$(probe "${sh_bin}" 'printf one > "$D/f"; chmod 000 "$D/f"; a=$(bs_cache_fp_files "$D/f"); printf two > "$D/g"; chmod 000 "$D/g"; b=$(bs_cache_fp_files "$D/g"); chmod 600 "$D/f" "$D/g"; [ "$a" != "$b" ] && printf differs')" "${sh_name}: unreadable files get distinct fingerprints"
+        fi
         eq "rc=2" "$(probe "${sh_bin}" 'bs_cache_init; bs_cache_put k fp1 x 9999999999 2>/dev/null; echo rc=$?')" "${sh_name}: an oversized ttl is refused (32-bit mksh)"
     done < <(testframework::posix_shells)
 }
