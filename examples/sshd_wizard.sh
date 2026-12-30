@@ -2223,8 +2223,9 @@ sshd_wz::handle_preview_key() {
 # Monitor / Монитор состояния sshd (spec 2026-12-30)
 #
 # Read-only snapshot of the live sshd state in six categories: status &
-# version, sessions, host keys, effective config (sshd -T), authorized_keys
-# and a wizard-vs-live comparison. The monitor never writes anything; every
+# version, sessions (who / ps / ss peers), host keys, key settings (a
+# curated network+auth subset of `sshd -T`), authorized_keys and a
+# wizard-vs-live comparison. The monitor never writes anything; every
 # external probe is guarded by is::command and degrades to an honest
 # «нет данных / no data» note when the source is missing or unreadable
 # (the typical non-root case: `sshd -T` refuses drop-ins it cannot read).
@@ -2336,19 +2337,31 @@ sshd_wz::__monitor_collect_status() {
     return 0
 }
 
-# @private Monitor section 2: active login sessions. Tries `who` first; when
-#   it yields nothing (a host without utmp) it falls back to scanning
+# @private Monitor section 2: active login sessions. First tries `who`;
+#   if it yields nothing (a host without utmp) it falls back to scanning
 #   `ps -eo user=,args=` for `sshd-session: USER@pts/N` lines, skipping
-#   [priv]/[listener] helpers. The line whose tty equals ${SSH_TTY} is marked
-#   as the current one; the data source is noted honestly.
+#   [priv]/[listener] helpers, and then — when still nothing is found — to
+#   `ss -Htn state established` peers on the listening port, so "who is
+#   connected and from where" stays visible even without utmp. The line whose
+#   tty equals ${SSH_TTY} (or peer equals ${SSH_CONNECTION} IP) is marked as
+#   the current one; the data source is noted honestly.
 # @private Секция 2 монитора: активные сессии входа. Сначала пробует `who`;
 #   если он ничего не дал (хост без utmp) — запасное сканирование
 #   `ps -eo user=,args=` на строки `sshd-session: USER@pts/N`, пропуская
-#   вспомогательные [priv]/[listener]. Строка с tty, равным ${SSH_TTY},
-#   помечается как текущая; источник данных указывается честно.
+#   вспомогательные [priv]/[listener], а затем — и там пусто — установленные
+#   TCP-пиры `ss -Htn state established` на слушающем порту, чтобы «кто
+#   подключён и откуда» оставалось видимым даже без utmp. Строка с tty,
+#   равным ${SSH_TTY} (или пир, равный IP из ${SSH_CONNECTION}), помечается
+#   как текущая; источник данных указывается честно.
 sshd_wz::__monitor_collect_sessions() {
     local out="" src="" line user tty w_tty mark found=0 cur_tty="${SSH_TTY-}"
     cur_tty="${cur_tty#/dev/}"
+    # Peer IP of the session we are running in (SSH_CONNECTION="IP port IP port").
+    # Used to mark "you" on the ss data path when SSH_TTY is unavailable.
+    # Пир-IP сессии, в которой работаем (SSH_CONNECTION="IP порт IP порт");
+    # помечает «ты» на пути ss, когда SSH_TTY недоступен.
+    local cur_ip=""
+    [[ -n "${SSH_CONNECTION-}" ]] && cur_ip="${SSH_CONNECTION%% *}"
     sshd_wz::__monitor_push "## 2. Сессии / Sessions"
     if is::command who; then
         out="$(who 2>/dev/null)" || out=""
@@ -2391,6 +2404,38 @@ sshd_wz::__monitor_collect_sessions() {
     fi
     if (( found > 0 )); then
         sshd_wz::__monitor_push "~~ источник / source: ${src}"
+    elif is::command ss; then
+        # utmp-less fallback #2: established TCP peers on the sshd listening
+        # port — shows WHO connects and FROM WHERE even with no utmp and no
+        # matching sshd-session processes visible. Port comes from the live
+        # `sshd -T` map (22 when unknown).
+        # Фолбэк без utmp №2: установленные TCP-пиры на слушающем порту sshd —
+        # видно КТО подключается и ОТКУДА, даже без utmp и видимых процессов
+        # sshd-session. Порт берётся из live-карты `sshd -T` (22, если неизвестен).
+        local -r ssport="${SSHD_WZ_MONITOR_LIVE[port]:-22}"
+        local -A ssseen=()
+        local -i ssfound=0
+        local line_l line_r _q _s _rest pmark
+        while IFS= read -r line; do
+            [[ -z "${line//[[:space:]]/}" ]] && continue
+            # Explicit IFS: strict-mode callers may set IFS to newline+tab,
+            # which would swallow the whole ss line into the first variable.
+            # Явный IFS: строгие вызывающие могут ставить IFS=\n\t, и вся
+            # строка ss ушла бы в первую переменную.
+            IFS=$' \t' read -r _q _s line_l line_r _rest <<< "${line}"
+            [[ "${line_l}" == *":${ssport}" ]] || continue
+            [[ -n "${ssseen[${line_r}]:-}" ]] && continue
+            ssseen["${line_r}"]=1
+            pmark=""
+            [[ -n "${cur_ip}" && "${line_r%%:*}" == "${cur_ip}" ]] && pmark="  ← ты / you"
+            sshd_wz::__monitor_push "  ${line_r}${pmark}"
+            ssfound=$(( ssfound + 1 ))
+        done < <(ss -Htn state established 2>/dev/null)
+        if (( ssfound > 0 )); then
+            sshd_wz::__monitor_push "~~ источник / source: ss (порт / port ${ssport})"
+        else
+            sshd_wz::__monitor_push "~~ нет активных сессий / no active sessions (порт / port ${ssport})"
+        fi
     elif is::command who || is::command ps; then
         sshd_wz::__monitor_push "~~ нет активных сессий / no active sessions"
     else
@@ -2442,28 +2487,47 @@ sshd_wz::__monitor_collect_hostkeys() {
     return 0
 }
 
-# @private Monitor section 4: the effective config dump. `sshd -T` as root
-#   prints the full merged config; as non-root it usually fails on drop-ins
-#   it cannot read. Both outcomes are handled: partial stdout is shown with
-#   a warning, empty stdout with the stderr reason. Capped at 30 lines.
-# @private Секция 4 монитора: действующий конфиг. `sshd -T` под root печатает
-#   полный смёрженный конфиг; без root обычно падает на нечитаемых drop-in.
-#   Оба исхода обрабатываются: частичный stdout показывается с
-#   предупреждением, пустой stdout — причиной из stderr. Лимит — 30 строк.
+# @private Print one key setting from the live `sshd -T` map: '++ key=value'
+#   when present (value truncated to 60 chars), '~~ key: не задан / not set'
+#   when the effective config does not mention it (= sshd default applies).
+# @private Напечатать один ключевой параметр из live-карты `sshd -T`:
+#   '++ key=value', если задан (значение урезано до 60 символов), '~~
+#   key: не задан / not set', если действующий конфиг его не упоминает
+#   (значит действует дефолт sshd).
+sshd_wz::__monitor_key_line() {
+    local key lower val
+    for key in "$@"; do
+        lower="${key,,}"
+        if [[ -n "${SSHD_WZ_MONITOR_LIVE[${lower}]+set}" ]]; then
+            val="${SSHD_WZ_MONITOR_LIVE[${lower}]}"
+            (( ${#val} > 60 )) && val="${val:0:57}..."
+            sshd_wz::__monitor_push "++ ${key}=${val}"
+        else
+            sshd_wz::__monitor_push "~~ ${key}: не задан / not set (дефолт / default)"
+        fi
+    done
+    return 0
+}
+
+# @private Monitor section 4: the KEY settings only — a curated network and
+#   authentication subset of `sshd -T`, read from the parsed live map. The
+#   raw dump (~90 directives) is deliberately not shown: the full config is
+#   one key away in the preview modal (V). Degradation stays honest: missing
+#   sshd, empty output (permission denied) and partial dumps each get their
+#   own note; per-key absence reads as "not set (default)".
+# @private Секция 4 монитора: только КЛЮЧЕВЫЕ параметры — курируемое сетевое
+#   и авторизационное подмножество `sshd -T` из разобранной live-карты.
+#   Сырой дамп (~90 директив) намеренно не печатается: полный конфиг — одна
+#   клавиша в превью (V). Деградация честная: отсутствие sshd, пустой вывод
+#   (permission denied) и частичный дамп получают свою пометку; отсутствие
+#   отдельного ключа читается как «не задан (дефолт)».
 sshd_wz::__monitor_collect_effective() {
-    sshd_wz::__monitor_push "## 4. Действующий конфиг / Effective config (sshd -T)"
+    sshd_wz::__monitor_push "## 4. Ключевые параметры / Key settings (sshd -T)"
     if (( SSHD_WZ_MONITOR_T_RC == 127 )); then
         sshd_wz::__monitor_push "!! ${SSHD_WZ_MONITOR_T_ERR}"
         return 0
     fi
-    local -a lines=()
-    local line
-    while IFS= read -r line; do
-        [[ -z "${line//[[:space:]]/}" ]] && continue
-        lines+=("${line}")
-    done <<< "${SSHD_WZ_MONITOR_EFFECTIVE}"
-    local -i total=${#lines[@]} shown=0
-    if (( total == 0 )); then
+    if [[ -z "${SSHD_WZ_MONITOR_EFFECTIVE}" ]]; then
         sshd_wz::__monitor_push "@@ нет данных / no data (rc=${SSHD_WZ_MONITOR_T_RC})"
         [[ -n "${SSHD_WZ_MONITOR_T_ERR}" ]] && \
             sshd_wz::__monitor_push "!! $(head -1 <<< "${SSHD_WZ_MONITOR_T_ERR}")"
@@ -2472,14 +2536,12 @@ sshd_wz::__monitor_collect_effective() {
     if (( SSHD_WZ_MONITOR_T_RC != 0 )); then
         sshd_wz::__monitor_push "!! частичный вывод / partial dump (rc=${SSHD_WZ_MONITOR_T_RC}) — без root drop-in не читаются / drop-ins unreadable without root"
     fi
-    local i
-    for (( i = 0; i < total && i < 30; i++ )); do
-        sshd_wz::__monitor_push "  ${lines[$i]}"
-        shown=$(( shown + 1 ))
-    done
-    if (( total > shown )); then
-        sshd_wz::__monitor_push "~~ … ещё $(( total - shown )) строк / ... ${total} lines total"
-    fi
+    sshd_wz::__monitor_push "~~ Сеть / Network"
+    sshd_wz::__monitor_key_line port listenaddress addressfamily
+    sshd_wz::__monitor_push "~~ Авторизация / Authentication"
+    sshd_wz::__monitor_key_line permitrootlogin passwordauthentication pubkeyauthentication \
+        kbdinteractiveauthentication usepam maxauthtries
+    sshd_wz::__monitor_push "~~ Полный конфиг / Full config: превью на главном экране / preview on the main screen"
     return 0
 }
 

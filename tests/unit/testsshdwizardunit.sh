@@ -1315,7 +1315,7 @@ case "$1" in
         case "${FAKE_SSHD_T_MODE:-ok}" in
             fail)    echo "Permission denied" >&2; exit 1 ;;
             partial) echo "port 2222"; echo "Permission denied" >&2; exit 1 ;;
-            *)       printf 'port 2222\npubkeyauthentication yes\n' ;;
+            *)       printf 'port 2222\npubkeyauthentication yes\nx11forwarding no\n' ;;
         esac ;;
 esac
 MOCK
@@ -1339,6 +1339,16 @@ esac
 MOCK
     printf '#!/usr/bin/env bash\necho active\n' > "${mtmp}/bin/systemctl"
     printf '#!/usr/bin/env bash\necho "256 SHA256:FAKEFP ${3:-} (ED25519)"\n' > "${mtmp}/bin/ssh-keygen"
+    cat > "${mtmp}/bin/ss" <<'MOCK'
+#!/usr/bin/env bash
+case "${FAKE_SS_MODE:-none}" in
+    none) ;;
+    *)
+        printf '0      0                 0.0.0.0:2222           10.0.0.5:51000\n'
+        printf '0      0              192.168.1.5:2222         10.0.0.6:51001\n'
+        ;;
+esac
+MOCK
     chmod +x "${mtmp}/bin/"*
     printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE user@host\n' > "${mtmp}/home/.ssh/authorized_keys"
     printf 'ssh-rsa AAAAB3NzaC1yc2EFAKE second user@host\n' >> "${mtmp}/home/.ssh/authorized_keys"
@@ -1363,13 +1373,16 @@ MOCK
     testframework::assert_true "'${mon}' == *'1. Статус и версия'*" "monitor: section 1 header"
     testframework::assert_true "'${mon}' == *'2. Сессии'*" "monitor: section 2 header"
     testframework::assert_true "'${mon}' == *'3. Ключи хоста'*" "monitor: section 3 header"
-    testframework::assert_true "'${mon}' == *'4. Действующий конфиг'*" "monitor: section 4 header"
+    testframework::assert_true "'${mon}' == *'4. Ключевые параметры'*" "monitor: section 4 header"
     testframework::assert_true "'${mon}' == *'5. Авторизованные ключи'*" "monitor: section 5 header"
     testframework::assert_true "'${mon}' == *'6. Мастер vs live'*" "monitor: section 6 header"
     testframework::assert_true "'${mon}' == *'OpenSSH_9.6p1 Fake'*" "monitor: version read from stderr"
     testframework::assert_true "'${mon}' == *'testuser pts/0'*" "monitor: who session listed"
     testframework::assert_true "'${mon}' == *'SHA256:FAKEFP'*" "monitor: host key fingerprint"
-    testframework::assert_true "'${mon}' == *'port 2222'*" "monitor: effective config line"
+    testframework::assert_true "'${mon}' == *'++ port=2222'*" "monitor: key setting port from live map"
+    testframework::assert_true "'${mon}' == *'++ pubkeyauthentication=yes'*" "monitor: key setting from live map"
+    testframework::assert_true "'${mon}' == *'~~ permitrootlogin: не задан / not set'*" "monitor: absent key reads as not set"
+    testframework::assert_true "! '${mon}' == *'x11forwarding'*" "monitor: non-key directives filtered out"
     testframework::assert_true "'${mon}' == *'ключей / keys: 4'*" "monitor: authorized_keys count skips comments"
     testframework::assert_equal "0" "${SSHD_WZ_MONITOR_T_RC}" "monitor: sshd -T rc recorded"
     testframework::assert_true "'${mon}' == *'источник / source: who'*" "monitor: who source noted"
@@ -1388,7 +1401,7 @@ MOCK
     testframework::assert_true "'${mon}' == *'!! ≠ PubkeyAuthentication'*" "compare: mismatch row carries !! prefix"
     testframework::assert_true "'${mon}' == *'~~ ? UseDNS=yes'*" "compare: no-live row carries ~~ prefix"
     testframework::assert_equal "2222" "${SSHD_WZ_MONITOR_LIVE[port]}" "compare: live map parses key value"
-    testframework::assert_equal "2" "${#SSHD_WZ_MONITOR_LIVE[@]}" "compare: live map has one entry per -T line"
+    testframework::assert_equal "3" "${#SSHD_WZ_MONITOR_LIVE[@]}" "compare: live map has one entry per -T line"
 
     testframework::section "monitor sessions fallback / сессии без utmp"
     # When `who` returns nothing (a host without utmp), the monitor must fall
@@ -1422,6 +1435,26 @@ MOCK
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
     testframework::assert_true "'${mon}' == *'нет активных сессий / no active sessions'*" "fallback: empty ps means no sessions"
     testframework::assert_true "! '${mon}' == *'источник'*" "fallback: no source note when nothing found"
+    # utmp-less fallback #2: ss peers on the listening port show who connects
+    # and from where when who and ps both yield nothing.
+    # Фолбэк без utmp №2: пиры ss на слушающем порту показывают, кто
+    # подключается и откуда, когда who и ps не дали ничего.
+    local prev_ssh_conn="${SSH_CONNECTION-}"
+    unset SSH_CONNECTION
+    FAKE_WHO_MODE=empty FAKE_PS_MODE=none FAKE_SS_MODE=peers sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'10.0.0.5:51000'*" "ss fallback: peer listed"
+    testframework::assert_true "'${mon}' == *'10.0.0.6:51001'*" "ss fallback: second peer listed"
+    testframework::assert_true "'${mon}' == *'источник / source: ss (порт / port 2222)'*" "ss fallback: source and port noted"
+    # Current-session marker via SSH_CONNECTION peer IP on the ss path.
+    # Маркер текущей сессии через пир-IP из SSH_CONNECTION на пути ss.
+    SSH_CONNECTION="10.0.0.5 51000 192.168.1.5 2222" \
+        FAKE_WHO_MODE=empty FAKE_PS_MODE=none FAKE_SS_MODE=peers sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'10.0.0.5:51000  ← ты / you'*" "ss fallback: current peer marked via SSH_CONNECTION"
+    if [[ -n "${prev_ssh_conn}" ]]; then
+        SSH_CONNECTION="${prev_ssh_conn}"
+    fi
     if [[ -n "${prev_ssh_tty}" ]]; then
         SSH_TTY="${prev_ssh_tty}"
     fi
@@ -1436,7 +1469,7 @@ MOCK
     FAKE_SSHD_T_MODE=partial sshd_wz::monitor_collect
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
     testframework::assert_true "'${mon}' == *'частичный вывод / partial dump'*" "degrade: partial -T marked partial"
-    testframework::assert_true "'${mon}' == *'port 2222'*" "degrade: partial -T stdout still shown"
+    testframework::assert_true "'${mon}' == *'++ port=2222'*" "degrade: partial -T stdout still shown"
     BS_SSHD_BIN="${mtmp}/bin/nonexistent-sshd" sshd_wz::monitor_collect
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
     testframework::assert_equal "127" "${SSHD_WZ_MONITOR_T_RC}" "degrade: missing sshd recorded as 127"

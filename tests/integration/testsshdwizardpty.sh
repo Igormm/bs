@@ -692,20 +692,20 @@ scenario_monitor() {
     wait_for_text "${SESS}" "источник / source: who"
     wait_for_text "${SESS}" "3. Ключи хоста"
     wait_for_text "${SESS}" "SHA256:PTYMOCKFP"
-    wait_for_text "${SESS}" "port 22"
-    wait_for_text "${SESS}" "1–27 / 47"
-    # END → хвост: кап 30 строк, секция 5 (3 ключа) и секция 6.
-    # END → the tail: the 30-line cap, section 5 (3 keys) and section 6.
+    wait_for_text "${SESS}" "4. Ключевые параметры"
+    wait_for_text "${SESS}" "port=22"
+    wait_for_text "${SESS}" "1–27 / 28"
+    # END → хвост: секция 5 (3 ключа) и секция 6.
+    # END → the tail: section 5 (3 keys) and section 6.
     key "${SESS}" End
-    wait_for_text "${SESS}" "21–47 / 47"
-    wait_for_text "${SESS}" "ещё 2 строк"
+    wait_for_text "${SESS}" "2–28 / 28"
     wait_for_text "${SESS}" "ключей / keys: 3"
     wait_for_text "${SESS}" "6. Мастер vs live"
     wait_for_text "${SESS}" "no params set in the wizard"
     # R пересобирает категории и сбрасывает offset в 0.
     # R re-collects the categories and resets the offset to 0.
     key "${SESS}" R
-    wait_for_text "${SESS}" "1–27 / 47"
+    wait_for_text "${SESS}" "1–27 / 28"
     # ESC закрывает модалку (пауза 0.15s — см. примечание перед S3).
     # ESC closes the modal (0.15s pause — see the note before S3).
     sleep 0.15
