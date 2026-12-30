@@ -140,7 +140,10 @@ The monitor (`I`) is a full-screen read-only modal with six categories:
 service status and binary version, active sessions, host keys, the effective
 config (`sshd -T`), the authorized_keys inventory, and a wizard-vs-live
 comparison. Every probe degrades honestly without root (partial dump, "no
-data", "no permission"); `R` inside the modal re-collects the categories,
+data", "no permission"); frame lines carry colour state markers: green `++`
+for a positive state, yellow `@@` for a warning, red `!!` for an error, dim
+`~~` for source notes or degradation; section headers are bold magenta with
+a ◆ marker. `R` inside the modal re-collects the categories,
 `↑↓`/`PgUp`/`PgDn`/`Home`/`End` scroll, `Enter`/`Esc`/`q` close.
 
 Run:

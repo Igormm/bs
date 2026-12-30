@@ -1373,11 +1373,20 @@ MOCK
     testframework::assert_true "'${mon}' == *'ключей / keys: 4'*" "monitor: authorized_keys count skips comments"
     testframework::assert_equal "0" "${SSHD_WZ_MONITOR_T_RC}" "monitor: sshd -T rc recorded"
     testframework::assert_true "'${mon}' == *'источник / source: who'*" "monitor: who source noted"
+    # Visual state prefixes: ++ positive, @@ warning, !! error, ~~ dim note.
+    # Визуальные префиксы состояния: ++ позитив, @@ предупреждение, !! ошибка, ~~ пометка.
+    testframework::assert_true "'${mon}' == *'++ сервис ssh: active'*" "monitor: active service carries ++ prefix"
+    testframework::assert_true "'${mon}' == *'++ ssh_host_ed25519_key.pub: 256 SHA256:FAKEFP'*" "monitor: fingerprint line carries ++ prefix"
+    testframework::assert_true "'${mon}' == *'++ ${mtmp}/home/.ssh/authorized_keys: ключей / keys: 4'*" "monitor: keys count line carries ++ prefix"
+    testframework::assert_true "'${mon}' == *'~~ источник / source: who'*" "monitor: source note carries ~~ prefix"
 
     testframework::section "monitor compare / сравнение мастер vs live"
     testframework::assert_true "'${mon}' == *'= Port=2222'*" "compare: matching value marked ="
     testframework::assert_true "'${mon}' == *'≠ PubkeyAuthentication'*" "compare: differing value marked ≠"
     testframework::assert_true "'${mon}' == *'? UseDNS=yes'*" "compare: missing live data marked ?"
+    testframework::assert_true "'${mon}' == *'++ = Port=2222'*" "compare: match row carries ++ prefix"
+    testframework::assert_true "'${mon}' == *'!! ≠ PubkeyAuthentication'*" "compare: mismatch row carries !! prefix"
+    testframework::assert_true "'${mon}' == *'~~ ? UseDNS=yes'*" "compare: no-live row carries ~~ prefix"
     testframework::assert_equal "2222" "${SSHD_WZ_MONITOR_LIVE[port]}" "compare: live map parses key value"
     testframework::assert_equal "2" "${#SSHD_WZ_MONITOR_LIVE[@]}" "compare: live map has one entry per -T line"
 
@@ -1489,6 +1498,7 @@ MOCK
     local drawn="" key
     for key in $(tui::cell_keys); do drawn+="$(tui::cell "${key%,*}" "${key#*,}")"; done
     testframework::assert_true "'${drawn}' == *'Монитор sshd'*" "draw: monitor title rendered"
+    testframework::assert_true "'${drawn}' == *'◆ 1. Статус'*" "draw: section header rendered with ◆ marker"
 
     PATH="${prev_path}"
     rm -rf "${mtmp}"

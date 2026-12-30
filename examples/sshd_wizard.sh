@@ -2271,12 +2271,15 @@ sshd_wz::__monitor_capture_effective() {
     return 0
 }
 
-# @private Push one frame line onto the collected monitor buffer. A line
-#   starting with '## ' is a category header (drawn bold), one starting with
-#   '!! ' is a warning (drawn red), anything else is plain text.
-# @private Положить одну строку кадра в буфер монитора. Строка с '## ' —
-#   заголовок категории (рисуется жирным), '!! ' — предупреждение (красным),
-#   остальное — обычный текст.
+# @private Push one frame line onto the collected monitor buffer. Prefixes
+#   select the draw style: '## ' category header (bold magenta), '!! ' error
+#   (bold red), '++ ' positive state (green), '@@ ' warning (bold yellow),
+#   '~~ ' dim annotation; anything else is plain text.
+# @private Положить одну строку кадра в буфер монитора. Префиксы выбирают
+#   стиль отрисовки: '## ' — заголовок категории (жирный пурпурный), '!! ' —
+#   ошибка (красный), '++ ' — позитивное состояние (зелёный), '@@ ' —
+#   предупреждение (жёлтый), '~~ ' — приглушённая пометка; остальное —
+#   обычный текст.
 sshd_wz::__monitor_push() {
     SSHD_WZ_MONITOR_LINES+=("$*")
     return 0
@@ -2297,29 +2300,29 @@ sshd_wz::__monitor_collect_status() {
     if is::command systemctl; then
         out="$(systemctl is-active "${BS_SSHD_SERVICE}" 2>/dev/null)" || rc=$?
         if (( rc == 0 )) && [[ "${out}" == "active" ]]; then
-            sshd_wz::__monitor_push "  сервис ${BS_SSHD_SERVICE}: active (запущен / running)"
+            sshd_wz::__monitor_push "++ сервис ${BS_SSHD_SERVICE}: active (запущен / running)"
         else
-            sshd_wz::__monitor_push "  сервис ${BS_SSHD_SERVICE}: ${out:-неизвестно / unknown} (rc=${rc})"
+            sshd_wz::__monitor_push "@@ сервис ${BS_SSHD_SERVICE}: ${out:-неизвестно / unknown} (rc=${rc})"
         fi
     else
-        sshd_wz::__monitor_push "  сервис ${BS_SSHD_SERVICE}: systemctl не найден / not found — нет данных / no data"
+        sshd_wz::__monitor_push "~~ сервис ${BS_SSHD_SERVICE}: systemctl не найден / not found — нет данных / no data"
     fi
 
     if is::command "${BS_SSHD_BIN}"; then
         # sshd -V prints the version on stderr (stdout stays empty), so
         # merge the streams. rc==0 even on real OpenSSH.
         out="$("${BS_SSHD_BIN}" -V 2>&1 | head -1)"
-        sshd_wz::__monitor_push "  бинарник ${BS_SSHD_BIN}: ${out:-нет данных / no data}"
+        sshd_wz::__monitor_push "++ бинарник ${BS_SSHD_BIN}: ${out:-нет данных / no data}"
     else
-        sshd_wz::__monitor_push "  бинарник ${BS_SSHD_BIN}: не найден / not found — нет данных / no data"
+        sshd_wz::__monitor_push "!! бинарник ${BS_SSHD_BIN}: не найден / not found — нет данных / no data"
     fi
 
     if [[ -n "${BS_SSHD_MAIN}" && -r "${BS_SSHD_MAIN}" ]]; then
-        sshd_wz::__monitor_push "  основной конфиг ${BS_SSHD_MAIN}: есть / present (читается / readable)"
+        sshd_wz::__monitor_push "++ основной конфиг ${BS_SSHD_MAIN}: есть / present (читается / readable)"
     elif [[ -n "${BS_SSHD_MAIN}" && -e "${BS_SSHD_MAIN}" ]]; then
-        sshd_wz::__monitor_push "  основной конфиг ${BS_SSHD_MAIN}: нет прав / no permission"
+        sshd_wz::__monitor_push "@@ основной конфиг ${BS_SSHD_MAIN}: нет прав / no permission"
     else
-        sshd_wz::__monitor_push "  основной конфиг ${BS_SSHD_MAIN:-?}: отсутствует / missing"
+        sshd_wz::__monitor_push "!! основной конфиг ${BS_SSHD_MAIN:-?}: отсутствует / missing"
     fi
 
     local -i dropins=0
@@ -2329,7 +2332,7 @@ sshd_wz::__monitor_collect_status() {
         dropins=$(( dropins + 1 ))
     done
     shopt -u nullglob
-    sshd_wz::__monitor_push "  drop-in каталог ${BS_SSHD_DIR}: ${dropins} *.conf"
+    sshd_wz::__monitor_push "~~ drop-in каталог ${BS_SSHD_DIR}: ${dropins} *.conf"
     return 0
 }
 
@@ -2387,11 +2390,11 @@ sshd_wz::__monitor_collect_sessions() {
         done < <(ps -eo user=,args= 2>/dev/null)
     fi
     if (( found > 0 )); then
-        sshd_wz::__monitor_push "  источник / source: ${src}"
+        sshd_wz::__monitor_push "~~ источник / source: ${src}"
     elif is::command who || is::command ps; then
-        sshd_wz::__monitor_push "  нет активных сессий / no active sessions"
+        sshd_wz::__monitor_push "~~ нет активных сессий / no active sessions"
     else
-        sshd_wz::__monitor_push "  who и ps не найдены / not found — нет данных / no data"
+        sshd_wz::__monitor_push "@@ who и ps не найдены / not found — нет данных / no data"
     fi
     return 0
 }
@@ -2412,7 +2415,7 @@ sshd_wz::__monitor_collect_hostkeys() {
     done
     shopt -u nullglob
     if (( ${#pubs[@]} == 0 )); then
-        sshd_wz::__monitor_push "  ключи не найдены в ${BS_SSHD_DIR} / no keys found"
+        sshd_wz::__monitor_push "!! ключи не найдены в ${BS_SSHD_DIR} / no keys found"
         return 0
     fi
     local -a missing=()
@@ -2421,19 +2424,19 @@ sshd_wz::__monitor_collect_hostkeys() {
     fi
     for f in "${pubs[@]}"; do
         if (( ${#missing[@]} )); then
-            sshd_wz::__monitor_push "  ${f}: ssh-keygen не найден / not found"
+            sshd_wz::__monitor_push "@@ ${f}: ssh-keygen не найден / not found"
             continue
         fi
         if [[ ! -r "${f}" ]]; then
-            sshd_wz::__monitor_push "  ${f}: нет прав / no permission"
+            sshd_wz::__monitor_push "@@ ${f}: нет прав / no permission"
             continue
         fi
         local fp
         fp="$(ssh-keygen -lf "${f}" 2>/dev/null)" || fp=""
         if [[ -z "${fp}" ]]; then
-            sshd_wz::__monitor_push "  ${f}: отпечаток недоступен / fingerprint unavailable"
+            sshd_wz::__monitor_push "@@ ${f}: отпечаток недоступен / fingerprint unavailable"
         else
-            sshd_wz::__monitor_push "  ${f##*/}: ${fp}"
+            sshd_wz::__monitor_push "++ ${f##*/}: ${fp}"
         fi
     done
     return 0
@@ -2450,7 +2453,7 @@ sshd_wz::__monitor_collect_hostkeys() {
 sshd_wz::__monitor_collect_effective() {
     sshd_wz::__monitor_push "## 4. Действующий конфиг / Effective config (sshd -T)"
     if (( SSHD_WZ_MONITOR_T_RC == 127 )); then
-        sshd_wz::__monitor_push "  !! ${SSHD_WZ_MONITOR_T_ERR}"
+        sshd_wz::__monitor_push "!! ${SSHD_WZ_MONITOR_T_ERR}"
         return 0
     fi
     local -a lines=()
@@ -2461,13 +2464,13 @@ sshd_wz::__monitor_collect_effective() {
     done <<< "${SSHD_WZ_MONITOR_EFFECTIVE}"
     local -i total=${#lines[@]} shown=0
     if (( total == 0 )); then
-        sshd_wz::__monitor_push "  нет данных / no data (rc=${SSHD_WZ_MONITOR_T_RC})"
+        sshd_wz::__monitor_push "@@ нет данных / no data (rc=${SSHD_WZ_MONITOR_T_RC})"
         [[ -n "${SSHD_WZ_MONITOR_T_ERR}" ]] && \
-            sshd_wz::__monitor_push "  !! $(head -1 <<< "${SSHD_WZ_MONITOR_T_ERR}")"
+            sshd_wz::__monitor_push "!! $(head -1 <<< "${SSHD_WZ_MONITOR_T_ERR}")"
         return 0
     fi
     if (( SSHD_WZ_MONITOR_T_RC != 0 )); then
-        sshd_wz::__monitor_push "  !! частичный вывод / partial dump (rc=${SSHD_WZ_MONITOR_T_RC}) — без root drop-in не читаются / drop-ins unreadable without root"
+        sshd_wz::__monitor_push "!! частичный вывод / partial dump (rc=${SSHD_WZ_MONITOR_T_RC}) — без root drop-in не читаются / drop-ins unreadable without root"
     fi
     local i
     for (( i = 0; i < total && i < 30; i++ )); do
@@ -2475,7 +2478,7 @@ sshd_wz::__monitor_collect_effective() {
         shown=$(( shown + 1 ))
     done
     if (( total > shown )); then
-        sshd_wz::__monitor_push "  … ещё $(( total - shown )) строк / ... ${total} lines total"
+        sshd_wz::__monitor_push "~~ … ещё $(( total - shown )) строк / ... ${total} lines total"
     fi
     return 0
 }
@@ -2508,12 +2511,12 @@ sshd_wz::__monitor_collect_auth() {
     done
     shopt -u nullglob
     if (( ${#found[@]} == 0 )); then
-        sshd_wz::__monitor_push "  authorized_keys не найдены / none found"
+        sshd_wz::__monitor_push "~~ authorized_keys не найдены / none found"
         return 0
     fi
     for f in "${found[@]}"; do
         if [[ ! -r "${f}" ]]; then
-            sshd_wz::__monitor_push "  ${f}: нет прав / no permission"
+            sshd_wz::__monitor_push "@@ ${f}: нет прав / no permission"
             continue
         fi
         local -i count=0 shown=0
@@ -2531,7 +2534,7 @@ sshd_wz::__monitor_collect_auth() {
                 shown=$(( shown + 1 ))
             fi
         done < "${f}"
-        sshd_wz::__monitor_push "  ${f}: ключей / keys: ${count}"
+        sshd_wz::__monitor_push "++ ${f}: ключей / keys: ${count}"
         (( shown )) && sshd_wz::__monitor_push "    ${firsts}"
         (( count > 10 )) && sshd_wz::__monitor_push "    … ещё $(( count - 10 )) / ... ${count} total"
     done
@@ -2549,7 +2552,7 @@ sshd_wz::__monitor_collect_auth() {
 sshd_wz::__monitor_collect_compare() {
     sshd_wz::__monitor_push "## 6. Мастер vs live / Wizard vs live"
     if (( ${#SSHD_WZ_VALUES[@]} == 0 )); then
-        sshd_wz::__monitor_push "  в мастере не задано ни одного параметра / no params set in the wizard"
+        sshd_wz::__monitor_push "~~ в мастере не задано ни одного параметра / no params set in the wizard"
         return 0
     fi
     local key lower wval lval
@@ -2561,12 +2564,12 @@ sshd_wz::__monitor_collect_compare() {
             && [[ -n "${SSHD_WZ_MONITOR_LIVE[${lower}]+set}" ]]; then
             lval="${SSHD_WZ_MONITOR_LIVE[${lower}]}"
             if [[ "${wval}" == "${lval}" ]]; then
-                sshd_wz::__monitor_push "  = ${key}=${wval} (совпадает / match)"
+                sshd_wz::__monitor_push "++ = ${key}=${wval} (совпадает / match)"
             else
-                sshd_wz::__monitor_push "  !! ≠ ${key}: мастер=${wval} / live=${lval}"
+                sshd_wz::__monitor_push "!! ≠ ${key}: мастер=${wval} / live=${lval}"
             fi
         else
-            sshd_wz::__monitor_push "  ? ${key}=${wval} (нет live-данных / no live data)"
+            sshd_wz::__monitor_push "~~ ? ${key}=${wval} (нет live-данных / no live data)"
         fi
     done
     return 0
@@ -2607,11 +2610,15 @@ sshd_wz::open_monitor() {
 # @private Draw the full-screen monitor modal with the same frame cache as
 #   the preview modal: a 174x40 frame costs thousands of tui::put calls, so
 #   the buffer is only repainted when size/offset/line-count change or the
-#   frame was explicitly invalidated (TUI_FULL=1, dirty).
+#   frame was explicitly invalidated (TUI_FULL=1, dirty). Line prefixes pick
+#   the draw style (see __monitor_push); section headers render with a ◆
+#   marker, the rest of the frame stays plain.
 # @private Рисовать полноэкранную модалку монитора с тем же кадр-кешем, что
 #   и у preview: кадр 174x40 стоит тысяч вызовов tui::put, поэтому буфер
 #   перерисовывается только при смене размера/offset/числа строк или явной
-#   инвалидации кадра (TUI_FULL=1, dirty).
+#   инвалидации кадра (TUI_FULL=1, dirty). Префиксы строк выбирают стиль
+#   отрисовки (см. __monitor_push); заголовки секций рисуются с маркером ◆,
+#   остальной кадр — обычный текст.
 sshd_wz::draw_monitor() {
     local -r _size="${TUI_COLS}x${TUI_LINES}"
     local -r _count=${#SSHD_WZ_MONITOR_LINES[@]}
@@ -2635,8 +2642,11 @@ sshd_wz::draw_monitor() {
         style=""
         body="${line}"
         case "${line}" in
-            "## "*) body="${line#\#\# }"; style="${SSHD_WZ_ST_SEC}" ;;
+            "## "*) body="◆ ${line#\#\# }"; style="${SSHD_WZ_ST_SEC}" ;;
             "!! "*) body="${line#\!\! }"; style="${SSHD_WZ_ST_RED}" ;;
+            "++ "*) body="${line#\+\+ }"; style="${SSHD_WZ_ST_OK}" ;;
+            "@@ "*) body="${line#\@\@ }"; style="${SSHD_WZ_ST_DESC}" ;;
+            "~~ "*) body="${line#\~\~ }"; style="${SSHD_WZ_ST_DIM}" ;;
         esac
         tui::put $(( 2 + i - off )) 3 "${body:0:$(( w - 4 ))}" "${style}"
         drawn=$(( drawn + 1 ))
