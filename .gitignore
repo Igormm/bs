@@ -47,3 +47,7 @@ review/
 
 # Модули lib/*/core.sh — код, а не дампы ядра / lib/*/core.sh modules are code, not core dumps
 !lib/**/core.sh
+
+# Черновики / Drafts
+# Локальные черновики, никогда не коммитятся / local drafts, never committed
+.draft/
