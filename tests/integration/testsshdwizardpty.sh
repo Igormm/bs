@@ -143,9 +143,17 @@ build_mocks() {
 # Wrapper: поднимает ядро bs, грузит мастер, затем переводит его на герметичную
 # песочницу. Хуки BS_SSHD_* модуля — обычные глобалы, выставляемые во время
 # source, поэтому перезаписываются ПОСЛЕ source (тот же приём, что в unit-тестах).
+# Исключение — SSHD_WZ_LOG/SSHD_WZ_DEBUG_LOG: мастер фиксирует TUI_TRACE_LOG из
+# SSHD_WZ_DEBUG_LOG ВО ВРЕМЯ source, поэтому они выставляются ДО source. Иначе
+# трейс падает в общий /tmp-дефолт, который под root может быть не записываем,
+# и ошибки редиректа течут в alt-screen, ломая панель.
 # Wrapper: boots the bs kernel, loads the wizard, then points it at the hermetic
 # sandbox. The module's BS_SSHD_* hooks are plain globals set at source time, so
-# they are reassigned AFTER sourcing (same pattern as the unit tests).
+# they are reassigned AFTER sourcing (same pattern as the unit tests). Exception:
+# SSHD_WZ_LOG/SSHD_WZ_DEBUG_LOG — the wizard pins TUI_TRACE_LOG from
+# SSHD_WZ_DEBUG_LOG AT SOURCE TIME, so they are set BEFORE sourcing. Otherwise
+# the trace falls back to the shared /tmp default, which may be unwritable under
+# root, and redirection errors leak into the alt-screen (breaking the pane).
 build_wrapper() { # $1=n $2=journal $3=debug-log ${4:-live}: "live"=main без --dry-run
     local n="$1" journal="$2" dbg="$3" live="${4:-}"
     {
@@ -156,6 +164,12 @@ build_wrapper() { # $1=n $2=journal $3=debug-log ${4:-live}: "live"=main без 
         printf '%s\n' "# shellcheck source=/dev/null"
         printf '%s\n' "source '${BS_PROJECT_ROOT}/bootstrap/init.sh'"
         printf '%s\n' 'bs::strict'
+        # Журнал и debug-трейс — ДО source: мастер фиксирует TUI_TRACE_LOG из
+        # SSHD_WZ_DEBUG_LOG во время source (см. комментарий выше).
+        # Journal and debug trace — BEFORE source: the wizard pins
+        # TUI_TRACE_LOG from SSHD_WZ_DEBUG_LOG at source time (see above).
+        printf '%s\n' "SSHD_WZ_LOG='${journal}'"
+        printf '%s\n' "SSHD_WZ_DEBUG_LOG='${dbg}'"
         printf '%s\n' "# shellcheck source=/dev/null"
         printf '%s\n' "source '${BS_PROJECT_ROOT}/examples/sshd_wizard.sh'"
         printf '%s\n' "BS_SSHD_DIR='${WORK}/dropin'"
@@ -168,8 +182,6 @@ build_wrapper() { # $1=n $2=journal $3=debug-log ${4:-live}: "live"=main без 
         # Monitor (scenario 7): the authorized_keys root — sandbox only,
         # never the host's real /root or /home.
         printf '%s\n' "SSHD_WZ_MONITOR_AUTH_ROOTS='${WORK}/home/.ssh/authorized_keys*'"
-        printf '%s\n' "SSHD_WZ_LOG='${journal}'"
-        printf '%s\n' "SSHD_WZ_DEBUG_LOG='${dbg}'"
         # live-инстанс (сценарий backup): main без --dry-run — apply/restore
         # пишут в песочницу по-настоящему. Все пути — только ${WORK}.
         # live instance (backup scenario): main without --dry-run — apply/restore
