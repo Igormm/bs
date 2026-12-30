@@ -1264,6 +1264,143 @@ main() {
     tui::modal::close
     TUI_ACTIVE="${prev_active}"
 
+    testframework::section "monitor / монитор состояния (spec 2026-12-30)"
+    # Hermetic fake bin farm: sshd (-V on stderr, -T modes), who, systemctl,
+    # ssh-keygen. PATH is restored at the end of the section.
+    local mtmp; mtmp="$(mktemp -d)"
+    mkdir -p "${mtmp}/bin" "${mtmp}/etc-ssh" "${mtmp}/home/.ssh"
+    cat > "${mtmp}/bin/sshd" <<'MOCK'
+#!/usr/bin/env bash
+case "$1" in
+    -V) echo "OpenSSH_9.6p1 Fake" >&2 ;;
+    -T)
+        case "${FAKE_SSHD_T_MODE:-ok}" in
+            fail)    echo "Permission denied" >&2; exit 1 ;;
+            partial) echo "port 2222"; echo "Permission denied" >&2; exit 1 ;;
+            *)       printf 'port 2222\npubkeyauthentication yes\n' ;;
+        esac ;;
+esac
+MOCK
+    printf '#!/usr/bin/env bash\necho "testuser pts/0 2026-12-30 10:00 (10.0.0.1)"\n' > "${mtmp}/bin/who"
+    printf '#!/usr/bin/env bash\necho active\n' > "${mtmp}/bin/systemctl"
+    printf '#!/usr/bin/env bash\necho "256 SHA256:FAKEFP ${3:-} (ED25519)"\n' > "${mtmp}/bin/ssh-keygen"
+    chmod +x "${mtmp}/bin/"*
+    printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE user@host\n' > "${mtmp}/home/.ssh/authorized_keys"
+    printf 'ssh-rsa AAAAB3NzaC1yc2EFAKE second user@host\n' >> "${mtmp}/home/.ssh/authorized_keys"
+    printf '# comment line\n' >> "${mtmp}/home/.ssh/authorized_keys"
+    printf 'ssh-ed25519 AAAA third\n' >> "${mtmp}/home/.ssh/authorized_keys"
+    printf 'ssh-ed25519 AAAA fourth\n' >> "${mtmp}/home/.ssh/authorized_keys"
+    touch "${mtmp}/etc-ssh/ssh_host_ed25519_key.pub"
+
+    local prev_path="${PATH}"
+    export PATH="${mtmp}/bin:${PATH}"
+    export BS_SSHD_BIN="${mtmp}/bin/sshd" BS_SSHD_DIR="${mtmp}/etc-ssh"
+    export BS_SSHD_MAIN="${mtmp}/etc-ssh/sshd_config" BS_SSHD_SERVICE="ssh"
+    SSHD_WZ_MONITOR_AUTH_ROOTS="${mtmp}/home/.ssh/authorized_keys ${mtmp}/none/.ssh/authorized_keys"
+    SSHD_WZ_VALUES=()
+    SSHD_WZ_VALUES[Port]="2222"
+    SSHD_WZ_VALUES[PubkeyAuthentication]="no"
+    SSHD_WZ_VALUES[UseDNS]="yes"
+
+    sshd_wz::monitor_collect
+    local mon
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'1. Статус и версия'*" "monitor: section 1 header"
+    testframework::assert_true "'${mon}' == *'2. Сессии'*" "monitor: section 2 header"
+    testframework::assert_true "'${mon}' == *'3. Ключи хоста'*" "monitor: section 3 header"
+    testframework::assert_true "'${mon}' == *'4. Действующий конфиг'*" "monitor: section 4 header"
+    testframework::assert_true "'${mon}' == *'5. Авторизованные ключи'*" "monitor: section 5 header"
+    testframework::assert_true "'${mon}' == *'6. Мастер vs live'*" "monitor: section 6 header"
+    testframework::assert_true "'${mon}' == *'OpenSSH_9.6p1 Fake'*" "monitor: version read from stderr"
+    testframework::assert_true "'${mon}' == *'testuser pts/0'*" "monitor: who session listed"
+    testframework::assert_true "'${mon}' == *'SHA256:FAKEFP'*" "monitor: host key fingerprint"
+    testframework::assert_true "'${mon}' == *'port 2222'*" "monitor: effective config line"
+    testframework::assert_true "'${mon}' == *'ключей / keys: 4'*" "monitor: authorized_keys count skips comments"
+    testframework::assert_equal "0" "${SSHD_WZ_MONITOR_T_RC}" "monitor: sshd -T rc recorded"
+
+    testframework::section "monitor compare / сравнение мастер vs live"
+    testframework::assert_true "'${mon}' == *'= Port=2222'*" "compare: matching value marked ="
+    testframework::assert_true "'${mon}' == *'≠ PubkeyAuthentication'*" "compare: differing value marked ≠"
+    testframework::assert_true "'${mon}' == *'? UseDNS=yes'*" "compare: missing live data marked ?"
+    testframework::assert_equal "2222" "${SSHD_WZ_MONITOR_LIVE[port]}" "compare: live map parses key value"
+    testframework::assert_equal "2" "${#SSHD_WZ_MONITOR_LIVE[@]}" "compare: live map has one entry per -T line"
+
+    testframework::section "monitor degradation / деградация без прав"
+    FAKE_SSHD_T_MODE=fail sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_equal "1" "${SSHD_WZ_MONITOR_T_RC}" "degrade: failing -T rc captured"
+    testframework::assert_true "'${mon}' == *'нет данных / no data'*" "degrade: empty -T shows no data"
+    testframework::assert_true "'${mon}' == *'Permission denied'*" "degrade: -T stderr reason shown"
+    testframework::assert_true "'${mon}' == *'? Port=2222'*" "degrade: compare falls back to ? without live data"
+    FAKE_SSHD_T_MODE=partial sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'частичный вывод / partial dump'*" "degrade: partial -T marked partial"
+    testframework::assert_true "'${mon}' == *'port 2222'*" "degrade: partial -T stdout still shown"
+    BS_SSHD_BIN="${mtmp}/bin/nonexistent-sshd" sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_equal "127" "${SSHD_WZ_MONITOR_T_RC}" "degrade: missing sshd recorded as 127"
+    testframework::assert_true "'${mon}' == *'не найден / not found'*" "degrade: missing sshd noted"
+    BS_SSHD_BIN="${mtmp}/bin/sshd"
+    # Unreadable authorized_keys: honest note, never a crash (skip as root,
+    # where mode 000 is still readable).
+    if [[ "$(id -u)" != "0" ]]; then
+        chmod 000 "${mtmp}/home/.ssh/authorized_keys"
+        sshd_wz::monitor_collect
+        mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+        testframework::assert_true "'${mon}' == *'нет прав / no permission'*" "degrade: unreadable authorized_keys noted"
+        chmod 644 "${mtmp}/home/.ssh/authorized_keys"
+    fi
+    SSHD_WZ_MONITOR_AUTH_ROOTS="${mtmp}/none/.ssh/authorized_keys"
+    sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'authorized_keys не найдены / none found'*" "degrade: no authorized_keys noted"
+
+    testframework::section "monitor keys/scroll / клавиши и прокрутка монитора"
+    SSHD_WZ_MONITOR_AUTH_ROOTS="${mtmp}/home/.ssh/authorized_keys"
+    SSHD_WZ_VALUES[Port]="2222"
+    sshd_wz::monitor_collect
+    local -i total=${#SSHD_WZ_MONITOR_LINES[@]}
+    SSHD_WZ_MONITOR_LINES=()
+    local -i li
+    for (( li = 0; li < 100; li++ )); do SSHD_WZ_MONITOR_LINES+=("line-${li}"); done
+    SSHD_WZ_MONITOR_OFFSET=0
+    SSHD_WZ_MONITOR_DIRTY=0
+    TUI_KEY="DOWN"; sshd_wz::handle_monitor_key
+    testframework::assert_equal "1" "${SSHD_WZ_MONITOR_OFFSET}" "scroll: DOWN moves offset +1"
+    testframework::assert_equal "1" "${SSHD_WZ_MONITOR_DIRTY}" "scroll: movement marks frame dirty"
+    TUI_KEY="UP"; sshd_wz::handle_monitor_key
+    testframework::assert_equal "0" "${SSHD_WZ_MONITOR_OFFSET}" "scroll: UP clamps at 0"
+    TUI_KEY="END"; sshd_wz::handle_monitor_key
+    local -i expect_max=$(( 100 - ( TUI_LINES - 3 ) ))
+    testframework::assert_equal "${expect_max}" "${SSHD_WZ_MONITOR_OFFSET}" "scroll: END clamps at max"
+    TUI_KEY="HOME"; sshd_wz::handle_monitor_key
+    testframework::assert_equal "0" "${SSHD_WZ_MONITOR_OFFSET}" "scroll: HOME returns to 0"
+    # R re-collects from the probes: the 100 fake lines are replaced.
+    TUI_KEY="R"; sshd_wz::handle_monitor_key
+    testframework::assert_command "[ ${#SSHD_WZ_MONITOR_LINES[@]} -lt 100 ]" "refresh: R re-runs monitor_collect"
+    testframework::assert_equal "0" "${SSHD_WZ_MONITOR_OFFSET}" "refresh: R resets offset"
+
+    testframework::section "monitor open/close / открытие по I и закрытие"
+    sshd_wz::monitor_collect
+    TUI_KEY="I"; sshd_wz::handle_view_key
+    testframework::assert_equal "monitor" "$(tui::modal::top)" "I opens the monitor modal"
+    TUI_KEY="ESC"; sshd_wz::handle_monitor_key
+    testframework::assert_equal "" "$(tui::modal::top)" "ESC closes the monitor modal"
+    TUI_KEY="I"; sshd_wz::handle_view_key
+    TUI_KEY="q"; sshd_wz::handle_monitor_key
+    testframework::assert_equal "" "$(tui::modal::top)" "q closes the monitor modal"
+
+    # Draw must not crash and must place the title into the buffer.
+    tui::buf::clear
+    TUI_FULL=1
+    sshd_wz::draw_monitor
+    local drawn="" key
+    for key in $(tui::cell_keys); do drawn+="$(tui::cell "${key%,*}" "${key#*,}")"; done
+    testframework::assert_true "'${drawn}' == *'Монитор sshd'*" "draw: monitor title rendered"
+
+    PATH="${prev_path}"
+    rm -rf "${mtmp}"
+
     testframework::summary
 }
 

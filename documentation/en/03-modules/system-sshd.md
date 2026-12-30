@@ -130,11 +130,18 @@ profile, tune parameters by section (each with its Russian tip), add
 Match/chroot blocks, preview, and apply to a drop-in or the main config (or
 just print). Keys: `←`/`→` menu and parameters, `↑↓` select, `Enter` edit,
 `T` target, `P` profile, `M`/`C` Match and its criteria, `V` preview inside
-the wizard, `E` preview in `$EDITOR`, `Pg` preview in `$PAGER`, `A` apply,
-`S` save, `B` backups, `R` reset, `U` undo, `?` help, `q` quit. The wizard
-is a thin UI over `sshd::*`: every write goes through the module; apply and
-restore require confirmation (default — No), and applying an identical
-drop-in is a no-op without a new backup.
+the wizard, `I` sshd state monitor, `E` preview in `$EDITOR`, `Pg` preview
+in `$PAGER`, `A` apply, `S` save, `B` backups, `R` reset, `U` undo, `?`
+help, `q` quit. The wizard is a thin UI over `sshd::*`: every write goes
+through the module; apply and restore require confirmation (default — No),
+and applying an identical drop-in is a no-op without a new backup.
+
+The monitor (`I`) is a full-screen read-only modal with six categories:
+service status and binary version, active sessions, host keys, the effective
+config (`sshd -T`), the authorized_keys inventory, and a wizard-vs-live
+comparison. Every probe degrades honestly without root (partial dump, "no
+data", "no permission"); `R` inside the modal re-collects the categories,
+`↑↓`/`PgUp`/`PgDn`/`Home`/`End` scroll, `Enter`/`Esc`/`q` close.
 
 Run:
 

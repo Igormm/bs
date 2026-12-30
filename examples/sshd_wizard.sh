@@ -18,11 +18,13 @@
 # Keys / Клавиши:
 #   ← — фокус в левое меню секций · → — назад к параметрам · ↑↓ — выбор в
 #   панели под фокусом · Enter — правка (в меню — вход в параметры) ·
-#   T цель · P профиль · M match · C критерии · V preview · A apply ·
+#   T цель · P профиль · M match · C критерии · V preview · I монитор
+#   состояния (read-only) · A apply ·
 #   S save · B backups · R сброс · U откат · ? справка · q выход
 #   ← — focus the left sections menu · → — back to parameters · ↑↓ — move in
 #   the focused pane · Enter — edit (in the menu — enter parameters) ·
-#   T target · P profile · M match · C criteria · V preview · A apply ·
+#   T target · P profile · M match · C criteria · V preview · I state monitor
+#   (read-only) · A apply ·
 #   ? help · q quit
 #
 # External programs (the alt-screen is dropped while they run; the wizard
@@ -260,6 +262,40 @@ declare -g SSHD_WZ_PREVIEW_TEXT=""
 # @global SSHD_WZ_PREVIEW_OFF — Sshd wizard: offset the cached preview frame was drawn at (category: state)
 # @global SSHD_WZ_PREVIEW_OFF — Визард sshd: offset, на котором нарисован закешированный кадр превью (категория: state)
 declare -gi SSHD_WZ_PREVIEW_OFF=0
+# --- Monitor state / Состояние монитора (spec 2026-12-30) ---
+# @global SSHD_WZ_MONITOR_LINES — Sshd wizard: collected monitor frame lines (category: state)
+# @global SSHD_WZ_MONITOR_LINES — Визард sshd: собранные строки кадра монитора (категория: state)
+declare -ga SSHD_WZ_MONITOR_LINES=()
+# @global SSHD_WZ_MONITOR_OFFSET — Sshd wizard: first visible monitor line in the viewport (category: state)
+# @global SSHD_WZ_MONITOR_OFFSET — Визард sshd: первая видимая строка монитора в viewport (категория: state)
+declare -gi SSHD_WZ_MONITOR_OFFSET=0
+# @global SSHD_WZ_MONITOR_DIRTY — Sshd wizard: 1 = rebuild the monitor frame (category: state)
+# @global SSHD_WZ_MONITOR_DIRTY — Визард sshd: 1 = перестроить кадр монитора (категория: state)
+declare -gi SSHD_WZ_MONITOR_DIRTY=1
+# @global SSHD_WZ_MONITOR_SIZE — Sshd wizard: size of the cached monitor frame (category: state)
+# @global SSHD_WZ_MONITOR_SIZE — Визард sshd: размер закешированного кадра монитора (категория: state)
+declare -g SSHD_WZ_MONITOR_SIZE=""
+# @global SSHD_WZ_MONITOR_COUNT — Sshd wizard: line count of the cached monitor frame (category: state)
+# @global SSHD_WZ_MONITOR_COUNT — Визард sshd: число строк закешированного кадра монитора (категория: state)
+declare -gi SSHD_WZ_MONITOR_COUNT=0
+# @global SSHD_WZ_MONITOR_OFF — Sshd wizard: offset the cached monitor frame was drawn at (category: state)
+# @global SSHD_WZ_MONITOR_OFF — Визард sshd: offset, на котором нарисован закешированный кадр монитора (категория: state)
+declare -gi SSHD_WZ_MONITOR_OFF=0
+# @global SSHD_WZ_MONITOR_EFFECTIVE — Sshd wizard: raw `sshd -T` output (stdout) for compare/effective (category: state)
+# @global SSHD_WZ_MONITOR_EFFECTIVE — Визард sshd: сырой вывод `sshd -T` (stdout) для сравнения/действующего конфига (категория: state)
+declare -g SSHD_WZ_MONITOR_EFFECTIVE=""
+# @global SSHD_WZ_MONITOR_LIVE — Sshd wizard: live effective-config map key(lower)->value from `sshd -T` (category: state)
+# @global SSHD_WZ_MONITOR_LIVE — Визард sshd: карта live-конфига key(lower)->value из `sshd -T` (категория: state)
+declare -gA SSHD_WZ_MONITOR_LIVE=()
+# @global SSHD_WZ_MONITOR_T_RC — Sshd wizard: exit code of the last `sshd -T` probe (category: state)
+# @global SSHD_WZ_MONITOR_T_RC — Визард sshd: код выхода последнего пробника `sshd -T` (категория: state)
+declare -gi SSHD_WZ_MONITOR_T_RC=0
+# @global SSHD_WZ_MONITOR_T_ERR — Sshd wizard: stderr of the last `sshd -T` probe (category: state)
+# @global SSHD_WZ_MONITOR_T_ERR — Визард sshd: stderr последнего пробника `sshd -T` (категория: state)
+declare -g SSHD_WZ_MONITOR_T_ERR=""
+# @global SSHD_WZ_MONITOR_AUTH_ROOTS — Sshd wizard: space-separated authorized_keys path patterns to inspect (category: hook)
+# @global SSHD_WZ_MONITOR_AUTH_ROOTS — Визард sshd: пробельно-разделённые паттерны путей authorized_keys для осмотра (категория: hook)
+declare -g SSHD_WZ_MONITOR_AUTH_ROOTS="${HOME:-/root}/.ssh/authorized_keys /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys"
 # @global SSHD_WZ_EDITOR_FILE — Sshd wizard: temp file passed to $EDITOR (set by open_editor) (category: state)
 # @global SSHD_WZ_EDITOR_FILE — Визард sshd: временный файл, переданный в $EDITOR (выставляется open_editor) (категория: state)
 declare -g SSHD_WZ_EDITOR_FILE=""
@@ -1688,19 +1724,19 @@ sshd_wz::draw_status() {
 #   test can grep for `E EDITOR` / `Pg PAGER(less)`.
 sshd_wz::hint_band_text_en() {
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        io::streams::print "  ↑↓ section · → params · P profile (switch) · V preview(in-wiz) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? help · q quit"
+        io::streams::print "  ↑↓ section · → params · P profile (switch) · V preview(in-wiz) · I monitor · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? help · q quit"
     else
-        io::streams::print "  ↑↓ param · ← menu · Enter edit · T target · P profile (switch) · V preview(in-wiz) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R reset · U undo · ? help · q quit"
+        io::streams::print "  ↑↓ param · ← menu · Enter edit · T target · P profile (switch) · V preview(in-wiz) · I monitor · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R reset · U undo · ? help · q quit"
     fi
 }
 
 # @description RU hint band — аналог hint_band_text_en, по-русски.
 # @global SSHD_WZ_HINT_MENU_RU — Sshd wizard: RU status hint for the section menu (category: const)
 # @global SSHD_WZ_HINT_MENU_RU — Визард sshd: RU-подсказка для меню разделов (категория: const)
-declare -g SSHD_WZ_HINT_MENU_RU="  ↑↓ секция · → параметры · P профиль (смена) · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? справка · q выход"
+declare -g SSHD_WZ_HINT_MENU_RU="  ↑↓ секция · → параметры · P профиль (смена) · V preview(в-виз) · I монитор · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? справка · q выход"
 # @global SSHD_WZ_HINT_PARAMS_RU — Sshd wizard: RU status hint for the parameter list (category: const)
 # @global SSHD_WZ_HINT_PARAMS_RU — Визард sshd: RU-подсказка для списка параметров (категория: const)
-declare -g SSHD_WZ_HINT_PARAMS_RU="  ↑↓ параметр · ← меню · Enter правка · T цель · P профиль (смена) · V preview(в-виз) · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
+declare -g SSHD_WZ_HINT_PARAMS_RU="  ↑↓ параметр · ← меню · Enter правка · T цель · P профиль (смена) · V preview(в-виз) · I монитор · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
 
 sshd_wz::hint_band_text_ru() {
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
@@ -1765,11 +1801,11 @@ sshd_wz::draw_help() {
     # Размеры модалки:
     #   width 72 — самая широкая строка это
     #     "R — сброс параметра к дефолту / reset param to default" → подобрано.
-    #   height 17 — заголовок (1) + верхний паддинг (1) + 14 строк команд
-    #   (включая E/Pg) = 16 + нижняя подсказка "Enter/Esc — закрыть" внутри
-    #   рамки. Должны вмещаться 14 команд + 1 хинт = 15 строк внутри рамки
-    #   (h-2=15 при h=17).
-    local -i w=72 h=17
+    #   height 18 — заголовок (1) + верхний паддинг (1) + 15 строк команд
+    #   (включая E/Pg/I) = 16 + нижняя подсказка "Enter/Esc — закрыть" внутри
+    #   рамки. Должны вмещаться 15 команд + 1 хинт = 16 строк внутри рамки
+    #   (h-2=16 при h=18).
+    local -i w=72 h=18
     tui::center "${w}" "${h}"
     local -i bx="${TUI_CENTER_X}" by="${TUI_CENTER_Y}"
     tui::box "${by}" "${bx}" "${w}" "${h}" "Справка / Help" "${SSHD_WZ_ST_BOX_CYAN}"
@@ -1780,14 +1816,15 @@ sshd_wz::draw_help() {
     tui::put $(( by + 5 )) $(( bx + 2 )) "T — цель (dropin/main/print) · C — критерии Match" ""
     tui::put $(( by + 6 )) $(( bx + 2 )) "P — профиль (basic/strict/paranoid/custom)" ""
     tui::put $(( by + 7 )) $(( bx + 2 )) "M — секция Match/chroot · V — предпросмотр" ""
-    tui::put $(( by + 8 )) $(( bx + 2 )) "A — применить / apply" ""
-    tui::put $(( by + 9 )) $(( bx + 2 )) "R — сброс параметра к дефолту / reset param to default" ""
-    tui::put $(( by + 10 )) $(( bx + 2 )) "U — откатить правку / undo last edit" ""
-    tui::put $(( by + 11 )) $(( bx + 2 )) "S — сохранить в файл / save to file" ""
-    tui::put $(( by + 12 )) $(( bx + 2 )) "B — резервные копии / backups" ""
-    tui::put $(( by + 13 )) $(( bx + 2 )) "E — внешний редактор (\$EDITOR)" ""
-    tui::put $(( by + 14 )) $(( bx + 2 )) "Pg — пейджер (\$PAGER)" ""
-    tui::put $(( by + 15 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
+    tui::put $(( by + 8 )) $(( bx + 2 )) "I — монитор состояния sshd (read-only) / state monitor" ""
+    tui::put $(( by + 9 )) $(( bx + 2 )) "A — применить / apply" ""
+    tui::put $(( by + 10 )) $(( bx + 2 )) "R — сброс параметра к дефолту / reset param to default" ""
+    tui::put $(( by + 11 )) $(( bx + 2 )) "U — откатить правку / undo last edit" ""
+    tui::put $(( by + 12 )) $(( bx + 2 )) "S — сохранить в файл / save to file" ""
+    tui::put $(( by + 13 )) $(( bx + 2 )) "B — резервные копии / backups" ""
+    tui::put $(( by + 14 )) $(( bx + 2 )) "E — внешний редактор (\$EDITOR)" ""
+    tui::put $(( by + 15 )) $(( bx + 2 )) "Pg — пейджер (\$PAGER)" ""
+    tui::put $(( by + 16 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
 }
 
 # Preview / Apply / Просмотр и применение
@@ -2160,6 +2197,430 @@ sshd_wz::handle_preview_key() {
         SSHD_WZ_PREVIEW_OFFSET=${newoff}
         SSHD_WZ_PREVIEW_DIRTY=1
         _sshd_wz_log "preview: offset -> ${newoff} (key=${TUI_KEY}, total=${total})"
+    fi
+    return 0
+}
+
+# Monitor / Монитор состояния sshd (spec 2026-12-30)
+#
+# Read-only snapshot of the live sshd state in six categories: status &
+# version, sessions, host keys, effective config (sshd -T), authorized_keys
+# and a wizard-vs-live comparison. The monitor never writes anything; every
+# external probe is guarded by is::command and degrades to an honest
+# «нет данных / no data» note when the source is missing or unreadable
+# (the typical non-root case: `sshd -T` refuses drop-ins it cannot read).
+
+# @private Probe `sshd -T` once: stdout lands in SSHD_WZ_MONITOR_EFFECTIVE,
+#   stderr in SSHD_WZ_MONITOR_T_ERR, the exit code in SSHD_WZ_MONITOR_T_RC.
+#   On success the output is parsed into the SSHD_WZ_MONITOR_LIVE map
+#   (lowercased keys, last occurrence wins — multi-value directives such as
+#   ListenAddress/Subsystem are a known comparison limitation). The stderr
+#   probe is a second run and only happens on failure.
+# @private Пробник `sshd -T`: stdout → SSHD_WZ_MONITOR_EFFECTIVE, stderr →
+#   SSHD_WZ_MONITOR_T_ERR, код выхода → SSHD_WZ_MONITOR_T_RC. При успехе
+#   вывод разбирается в карту SSHD_WZ_MONITOR_LIVE (ключи в нижнем регистре,
+#   последнее вхождение побеждает — директивы с несколькими значениями
+#   known limitation). Второй проб stderr — только при провале.
+sshd_wz::__monitor_capture_effective() {
+    SSHD_WZ_MONITOR_EFFECTIVE=""
+    SSHD_WZ_MONITOR_T_ERR=""
+    SSHD_WZ_MONITOR_LIVE=()
+    SSHD_WZ_MONITOR_T_RC=0
+    if ! is::command "${BS_SSHD_BIN}"; then
+        SSHD_WZ_MONITOR_T_RC=127
+        SSHD_WZ_MONITOR_T_ERR="sshd не найден / not found: ${BS_SSHD_BIN}"
+        return 0
+    fi
+    local -i rc=0
+    SSHD_WZ_MONITOR_EFFECTIVE="$("${BS_SSHD_BIN}" -T 2>/dev/null)" || rc=$?
+    SSHD_WZ_MONITOR_T_RC=${rc}
+    if (( rc != 0 )); then
+        # Capture what went wrong; the message often explains the partial
+        # dump (e.g. "Permission denied" on drop-ins for non-root).
+        SSHD_WZ_MONITOR_T_ERR="$("${BS_SSHD_BIN}" -T 2>&1 >/dev/null | head -5)" || true
+    fi
+    # Parse key value pairs; tolerate blank lines and malformed input.
+    local line key value
+    while IFS= read -r line; do
+        [[ -z "${line//[[:space:]]/}" ]] && continue
+        key="${line%% *}"
+        value="${line#* }"
+        [[ -z "${value}" || "${value}" == "${line}" ]] && value="(пусто / empty)"
+        key="${key,,}"
+        SSHD_WZ_MONITOR_LIVE["${key}"]="${value}"
+    done <<< "${SSHD_WZ_MONITOR_EFFECTIVE}"
+    return 0
+}
+
+# @private Push one frame line onto the collected monitor buffer. A line
+#   starting with '## ' is a category header (drawn bold), one starting with
+#   '!! ' is a warning (drawn red), anything else is plain text.
+# @private Положить одну строку кадра в буфер монитора. Строка с '## ' —
+#   заголовок категории (рисуется жирным), '!! ' — предупреждение (красным),
+#   остальное — обычный текст.
+sshd_wz::__monitor_push() {
+    SSHD_WZ_MONITOR_LINES+=("$*")
+    return 0
+}
+
+# @private Monitor section 1: service status, binary version, config files.
+#   Every probe degrades to an honest note instead of failing the whole
+#   collection: no systemctl / no sshd / unreadable config are normal
+#   non-root or minimal-system states.
+# @private Секция 1 монитора: статус сервиса, версия бинарника, файлы
+#   конфигурации. Каждый пробник деградирует честной пометкой, не роняя
+#   весь сбор: отсутствие systemctl / sshd / нечитаемый конфиг — нормальные
+#   состояния без root или в минимальной системе.
+sshd_wz::__monitor_collect_status() {
+    local out rc=0
+    sshd_wz::__monitor_push "## 1. Статус и версия / Status & version"
+
+    if is::command systemctl; then
+        out="$(systemctl is-active "${BS_SSHD_SERVICE}" 2>/dev/null)" || rc=$?
+        if (( rc == 0 )) && [[ "${out}" == "active" ]]; then
+            sshd_wz::__monitor_push "  сервис ${BS_SSHD_SERVICE}: active (запущен / running)"
+        else
+            sshd_wz::__monitor_push "  сервис ${BS_SSHD_SERVICE}: ${out:-неизвестно / unknown} (rc=${rc})"
+        fi
+    else
+        sshd_wz::__monitor_push "  сервис ${BS_SSHD_SERVICE}: systemctl не найден / not found — нет данных / no data"
+    fi
+
+    if is::command "${BS_SSHD_BIN}"; then
+        # sshd -V prints the version on stderr (stdout stays empty), so
+        # merge the streams. rc==0 even on real OpenSSH.
+        out="$("${BS_SSHD_BIN}" -V 2>&1 | head -1)"
+        sshd_wz::__monitor_push "  бинарник ${BS_SSHD_BIN}: ${out:-нет данных / no data}"
+    else
+        sshd_wz::__monitor_push "  бинарник ${BS_SSHD_BIN}: не найден / not found — нет данных / no data"
+    fi
+
+    if [[ -n "${BS_SSHD_MAIN}" && -r "${BS_SSHD_MAIN}" ]]; then
+        sshd_wz::__monitor_push "  основной конфиг ${BS_SSHD_MAIN}: есть / present (читается / readable)"
+    elif [[ -n "${BS_SSHD_MAIN}" && -e "${BS_SSHD_MAIN}" ]]; then
+        sshd_wz::__monitor_push "  основной конфиг ${BS_SSHD_MAIN}: нет прав / no permission"
+    else
+        sshd_wz::__monitor_push "  основной конфиг ${BS_SSHD_MAIN:-?}: отсутствует / missing"
+    fi
+
+    local -i dropins=0
+    local f
+    shopt -s nullglob
+    for f in "${BS_SSHD_DIR}"/*.conf; do
+        dropins=$(( dropins + 1 ))
+    done
+    shopt -u nullglob
+    sshd_wz::__monitor_push "  drop-in каталог ${BS_SSHD_DIR}: ${dropins} *.conf"
+    return 0
+}
+
+# @private Monitor section 2: active login sessions via `who`.
+# @private Секция 2 монитора: активные сессии через `who`.
+sshd_wz::__monitor_collect_sessions() {
+    local out
+    sshd_wz::__monitor_push "## 2. Сессии / Sessions"
+    if ! is::command who; then
+        sshd_wz::__monitor_push "  who не найден / not found — нет данных / no data"
+        return 0
+    fi
+    out="$(who 2>/dev/null)" || out=""
+    if [[ -z "${out//[[:space:]]/}" ]]; then
+        sshd_wz::__monitor_push "  нет активных сессий / no active sessions"
+    else
+        local line
+        while IFS= read -r line; do
+            [[ -z "${line//[[:space:]]/}" ]] && continue
+            sshd_wz::__monitor_push "  ${line}"
+        done <<< "${out}"
+    fi
+    return 0
+}
+
+# @private Monitor section 3: host keys — every readable ssh_host_*.pub in
+#   the config dir, with its fingerprint from `ssh-keygen -lf`. Missing
+#   utility or unreadable file degrades per-file, never globally.
+# @private Секция 3 монитора: ключи хоста — каждый читаемый ssh_host_*.pub
+#   в каталоге конфигов с отпечатком из `ssh-keygen -lf`. Отсутствие утилиты
+#   или нечитаемый файл деградируют по-файлово, а не целиком.
+sshd_wz::__monitor_collect_hostkeys() {
+    sshd_wz::__monitor_push "## 3. Ключи хоста / Host keys"
+    local -a pubs=()
+    local f
+    shopt -s nullglob
+    for f in "${BS_SSHD_DIR}"/ssh_host_*.pub; do
+        pubs+=("${f}")
+    done
+    shopt -u nullglob
+    if (( ${#pubs[@]} == 0 )); then
+        sshd_wz::__monitor_push "  ключи не найдены в ${BS_SSHD_DIR} / no keys found"
+        return 0
+    fi
+    local -a missing=()
+    if ! is::command ssh-keygen; then
+        missing+=(1)
+    fi
+    for f in "${pubs[@]}"; do
+        if (( ${#missing[@]} )); then
+            sshd_wz::__monitor_push "  ${f}: ssh-keygen не найден / not found"
+            continue
+        fi
+        if [[ ! -r "${f}" ]]; then
+            sshd_wz::__monitor_push "  ${f}: нет прав / no permission"
+            continue
+        fi
+        local fp
+        fp="$(ssh-keygen -lf "${f}" 2>/dev/null)" || fp=""
+        if [[ -z "${fp}" ]]; then
+            sshd_wz::__monitor_push "  ${f}: отпечаток недоступен / fingerprint unavailable"
+        else
+            sshd_wz::__monitor_push "  ${f##*/}: ${fp}"
+        fi
+    done
+    return 0
+}
+
+# @private Monitor section 4: the effective config dump. `sshd -T` as root
+#   prints the full merged config; as non-root it usually fails on drop-ins
+#   it cannot read. Both outcomes are handled: partial stdout is shown with
+#   a warning, empty stdout with the stderr reason. Capped at 30 lines.
+# @private Секция 4 монитора: действующий конфиг. `sshd -T` под root печатает
+#   полный смёрженный конфиг; без root обычно падает на нечитаемых drop-in.
+#   Оба исхода обрабатываются: частичный stdout показывается с
+#   предупреждением, пустой stdout — причиной из stderr. Лимит — 30 строк.
+sshd_wz::__monitor_collect_effective() {
+    sshd_wz::__monitor_push "## 4. Действующий конфиг / Effective config (sshd -T)"
+    if (( SSHD_WZ_MONITOR_T_RC == 127 )); then
+        sshd_wz::__monitor_push "  !! ${SSHD_WZ_MONITOR_T_ERR}"
+        return 0
+    fi
+    local -a lines=()
+    local line
+    while IFS= read -r line; do
+        [[ -z "${line//[[:space:]]/}" ]] && continue
+        lines+=("${line}")
+    done <<< "${SSHD_WZ_MONITOR_EFFECTIVE}"
+    local -i total=${#lines[@]} shown=0
+    if (( total == 0 )); then
+        sshd_wz::__monitor_push "  нет данных / no data (rc=${SSHD_WZ_MONITOR_T_RC})"
+        [[ -n "${SSHD_WZ_MONITOR_T_ERR}" ]] && \
+            sshd_wz::__monitor_push "  !! $(head -1 <<< "${SSHD_WZ_MONITOR_T_ERR}")"
+        return 0
+    fi
+    if (( SSHD_WZ_MONITOR_T_RC != 0 )); then
+        sshd_wz::__monitor_push "  !! частичный вывод / partial dump (rc=${SSHD_WZ_MONITOR_T_RC}) — без root drop-in не читаются / drop-ins unreadable without root"
+    fi
+    local i
+    for (( i = 0; i < total && i < 30; i++ )); do
+        sshd_wz::__monitor_push "  ${lines[$i]}"
+        shown=$(( shown + 1 ))
+    done
+    if (( total > shown )); then
+        sshd_wz::__monitor_push "  … ещё $(( total - shown )) строк / ... ${total} lines total"
+    fi
+    return 0
+}
+
+# @private Monitor section 5: authorized_keys inventory. Files are matched
+#   against the SSHD_WZ_MONITOR_AUTH_ROOTS glob patterns; each hit reports
+#   path, key count and the first 10 entries (truncated). Unreadable files
+#   are reported honestly; nothing is ever modified here.
+# @private Секция 5 монитора: опись authorized_keys. Файлы сопоставляются с
+#   glob-паттернами SSHD_WZ_MONITOR_AUTH_ROOTS; каждая находка показывает
+#   путь, число ключей и первые 10 записей (урезанно). Нечитаемые файлы
+#   честно помечаются; здесь ничего не меняется.
+sshd_wz::__monitor_collect_auth() {
+    sshd_wz::__monitor_push "## 5. Авторизованные ключи / Authorized keys"
+    local -a found=() patterns=()
+    local pattern f
+    # Local IFS: strict-mode callers set IFS to newline+tab, so splitting
+    # SSHD_WZ_MONITOR_AUTH_ROOTS on plain spaces must not depend on IFS.
+    # Локальный IFS: строгие вызывающие ставят IFS=\n\t, поэтому разбиение
+    # SSHD_WZ_MONITOR_AUTH_ROOTS по пробелам не должно зависеть от IFS.
+    local -r old_ifs="${IFS}"
+    IFS=$' \t\n'
+    read -ra patterns <<< "${SSHD_WZ_MONITOR_AUTH_ROOTS}"
+    IFS="${old_ifs}"
+    shopt -s nullglob
+    for pattern in "${patterns[@]}"; do
+        for f in ${pattern}; do
+            [[ -f "${f}" ]] && found+=("${f}")
+        done
+    done
+    shopt -u nullglob
+    if (( ${#found[@]} == 0 )); then
+        sshd_wz::__monitor_push "  authorized_keys не найдены / none found"
+        return 0
+    fi
+    for f in "${found[@]}"; do
+        if [[ ! -r "${f}" ]]; then
+            sshd_wz::__monitor_push "  ${f}: нет прав / no permission"
+            continue
+        fi
+        local -i count=0 shown=0
+        local line
+        local firsts=""
+        while IFS= read -r line; do
+            [[ -z "${line//[[:space:]]/}" ]] && continue
+            [[ "${line}" == \#* ]] && continue
+            count=$(( count + 1 ))
+            if (( shown < 10 )); then
+                # Keep only the key type and the tail of the line (comment),
+                # so a 4k-character base64 blob cannot flood the frame.
+                local entry="${line:0:60}"
+                firsts+="${firsts:+; }${entry}"
+                shown=$(( shown + 1 ))
+            fi
+        done < "${f}"
+        sshd_wz::__monitor_push "  ${f}: ключей / keys: ${count}"
+        (( shown )) && sshd_wz::__monitor_push "    ${firsts}"
+        (( count > 10 )) && sshd_wz::__monitor_push "    … ещё $(( count - 10 )) / ... ${count} total"
+    done
+    return 0
+}
+
+# @private Monitor section 6: wizard-vs-live comparison. Only parameters
+#   explicitly set in the wizard (SSHD_WZ_VALUES) are compared; the live
+#   side comes from the parsed `sshd -T` map. Without live data every row
+#   degrades to the '?' marker instead of claiming a mismatch.
+# @private Секция 6 монитора: сравнение мастер vs live. Сравниваются только
+#   параметры, явно заданные в мастере (SSHD_WZ_VALUES); live-сторона — из
+#   разобранной карты `sshd -T`. Без live-данных каждая строка деградирует
+#   в маркер '?' вместо ложного расхождения.
+sshd_wz::__monitor_collect_compare() {
+    sshd_wz::__monitor_push "## 6. Мастер vs live / Wizard vs live"
+    if (( ${#SSHD_WZ_VALUES[@]} == 0 )); then
+        sshd_wz::__monitor_push "  в мастере не задано ни одного параметра / no params set in the wizard"
+        return 0
+    fi
+    local key lower wval lval
+    for key in "${!SSHD_WZ_VALUES[@]}"; do
+        [[ -z "${SSHD_WZ_VALUES[$key]}" ]] && continue
+        wval="${SSHD_WZ_VALUES[$key]}"
+        lower="${key,,}"
+        if [[ -n "${SSHD_WZ_MONITOR_EFFECTIVE}" ]] \
+            && [[ -n "${SSHD_WZ_MONITOR_LIVE[${lower}]+set}" ]]; then
+            lval="${SSHD_WZ_MONITOR_LIVE[${lower}]}"
+            if [[ "${wval}" == "${lval}" ]]; then
+                sshd_wz::__monitor_push "  = ${key}=${wval} (совпадает / match)"
+            else
+                sshd_wz::__monitor_push "  !! ≠ ${key}: мастер=${wval} / live=${lval}"
+            fi
+        else
+            sshd_wz::__monitor_push "  ? ${key}=${wval} (нет live-данных / no live data)"
+        fi
+    done
+    return 0
+}
+
+# @public Collect all six monitor categories into SSHD_WZ_MONITOR_LINES and
+#   reset the scroll offset. Probes external state read-only; safe to call
+#   repeatedly (R key refresh). Returns 0 even when everything degrades.
+# @public Собрать все шесть категорий монитора в SSHD_WZ_MONITOR_LINES и
+#   сбросить offset прокрутки. Пробует внешнее состояние только на чтение;
+#   безопасно вызывать повторно (клавиша R — refresh). Возвращает 0 даже
+#   когда всё задеградировало.
+sshd_wz::monitor_collect() {
+    SSHD_WZ_MONITOR_LINES=()
+    SSHD_WZ_MONITOR_OFFSET=0
+    sshd_wz::__monitor_capture_effective
+    sshd_wz::__monitor_collect_status
+    sshd_wz::__monitor_collect_sessions
+    sshd_wz::__monitor_collect_hostkeys
+    sshd_wz::__monitor_collect_effective
+    sshd_wz::__monitor_collect_auth
+    sshd_wz::__monitor_collect_compare
+    _sshd_wz_log "monitor_collect: ${#SSHD_WZ_MONITOR_LINES[@]} lines; -T rc=${SSHD_WZ_MONITOR_T_RC}"
+    return 0
+}
+
+# @private Open the read-only monitor modal (I key). Collects the six
+#   categories first so the very first frame already has content.
+# @private Открыть read-only модалку монитора (клавиша I). Сначала собирает
+#   все шесть категорий, чтобы самый первый кадр уже имел содержимое.
+sshd_wz::open_monitor() {
+    sshd_wz::monitor_collect
+    SSHD_WZ_MONITOR_OFFSET=0
+    SSHD_WZ_MONITOR_DIRTY=1
+    sshd_wz::modal_open monitor sshd_wz::draw_monitor
+}
+
+# @private Draw the full-screen monitor modal with the same frame cache as
+#   the preview modal: a 174x40 frame costs thousands of tui::put calls, so
+#   the buffer is only repainted when size/offset/line-count change or the
+#   frame was explicitly invalidated (TUI_FULL=1, dirty).
+# @private Рисовать полноэкранную модалку монитора с тем же кадр-кешем, что
+#   и у preview: кадр 174x40 стоит тысяч вызовов tui::put, поэтому буфер
+#   перерисовывается только при смене размера/offset/числа строк или явной
+#   инвалидации кадра (TUI_FULL=1, dirty).
+sshd_wz::draw_monitor() {
+    local -r _size="${TUI_COLS}x${TUI_LINES}"
+    local -r _count=${#SSHD_WZ_MONITOR_LINES[@]}
+    if (( TUI_FULL == 0 && SSHD_WZ_MONITOR_DIRTY == 0 )) \
+        && [[ "${SSHD_WZ_MONITOR_SIZE}" == "${_size}" ]] \
+        && [[ "${SSHD_WZ_MONITOR_OFF}" == "${SSHD_WZ_MONITOR_OFFSET}" ]] \
+        && [[ "${SSHD_WZ_MONITOR_COUNT}" == "${_count}" ]]; then
+        return 0
+    fi
+    local -i w="${TUI_COLS}" h="${TUI_LINES}"
+    tui::screen_reset
+    tui::box 1 1 "${w}" "${h}" "Монитор sshd / sshd monitor" "${SSHD_WZ_ST_PREVIEW}"
+    local -i total=${_count} vis=$(( h - 3 )) maxoff=0
+    (( total > vis )) && maxoff=$(( total - vis ))
+    (( SSHD_WZ_MONITOR_OFFSET > maxoff )) && SSHD_WZ_MONITOR_OFFSET=${maxoff}
+    (( SSHD_WZ_MONITOR_OFFSET < 0 )) && SSHD_WZ_MONITOR_OFFSET=0
+    local -i off=${SSHD_WZ_MONITOR_OFFSET} i drawn=0
+    local line style body
+    for (( i = off; i < off + vis && i < total; i++ )); do
+        line="${SSHD_WZ_MONITOR_LINES[$i]}"
+        style=""
+        body="${line}"
+        case "${line}" in
+            "## "*) body="${line#\#\# }"; style="${SSHD_WZ_ST_SEC}" ;;
+            "!! "*) body="${line#\!\! }"; style="${SSHD_WZ_ST_RED}" ;;
+        esac
+        tui::put $(( 2 + i - off )) 3 "${body:0:$(( w - 4 ))}" "${style}"
+        drawn=$(( drawn + 1 ))
+    done
+    local _first=$(( off + 1 )) _last=$(( off + drawn ))
+    local _footer="${_first}–${_last} / ${total} · R — refresh · Enter / Esc / q — закрыть / close"
+    tui::put "$(( h - 1 ))" 3 "${_footer:0:$(( w - 4 ))}" "${SSHD_WZ_ST_DIM:-}"
+    SSHD_WZ_MONITOR_DIRTY=0
+    SSHD_WZ_MONITOR_SIZE="${_size}"
+    SSHD_WZ_MONITOR_COUNT="${_count}"
+    SSHD_WZ_MONITOR_OFF="${SSHD_WZ_MONITOR_OFFSET}"
+    _sshd_wz_log "draw_monitor: drew=${drawn}/${total} lines; off=${off}; size=${_size}"
+    return 0
+}
+
+# @private Key handler for the monitor modal: close on q/Enter/Esc, scroll
+#   with arrows/hjkl/PgUp/PgDown/Home/End, R re-runs monitor_collect.
+#   Movement only changes SSHD_WZ_MONITOR_OFFSET and marks the frame dirty —
+#   no external probe runs until R.
+# @private Обработчик клавиш модалки монитора: закрытие по q/Enter/Esc,
+#   прокрутка стрелками/hjkl/PgUp/PgDown/Home/End, R — повторный
+#   monitor_collect. Движение меняет только SSHD_WZ_MONITOR_OFFSET и помечает
+#   кадр dirty — внешний пробник не запускается до R.
+sshd_wz::handle_monitor_key() {
+    local -i total=${#SSHD_WZ_MONITOR_LINES[@]} vis=$(( TUI_LINES - 3 ))
+    local -i maxoff=0 newoff=${SSHD_WZ_MONITOR_OFFSET}
+    (( total > vis )) && maxoff=$(( total - vis ))
+    case "${TUI_KEY}" in
+        q|Q|й|Й|ENTER|ESC) sshd_wz::modal_close; return 0 ;;
+        R|r|к|К)           sshd_wz::monitor_collect; return 0 ;;
+        UP|k|K|о|О)        newoff=$(( newoff - 1 )) ;;
+        DOWN|j|J|л|Л)      newoff=$(( newoff + 1 )) ;;
+        PGUP)              newoff=$(( newoff - vis )) ;;
+        PGDN)              newoff=$(( newoff + vis )) ;;
+        HOME)              newoff=0 ;;
+        END)               newoff=${maxoff} ;;
+        *)                 return 0 ;;
+    esac
+    (( newoff < 0 )) && newoff=0
+    (( newoff > maxoff )) && newoff=${maxoff}
+    if (( newoff != SSHD_WZ_MONITOR_OFFSET )); then
+        SSHD_WZ_MONITOR_OFFSET=${newoff}
+        SSHD_WZ_MONITOR_DIRTY=1
+        _sshd_wz_log "monitor: offset -> ${newoff} (key=${TUI_KEY}, total=${total})"
     fi
     return 0
 }
@@ -2598,6 +3059,9 @@ sshd_wz::handle_view_key() {
             fi
             ;;
         V|v) _sshd_wz_log "handle_view_key: V -> open_preview"; sshd_wz::open_preview ;;
+        # I открывает read-only монитор состояния sshd (спека 2026-12-30).
+        # I opens the read-only sshd state monitor (spec 2026-12-30).
+        I|i|ш|Ш) _sshd_wz_log "handle_view_key: I -> open_monitor"; sshd_wz::open_monitor ;;
         A|a) sshd_wz::apply ;;
         P|p) sshd_wz::cycle_profile; sshd_wz::draw_title; sshd_wz::paint_params_rows; sshd_wz::update_desc ;;
         # E открывает preview во внешнем $EDITOR (Vim/Nano/...). Главный
@@ -2644,7 +3108,7 @@ main() {
             --help)
                 io::streams::print 'BS sshd wizard — собирает sshd_config (drop-in или main).'
                 io::streams::print 'Клавиши: ← меню · → параметры · ↑↓ выбор · Enter правка · T цель'
-                io::streams::print '         P профиль (смена профиля) · M match · C критерии · V preview · A apply'
+                io::streams::print '         P профиль (смена профиля) · M match · C критерии · V preview · I монитор · A apply'
                 io::streams::print '         S save · B backups · R reset · U undo · ? справка · q выход'
                 io::streams::print 'Внешние программы (alt-screen выключается на время вызова):'
                 io::streams::print '         E — $EDITOR — открыть preview в редакторе и вернуться'
@@ -2800,6 +3264,13 @@ main() {
             # эта ветка потребляет эти клавиши, generic-ветка остаётся
             # close-only fallback для будущих модалок.
             sshd_wz::handle_preview_key
+        elif [[ "${top_before}" == "monitor" ]]; then
+            # Spec 2026-12-30: the monitor scrolls with the same keys as the
+            # preview and re-probes only on R; this branch consumes them.
+            # Спека 2026-12-30: монитор скролится теми же клавишами, что и
+            # превью, и пробует заново только по R; эту ветку они
+            # потребляются здесь.
+            sshd_wz::handle_monitor_key
         elif is::not_empty "${top_before}"; then
             case "${TUI_KEY}" in
                 ENTER|ESC|q|Q) sshd_wz::modal_close ;;

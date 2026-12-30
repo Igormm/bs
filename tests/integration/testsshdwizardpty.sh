@@ -64,12 +64,31 @@ setup_env() {
     TMUX_BIN="$(command -v tmux)"
     mkdir -p "${WORK}/bin" "${WORK}/tmp" "${WORK}/home" "${WORK}/editors" "${WORK}/logs" "${WORK}/dropin"
     chmod 700 "${WORK}/home" "${WORK}/tmp"
+    # Фикстуры монитора (S7): authorized_keys с 3 короткими ключами (+1 строка
+    # комментария — доказательство, что comments пропускаются при подсчёте) и
+    # публичный ключ хоста в drop-in. Читает их только монитор, для остальных
+    # сценариев файлы инертны.
+    # Monitor fixtures (S7): authorized_keys with 3 short keys (+1 comment line
+    # — proves comments are skipped when counting) and a host public key in the
+    # drop-in dir. Only the monitor reads them; inert for the other scenarios.
+    mkdir -p "${WORK}/home/.ssh"
+    printf '%s\n' '# fixture: three keys below' \
+        'ssh-ed25519 AAAAMOCKKEY1 alice@example' \
+        'ssh-ed25519 AAAAMOCKKEY2 bob@example' \
+        'ssh-ed25519 AAAAMOCKKEY3 carol@example' \
+        > "${WORK}/home/.ssh/authorized_keys"
+    printf '%s\n' 'ssh-ed25519 AAAAMOCKHOSTKEY root@ptymock' \
+        > "${WORK}/dropin/ssh_host_ed25519_key.pub"
 }
 
 # PATH-ферма: только перечисленные команды (симлинки на хост-копии). Гарантирует,
 # что в панеля нет ни настоящего sshd/systemctl, ни nano/vi — сценарии детерминированы.
+# Хостовые sshd/systemctl/who/ssh-keygen намеренно НЕ симлинкуются: в тот же
+# каталог build_mocks кладёт их мок-версии (монитор, сценарий 7).
 # PATH farm: only the listed commands (symlinks to host copies). Guarantees the
 # panes have no real sshd/systemctl and no nano/vi — scenarios stay deterministic.
+# Host sshd/systemctl/who/ssh-keygen are deliberately NOT symlinked: build_mocks
+# puts their mock versions into the same directory (monitor, scenario 7).
 build_path_farm() {
     local cmd link missing=0
     # Набор покрывает ядро bs (dirname/basename/readlink/find/...), TUI (tput/stty)
@@ -87,13 +106,32 @@ build_path_farm() {
     (( missing == 0 )) || exit 1
 }
 
-# Моки: sshd (rc=0, тишина — валидация проходит) и редакторы для сценария 5
-# (вне PATH-фермы, передаются абсолютным путём через EDITOR).
-# Mocks: sshd (rc=0, silent — validation passes) and the scenario-5 editors
-# (outside the PATH farm, passed via the absolute EDITOR path).
+# Моки: sshd (-V → версия в stderr, -T → дамп Effective config в stdout,
+# прочие аргументы — rc=0 в тишине: валидация проходит) и редакторы для
+# сценария 5 (вне PATH-фермы, передаются абсолютным путём через EDITOR).
+# Для монитора (сценарий 7) добавляются who/systemctl/ssh-keygen — они
+# резолвятся по PATH панели, поэтому живут в той же ферме.
+# Mocks: sshd (-V → version on stderr, -T → Effective config dump on stdout,
+# any other args — silent rc=0: validation passes) and the scenario-5 editors
+# (outside the PATH farm, passed via the absolute EDITOR path). The monitor
+# (scenario 7) adds who/systemctl/ssh-keygen — the pane resolves them via
+# PATH, so they live in the same farm.
 build_mocks() {
-    printf '%s\n' '#!/usr/bin/env sh' 'exit 0' > "${WORK}/bin/sshd"
-    chmod +x "${WORK}/bin/sshd"
+    # -T отдаёт 32 строки: 2 реальных + 30 filler'а (usepam 3..32), чтобы
+    # проверить 30-строчный кап секции 4 монитора и полноэкранную прокрутку
+    # (46 собранных строк > 27 видимых при 100x30).
+    # -T returns 32 lines: 2 real + 30 filler (usepam 3..32), to exercise the
+    # monitor's 30-line cap in section 4 and full-screen scrolling
+    # (46 collected lines > 27 visible at 100x30).
+    printf '%s\n' '#!/usr/bin/env sh' 'case "$1" in' \
+        '    -V) echo "OpenSSH_9.6p1 PTY-mock" >&2 ;;' \
+        '    -T) printf "port 22\npubkeyauthentication yes\n"; n=3; while [ "$n" -le 32 ]; do printf "usepam %s\n" "$n"; n=$(( n + 1 )); done ;;' \
+        '    *) exit 0 ;;' \
+        'esac' > "${WORK}/bin/sshd"
+    printf '%s\n' '#!/usr/bin/env sh' 'echo "mockuser pts/0 2026-12-30 10:00 (192.0.2.1)"' > "${WORK}/bin/who"
+    printf '%s\n' '#!/usr/bin/env sh' 'echo active' > "${WORK}/bin/systemctl"
+    printf '%s\n' '#!/usr/bin/env sh' 'echo "256 SHA256:PTYMOCKFP ${3:-} (ED25519)"' > "${WORK}/bin/ssh-keygen"
+    chmod +x "${WORK}/bin/sshd" "${WORK}/bin/who" "${WORK}/bin/systemctl" "${WORK}/bin/ssh-keygen"
     printf '%s\n' '#!/usr/bin/env sh' 'exit 0' > "${WORK}/editors/mock-ed-ok"
     printf '%s\n' '#!/usr/bin/env sh' 'exit 1' > "${WORK}/editors/mock-ed-bad"
     chmod +x "${WORK}/editors/mock-ed-ok" "${WORK}/editors/mock-ed-bad"
@@ -125,6 +163,11 @@ build_wrapper() { # $1=n $2=journal $3=debug-log
         printf '%s\n' "BS_SSHD_BIN='${WORK}/bin/sshd'"
         printf '%s\n' "BS_SSHD_SERVICE='sshd'"
         printf '%s\n' "BS_SSHD_DROPIN='99-bs.conf'"
+        # Монитор (сценарий 7): корень authorized_keys — только песочница,
+        # никогда реальные /root и /home хоста.
+        # Monitor (scenario 7): the authorized_keys root — sandbox only,
+        # never the host's real /root or /home.
+        printf '%s\n' "SSHD_WZ_MONITOR_AUTH_ROOTS='${WORK}/home/.ssh/authorized_keys*'"
         printf '%s\n' "SSHD_WZ_LOG='${journal}'"
         printf '%s\n' "SSHD_WZ_DEBUG_LOG='${dbg}'"
         printf '%s\n' 'main --dry-run'
@@ -579,6 +622,70 @@ scenario_ctrl_c() {
 }
 
 # ---------------------------------------------------------------------------
+# Сценарий 7: монитор sshd (I) — шесть категорий, прокрутка, R-refresh, закрытие
+# Scenario 7: sshd monitor (I) — six categories, scrolling, R refresh, close
+# ---------------------------------------------------------------------------
+# Контент детерминирован моками: 46 собранных строк (S1=5, S2=2, S3=2,
+# S4=32: 2 реальных + кап 30, S5=3, S6=2), видимых 27 → футер «1–27 / 46»;
+# END → maxoff=19 → «20–46 / 46»; R пересобирает и сбрасывает offset в 0.
+# The content is deterministic from the mocks: 46 collected lines (S1=5, S2=2,
+# S3=2, S4=32: 2 real + the 30-line cap, S5=3, S6=2), 27 visible → footer
+# "1–27 / 46"; END → maxoff=19 → "20–46 / 46"; R re-collects and resets the
+# offset to 0.
+scenario_monitor() {
+    testframework::section "S7: sshd monitor / Монитор sshd"
+    start_instance
+    key "${SESS}" I
+    wait_for_text "${SESS}" "Монитор sshd"
+    # Первый кадр (строки 1–27): секции 1–4 и mock-контент.
+    # The first frame (lines 1–27): sections 1–4 and the mock content.
+    wait_for_text "${SESS}" "1. Статус и версия"
+    wait_for_text "${SESS}" "сервис sshd: active"
+    wait_for_text "${SESS}" "OpenSSH_9.6p1 PTY-mock"
+    wait_for_text "${SESS}" "отсутствует / missing"
+    wait_for_text "${SESS}" "2. Сессии"
+    wait_for_text "${SESS}" "mockuser pts/0"
+    wait_for_text "${SESS}" "3. Ключи хоста"
+    wait_for_text "${SESS}" "SHA256:PTYMOCKFP"
+    wait_for_text "${SESS}" "port 22"
+    wait_for_text "${SESS}" "1–27 / 46"
+    # END → хвост: кап 30 строк, секция 5 (3 ключа) и секция 6.
+    # END → the tail: the 30-line cap, section 5 (3 keys) and section 6.
+    key "${SESS}" End
+    wait_for_text "${SESS}" "20–46 / 46"
+    wait_for_text "${SESS}" "ещё 2 строк"
+    wait_for_text "${SESS}" "ключей / keys: 3"
+    wait_for_text "${SESS}" "6. Мастер vs live"
+    wait_for_text "${SESS}" "no params set in the wizard"
+    # R пересобирает категории и сбрасывает offset в 0.
+    # R re-collects the categories and resets the offset to 0.
+    key "${SESS}" R
+    wait_for_text "${SESS}" "1–27 / 46"
+    # ESC закрывает модалку (пауза 0.15s — см. примечание перед S3).
+    # ESC closes the modal (0.15s pause — see the note before S3).
+    sleep 0.15
+    key "${SESS}" Escape
+    wait_no_text "${SESS}" "Монитор sshd"
+    sleep 0.15
+    # Удвоенный q — страховка от гонки перерисовки после закрытия (как в S3).
+    # Doubled q — insurance against a repaint race after the close (as in S3).
+    key "${SESS}" q
+    key "${SESS}" q
+    wait_for_dead "${SESS}"
+    testframework::assert_equal "0" "$(pane_dead_status "${SESS}")" "S7: clean exit after monitor"
+    # Постмортем: порядок клавиш в debug-трейсе.
+    # Post-mortem: the key order in the debug trace.
+    testframework::assert_equal "I END R ESC q" "$(dispatch_keys "${DBG}")" "S7: monitor keys dispatched in order"
+    # Read-only: монитор не оставляет новых файлов в песочнице.
+    # Read-only: the monitor leaves no new files in the sandbox.
+    local n_files
+    n_files="$(find "${WORK}/dropin" "${WORK}/home/.ssh" -maxdepth 1 -type f | wc -l || true)"
+    testframework::assert_equal "2" "${n_files}" "S7: monitor wrote nothing (dropin fixture + authorized_keys only)"
+    assert_no_temp_leak "S7"
+    kill_instance
+}
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 main() {
@@ -607,6 +714,7 @@ main() {
     scenario_editor_missing
     scenario_fifo_eof
     scenario_ctrl_c
+    scenario_monitor
 
     testframework::summary
 }
