@@ -263,6 +263,10 @@ textclean::tui::run() {
         tui::handle_resize
         textclean::tui::draw
         tui::key_read
+        if [[ "${TUI_KEY}" == "EOF" ]]; then
+            rc=11
+            break
+        fi
         (( stop )) && { rc=11; break; }
         rc=0
         textclean::tui::key || rc=$?

@@ -186,15 +186,49 @@ main() {
 
     # do_apply: установка после Yes + очистка temp-файла / install after Yes +
     # temp file cleanup
-    sshd::reload() { return 0; }  # мок: не дёргать systemctl / mock: do not touch systemctl
+    # Мок повторяет контракт модуля: reload пишет исход в SSHD_LAST_RELOAD_STATUS
+    # (spec §6.5: success vs reload-failed решает этот статус).
+    # The mock mirrors the module contract: reload records its outcome in
+    # SSHD_LAST_RELOAD_STATUS (spec §6.5: that status decides success vs
+    # reload-failed).
+    sshd::reload() { SSHD_LAST_RELOAD_STATUS=0; return 0; }  # мок / mock
+    SSHD_LAST_RELOAD_STATUS=""
     sshd_wz::do_apply
     unset -f sshd::reload
+    SSHD_LAST_RELOAD_STATUS=""
     testframework::assert_true "-f '${aftmp}/99-bs.conf'" "do_apply installs the dropin"
     testframework::assert_command "grep -q '^Port 2222$' '${aftmp}/99-bs.conf'" "dropin has rendered Port"
-    testframework::assert_true "'${SSHD_WZ_STATUS}' == Установлено*" "status reports installed"
+    testframework::assert_true "'${SSHD_WZ_STATUS}' == success*" "status reports success with reload confirmed"
     testframework::assert_equal "" "$(compgen -G "${TMPDIR:-/tmp}/bs-sshd-wizard.*" || true)" "wizard temp file cleaned up"
     tui::modal::close
     rm -rf "${aftmp}"
+    testframework::section "apply failure / ошибка применения"
+    # A failing sshd -t stub must make do_apply report the error in the result
+    # modal and fold the module's stderr note into the journal — stderr must
+    # never touch the screen (spec §6: modals must not break the frame).
+    # Заглушка sshd -t с отказом: do_apply должна сообщить об ошибке в модалке
+    # результата и перенести stderr-заметку модуля в журнал — stderr не должен
+    # касаться экрана (спека §6: модалки не должны ломать кадр).
+    local failtmp; failtmp="$(mktemp -d)"
+    local badsshd="${failtmp}/false-sshd"
+    printf '#!/bin/sh\nexit 1\n' > "${badsshd}"
+    chmod +x "${badsshd}"
+    mkdir -p "${failtmp}/d"
+    export BS_SSHD_DIR="${failtmp}/d" BS_SSHD_DROPIN="99-bs.conf" BS_SSHD_BIN="${badsshd}"
+    SSHD_WZ_TARGET="dropin"
+    sshd_wz::do_apply
+    testframework::assert_equal "result" "$(tui::modal::top)" "failed apply opens result modal"
+    # spec §6.5: sshd -t провал — это именованное состояние validation-failed,
+    # а не прежнее.generic «Error». / spec §6.5: an sshd -t rejection is the
+    # named validation-failed state, not the old generic «Error».
+    testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q 'validation-failed'" "failed apply reports validation-failed status"
+    testframework::assert_true "! -f '${failtmp}/d/99-bs.conf'" "failed apply writes nothing"
+    local jf="${failtmp}/journal.txt"
+    printf '%s\n' "${STEPLOG_BUF[@]:-}" > "${jf}"
+    testframework::assert_command "grep -q 'rejected' '${jf}'" "journal error carries the sshd -t rejection note"
+    tui::modal::close
+    rm -rf "${failtmp}"
+    export BS_SSHD_BIN="/bin/true"
 
     testframework::section "focus / фокус панелей"
     SSHD_WZ_FOCUS="params"
@@ -211,11 +245,16 @@ main() {
     testframework::assert_equal "PermitRootLogin" "${SSHD_WZ_NAMES[0]}" "params reloaded for new section"
 
     testframework::section "reset/undo / сброс и откат"
-    # Reset: R/r clears a non-default value back to the empty slot
-    # (effectively catalog default — wizard treats empty as "not set").
+    # Reset semantics (spec §5.1): the wizard writes empty ONLY for
+    # empty_policy=unset params. reject-params reset to the catalog default
+    # (the help text promises "reset to default"). Port is reject → 22.
+    # Семантика reset (спека §5.1): визард пишет пусто только для
+    # empty_policy=unset. reject-параметры сбрасываются к дефолту каталога
+    # (хелп обещает "reset to default"). Port — reject → 22.
     SSHD_WZ_FOCUS="params"
     SSHD_WZ_SECTION=0; sshd_wz::load_names
-    # Pick Port (network section) and set a non-default value.
+    # Pick Port (network section, reject policy) and set a non-default value.
+    # Выберите Port (секция network, политика reject) и задайте ненулевое значение.
     local port_idx=0 i
     for (( i = 0; i < ${#SSHD_WZ_NAMES[@]}; i++ )); do
         [[ "${SSHD_WZ_NAMES[$i]}" == "Port" ]] && port_idx=$i
@@ -224,7 +263,7 @@ main() {
     SSHD_WZ_VALUES[Port]="2222"
     sshd_wz::draw
     TUI_KEY="r"; sshd_wz::handle_view_key
-    testframework::assert_equal "" "${SSHD_WZ_VALUES[Port]:-}" "R clears value to default (empty slot)"
+    testframework::assert_equal "22" "${SSHD_WZ_VALUES[Port]:-}" "R resets reject-param Port to catalog default"
     testframework::assert_equal "2222" "${SSHD_WZ_PREV_VALUES[Port]:-}" "R snapshots old value for Undo"
 
     # Undo restores the previous value.
@@ -297,6 +336,244 @@ main() {
     testframework::assert_equal "6" "${opts_present}" "all 6 sample enum options fit inside the modal"
     tui::modal::close
 
+    testframework::section "grammar-driven edit / выбор редактора по грамматике"
+    # spec §6.3: the editor kind is decided by the rule grammar (field 1),
+    # not by the SSHD_PARAMS type field. PermitOpen has type enum:any,none
+    # but grammar forward-open — the validator accepts full host:port
+    # specs, so it must open as input, not as a two-item choice.
+    # спека §6.3: тип редактора решает грамматика правила (поле 1), а не
+    # поле type в SSHD_PARAMS. У PermitOpen тип enum:any,none, но
+    # грамматика forward-open — валидатор принимает полные спецификации
+    # host:port, поэтому он должен открываться как input, а не как выбор
+    # из двух пунктов.
+    local gname gidx gsec gfound gi
+    for gname in PermitOpen PasswordAuthentication PermitRootLogin; do
+        gidx=-1; gfound=0
+        for (( gsec = 0; gsec < ${#SSHD_WZ_SECTIONS[@]} && gfound == 0; gsec++ )); do
+            SSHD_WZ_SECTION="${gsec}"; sshd_wz::load_names
+            for (( gi = 0; gi < ${#SSHD_WZ_NAMES[@]}; gi++ )); do
+                [[ "${SSHD_WZ_NAMES[$gi]}" == "${gname}" ]] && { gidx=${gi}; gfound=1; break; }
+            done
+        done
+        testframework::assert_true "${gidx} -ge 0" "${gname} found in catalog"
+        unset "SSHD_WZ_VALUES[${gname}]"
+        SSHD_WZ_SELECT="${gidx}"
+        sshd_wz::begin_edit
+        case "${gname}" in
+            PermitOpen)
+                testframework::assert_equal "input" "${SSHD_WZ_EDIT_MODE}" "PermitOpen (grammar forward-open) opens as input"
+                testframework::assert_equal "0" "${#SSHD_WZ_EDIT_OPTIONS[@]}" "input mode keeps no choices"
+                ;;
+            PasswordAuthentication)
+                testframework::assert_equal "choice" "${SSHD_WZ_EDIT_MODE}" "PasswordAuthentication (grammar bool) opens as choice"
+                testframework::assert_equal "2" "${#SSHD_WZ_EDIT_OPTIONS[@]}" "bool choice has yes/no"
+                ;;
+            PermitRootLogin)
+                testframework::assert_equal "choice" "${SSHD_WZ_EDIT_MODE}" "PermitRootLogin (grammar enum) opens as choice"
+                testframework::assert_equal "4" "${#SSHD_WZ_EDIT_OPTIONS[@]}" "enum choice lists all 4 options"
+                testframework::assert_equal "2" "${SSHD_WZ_EDIT_SEL}" "choice seeds selection at the default (prohibit-password)"
+                ;;
+        esac
+        tui::modal::close
+    done
+
+    testframework::section "desc meta cache / кеш меты описания"
+    # spec §6.3: default/recommended/type/presets are cached on selection
+    # change. The old paint_desc_rows read presets as "recommended"
+    # (meta##*|) and leaked def_raw as an undeclared global.
+    # спека §6.3: default/recommended/type/presets кешируются при смене
+    # выбора. Старый paint_desc_rows принимал presets за «recommended»
+    # (meta##*|) и терял def_raw в не объявленный глобал.
+    gidx=-1; gfound=0
+    for (( gsec = 0; gsec < ${#SSHD_WZ_SECTIONS[@]} && gfound == 0; gsec++ )); do
+        SSHD_WZ_SECTION="${gsec}"; sshd_wz::load_names
+        for (( gi = 0; gi < ${#SSHD_WZ_NAMES[@]}; gi++ )); do
+            [[ "${SSHD_WZ_NAMES[$gi]}" == "PasswordAuthentication" ]] && { gidx=${gi}; gfound=1; break; }
+        done
+    done
+    testframework::assert_true "${gidx} -ge 0" "PasswordAuthentication found for cache test"
+    SSHD_WZ_SELECT="${gidx}"
+    sshd_wz::cache_desc_meta
+    testframework::assert_equal "Authentication" "${SSHD_WZ_DESC_SECTION}" "cache: section"
+    testframework::assert_equal "bool" "${SSHD_WZ_DESC_TYPE}" "cache: type"
+    testframework::assert_equal "yes" "${SSHD_WZ_DESC_DEF}" "cache: default"
+    testframework::assert_equal "no" "${SSHD_WZ_DESC_REC}" "cache: recommended is field 4, not presets"
+    testframework::assert_true "-n '${SSHD_WZ_DESC_PRESETS}'" "cache: presets kept"
+    # Rendered desc row must show the real recommended value. Short type
+    # (bool) keeps the head inside the 100-col buffer, unlike long enum
+    # types which clip before the delta suffix.
+    # Нарисованная строка описания обязана показывать настоящую
+    # рекомендацию. Корсткий тип (bool) удерживает head в пределах
+    # 100-колоночного буфера, в отличие от длинных enum-типов, которые
+    # обрезаются раньше хвоста с разницей.
+    SSHD_WZ_VALUES[PasswordAuthentication]="yes"
+    sshd_wz::paint_desc_rows
+    local -i dtop=$(( TUI_LINES - 5 )) dr dc dhit=0
+    local drow=""
+    for (( dr = dtop; dr <= dtop + 3; dr++ )); do
+        drow=""
+        for (( dc = 0; dc < TUI_COLS; dc++ )); do drow+="$(tui::cell $dr $dc)"; done
+        [[ "${drow}" == *"recommended no"* ]] && dhit=1
+    done
+    testframework::assert_equal "1" "${dhit}" "desc row shows the real recommended value (no)"
+    unset "SSHD_WZ_VALUES[PasswordAuthentication]"
+    # Cache refresh on selection change: switch to Port, all fields change.
+    # Обновление кеша при смене выбора: переключается на Port, все поля меняются.
+    gidx=-1; gfound=0
+    for (( gsec = 0; gsec < ${#SSHD_WZ_SECTIONS[@]} && gfound == 0; gsec++ )); do
+        SSHD_WZ_SECTION="${gsec}"; sshd_wz::load_names
+        for (( gi = 0; gi < ${#SSHD_WZ_NAMES[@]}; gi++ )); do
+            [[ "${SSHD_WZ_NAMES[$gi]}" == "Port" ]] && { gidx=${gi}; gfound=1; break; }
+        done
+    done
+    testframework::assert_true "${gidx} -ge 0" "Port found for cache refresh test"
+    SSHD_WZ_SELECT="${gidx}"
+    sshd_wz::cache_desc_meta
+    testframework::assert_equal "Network" "${SSHD_WZ_DESC_SECTION}" "cache refresh: section"
+    testframework::assert_equal "port" "${SSHD_WZ_DESC_TYPE}" "cache refresh: type"
+    testframework::assert_equal "22" "${SSHD_WZ_DESC_DEF}" "cache refresh: default"
+    testframework::assert_equal "22" "${SSHD_WZ_DESC_REC}" "cache refresh: recommended"
+    testframework::assert_true "'${SSHD_WZ_DESC_PRESETS}' == 2222:custom*" "cache refresh: presets"
+
+    testframework::section "choice viewport / viewport выбора"
+    # spec §6.3: the choice has a viewport; the selection stays visible.
+    # On a 12-line terminal the SyslogFacility modal clamps to h=8 ->
+    # 4 visible rows; moving the cursor past the bottom edge scrolls the
+    # list, moving back up scrolls it the other way.
+    # спека §6.3: у choice есть viewport; выделение остаётся видимым. На
+    # 12-строчном терминале модалка SyslogFacility зажата до h=8 -> 4
+    # видимых строки; курсор за нижней границей скроллит список, при
+    # движении вверх скроллится обратно.
+    local -i s2_idx=-1 s2_sec=-1
+    for (( gsec = 0; gsec < ${#SSHD_WZ_SECTIONS[@]}; gsec++ )); do
+        SSHD_WZ_SECTION="${gsec}"; sshd_wz::load_names
+        for (( gi = 0; gi < ${#SSHD_WZ_NAMES[@]}; gi++ )); do
+            if [[ "${SSHD_WZ_NAMES[$gi]}" == "SyslogFacility" ]]; then
+                s2_idx=${gi}; s2_sec=${gsec}
+                break
+            fi
+        done
+        (( s2_idx >= 0 )) && break
+    done
+    testframework::assert_true "${s2_idx} -ge 0" "SyslogFacility found for viewport test"
+    # Reload the owning section's names: after the search loop NAMES belong
+    # to the last section, which would point SELECT at the wrong param.
+    # Перезагружаем имена секции-владельца: после цикла поиска NAMES
+    # принадлежат последней секции, и SELECT указал бы на другой параметр.
+    SSHD_WZ_SECTION="${s2_sec}"; sshd_wz::load_names
+    SSHD_WZ_SELECT="${s2_idx}"
+    unset "SSHD_WZ_VALUES[SyslogFacility]"
+    TUI_LINES=12
+    sshd_wz::begin_edit
+    # No main loop in the test harness: modal_open only registers the draw
+    # callback, so draw explicitly to publish the viewport geometry.
+    # В тестовой обвязке нет основного цикла: modal_open только
+    # регистрирует callback отрисовки, поэтому рисуем явно, чтобы
+    # опубликовать геометрию viewport.
+    SSHD_WZ_EDIT_VIS=0
+    sshd_wz::modal_edit_draw
+    testframework::assert_equal "4" "${SSHD_WZ_EDIT_VIS}" "small terminal: 4 choice rows visible"
+    local -i dk
+    for (( dk = 0; dk < 5; dk++ )); do TUI_KEY=DOWN; sshd_wz::handle_edit_key; done
+    testframework::assert_equal "5" "${SSHD_WZ_EDIT_SEL}" "cursor moved 5 rows down"
+    testframework::assert_equal "2" "${SSHD_WZ_EDIT_OFFSET}" "viewport scrolled to keep selection visible"
+    sshd_wz::modal_edit_draw
+    # Modal occupies rows 2..9 (h=8 centred in 12); visible window is
+    # options 2..5 (USER, AUTHPRIV, LOCAL0, LOCAL1).
+    # Модалка занимает строки 2..9 (h=8 по центру 12); видимое окно —
+    # варианты 2..5 (USER, AUTHPRIV, LOCAL0, LOCAL1).
+    local -i vr vc vhit1=0 vhit0=0
+    local vrow=""
+    for (( vr = 2; vr <= 9; vr++ )); do
+        vrow=""
+        for (( vc = 0; vc < TUI_COLS; vc++ )); do vrow+="$(tui::cell $vr $vc)"; done
+        [[ "${vrow}" == *"LOCAL1"* ]] && vhit1=1
+        [[ "${vrow}" == *"DAEMON"* ]] && vhit0=1
+    done
+    testframework::assert_equal "1" "${vhit1}" "scrolled-in option LOCAL1 is drawn"
+    testframework::assert_equal "0" "${vhit0}" "scrolled-out option DAEMON is not drawn"
+    for (( dk = 0; dk < 5; dk++ )); do TUI_KEY=UP; sshd_wz::handle_edit_key; done
+    testframework::assert_equal "0" "${SSHD_WZ_EDIT_SEL}" "cursor moved back to the top"
+    testframework::assert_equal "0" "${SSHD_WZ_EDIT_OFFSET}" "viewport scrolled back with the cursor"
+    tui::modal::close
+    TUI_LINES=30
+
+    testframework::section "preview viewport / viewport превью"
+    # spec §6.4: the preview scrolls with ↑↓/PgUp/PgDown/Home/End; the footer
+    # on the last interior row reports "first–last / total"; the frame cache
+    # key includes the offset; moving through the prepared lines never calls
+    # render_config again.
+    # Спека §6.4: превью скролится ↑↓/PgUp/PgDown/Home/End; футер на последней
+    # interior-строке даёт «first–last / total»; ключ кеша кадра включает
+    # offset; движение по уже готовым строкам не вызывает render_config.
+    SSHD_WZ_VALUES[Port]=2222
+    SSHD_WZ_VALUES[PermitRootLogin]=yes
+    SSHD_WZ_VALUES[PasswordAuthentication]=no
+    SSHD_WZ_VALUES[MaxAuthTries]=3
+    SSHD_WZ_VALUES[LogLevel]=INFO
+    SSHD_WZ_VALUES[X11Forwarding]=yes
+    SSHD_WZ_VALUES[PermitEmptyPasswords]=no
+    SSHD_WZ_VALUES[PubkeyAuthentication]=yes
+    SSHD_WZ_VALUES[MaxSessions]=10
+    SSHD_WZ_VALUES[LoginGraceTime]=60
+    SSHD_WZ_VALUES[ClientAliveInterval]=300
+    SSHD_WZ_VALUES[ClientAliveCountMax]=2
+    SSHD_WZ_VALUES[Compression]=yes
+    SSHD_WZ_VALUES[AddressFamily]=any
+    SSHD_WZ_VALUES[GatewayPorts]=no
+    sshd_wz::cache_render
+    local -i pv_total=${#SSHD_WZ_RENDER_LINES[@]}
+    testframework::assert_true "${pv_total} -gt 9" "rendered config overflows a 12-line viewport"
+    TUI_LINES=12
+    sshd_wz::open_preview
+    testframework::assert_equal "preview" "$(tui::modal::top)" "open_preview raises the modal"
+    testframework::assert_equal "0" "${SSHD_WZ_PREVIEW_OFFSET}" "open resets the scroll offset"
+    sshd_wz::draw_preview
+    # Footer = last interior row: 1-based h-1 = 11 -> 0-based row 10.
+    # Футер = последняя interior-строка: 1-based h-1 = 11 -> 0-based строка 10.
+    local pvrow="" pvc
+    for (( pvc = 0; pvc < TUI_COLS; pvc++ )); do pvrow+="$(tui::cell 10 ${pvc})"; done
+    # Inside [[ == ]] a fully quoted RHS is a LITERAL string (globs die), and
+    # an unquoted one with spaces is a syntax error — compute the hit with a
+    # normal [[ ]] first (mixed quoting keeps the glob alive), then assert.
+    # Внутри [[ == ]] полностью закассованный RHS — ЛИТЕРАЛ (glob умирает),
+    # а незакассованный с пробелами — синтаксическая ошибка; сначала считаем
+    # попадание обычным [[ ]] (смешанные кавычки сохраняют glob), потом
+    # ассертим.
+    local -i foot_hit=0
+    [[ "${pvrow}" == *"1–9 / ${pv_total}"* ]] && foot_hit=1
+    testframework::assert_equal "1" "${foot_hit}" "footer shows first–last / total"
+    testframework::assert_equal "0" "${SSHD_WZ_PREVIEW_OFF}" "cache key records offset 0"
+    local rendered_before="${SSHD_WZ_RENDERED}"
+    TUI_KEY=DOWN; sshd_wz::handle_preview_key
+    testframework::assert_equal "1" "${SSHD_WZ_PREVIEW_OFFSET}" "DOWN scrolls one line"
+    sshd_wz::draw_preview
+    testframework::assert_equal "1" "${SSHD_WZ_PREVIEW_OFF}" "cache key records the new offset"
+    testframework::assert_equal "${rendered_before}" "${SSHD_WZ_RENDERED}" "scrolling never re-renders the config"
+    # First content row (1-based 2 -> 0-based 1) now shows line index 1.
+    # Первая content-строка (1-based 2 -> 0-based 1) теперь показывает индекс 1.
+    local -i hit_new=0 hit_old=0
+    pvrow=""
+    for (( pvc = 0; pvc < TUI_COLS; pvc++ )); do pvrow+="$(tui::cell 1 ${pvc})"; done
+    pvrow="${pvrow:2}"
+    [[ "${pvrow}" == "${SSHD_WZ_RENDER_LINES[1]}"* ]] && hit_new=1
+    [[ "${pvrow}" == "${SSHD_WZ_RENDER_LINES[0]}"* ]] && hit_old=1
+    testframework::assert_equal "1" "${hit_new}" "first visible row is line 2 after DOWN"
+    testframework::assert_equal "0" "${hit_old}" "line 1 scrolled out of the viewport"
+    TUI_KEY=PGDN; sshd_wz::handle_preview_key
+    local -i exp_pgdn=$(( 1 + 9 )) pv_maxoff=$(( pv_total - 9 ))
+    (( exp_pgdn > pv_maxoff )) && exp_pgdn=${pv_maxoff}
+    testframework::assert_equal "${exp_pgdn}" "${SSHD_WZ_PREVIEW_OFFSET}" "PGDN jumps one viewport, clamped"
+    TUI_KEY=END; sshd_wz::handle_preview_key
+    testframework::assert_equal "${pv_maxoff}" "${SSHD_WZ_PREVIEW_OFFSET}" "END jumps to the last full page"
+    TUI_KEY=HOME; sshd_wz::handle_preview_key
+    testframework::assert_equal "0" "${SSHD_WZ_PREVIEW_OFFSET}" "HOME returns to the top"
+    TUI_KEY=UP; sshd_wz::handle_preview_key
+    testframework::assert_equal "0" "${SSHD_WZ_PREVIEW_OFFSET}" "UP at the top clamps to 0"
+    TUI_KEY=q; sshd_wz::handle_preview_key
+    testframework::assert_equal "" "$(tui::modal::top)" "q closes the preview"
+    TUI_LINES=30
+
     testframework::section "save modal / сохранение в файл"
     # S triggers the save modal. Inside the modal, ENTER runs do_save.
     # After save, the result modal carries the saved path / backup hint.
@@ -315,7 +592,7 @@ main() {
     testframework::assert_equal "result" "$(tui::modal::top)" "save success opens result modal"
     testframework::assert_true "-f '${savepath}'" "save writes the rendered config to the chosen path"
     testframework::assert_command "grep -q '^Port 2222$' '${savepath}'" "saved file contains the rendered Port"
-    testframework::assert_true "'${SSHD_WZ_STATUS}' == Saved:*" "status message reports the saved path"
+    testframework::assert_true "'${SSHD_WZ_STATUS}' == success:*" "status message reports the saved path"
     tui::modal::close
 
     # Backup path is created when overwriting an existing target.
@@ -326,13 +603,36 @@ main() {
     sshd_wz::do_save
     testframework::assert_equal "result" "$(tui::modal::top)" "second save opens result modal"
     testframework::assert_command "grep -q '^Port 2222$' '${savepath2}'" "second saved file overwritten"
-    testframework::assert_true "'${SSHD_WZ_STATUS}' == Saved*backup*" "status message includes the backup path"
+    testframework::assert_true "'${SSHD_WZ_STATUS}' == success*backup*" "status message includes the backup path"
     # Locate the backup file the wizard just created and confirm contents.
     local bk
     bk="$(ls -t "${savepath2}".bak.* 2>/dev/null | head -1)"
     testframework::assert_true "-n '${bk}'" "a backup of the existing target exists"
     testframework::assert_command "grep -q 'previous content' '${bk}'" "backup contains the previous file content"
     tui::modal::close
+    # Failure path: a target whose parent path is a regular file cannot be
+    # created; the result modal must report the error and the frame stack must
+    # end up with exactly one new snapshot (the result's parent) — the save
+    # modal must be closed first, never resurrected (spec §6.2).
+    # Путь сбоя: цель, родительским путём которой является обычный файл,
+    # создать нельзя; модалка результата должна сообщить об ошибке, а в стеке
+    # кадров должен остаться ровно один новый снимок (родитель результата) —
+    # модалка сохранения сначала закрывается и никогда не «воскресает»
+    # (спека §6.2).
+    local blocker="${savetmp}/blocker.conf"
+    : > "${blocker}"
+    SSHD_WZ_SAVE_VALUE="${blocker}/out.conf"
+    SSHD_WZ_SAVE_CURSOR=${#SSHD_WZ_SAVE_VALUE}
+    local depth0=${#SSHD_WZ_FRAME_TEXT_STACK[@]}
+    sshd_wz::begin_save
+    sshd_wz::do_save
+    testframework::assert_equal "result" "$(tui::modal::top)" "failed save opens result modal"
+    # spec §6.5: провал записи — именованное состояние write-failed.
+    # spec §6.5: a write failure is the named write-failed state.
+    testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q 'write-failed'" "failed save reports write-failed status"
+    testframework::assert_equal "$(( depth0 + 1 ))" "${#SSHD_WZ_FRAME_TEXT_STACK[@]}" "save modal closed before result (no resurrection)"
+    sshd_wz::modal_close
+    testframework::assert_equal "${depth0}" "${#SSHD_WZ_FRAME_TEXT_STACK[@]}" "closing result pops its parent snapshot"
     rm -rf "${savetmp}"
 
     testframework::section "apply backup hint / подсказка backup в apply"
@@ -368,12 +668,36 @@ main() {
     testframework::assert_equal "1" "${SSHD_WZ_BACKUP_SEL}" "↓ moves selection"
     TUI_KEY="UP"; sshd_wz::handle_backups_key
     testframework::assert_equal "0" "${SSHD_WZ_BACKUP_SEL}" "↑ moves selection back"
-    # Test restore: select newer backup, ENTER triggers sshd::restore_backup.
+    # Test restore: select newer backup, ENTER opens a nested confirm
+    # (spec §6.5: default No, nothing written until Yes).
+    # Тест восстановления: выбираем новейший бэкап, ENTER открывает вложенное
+    # подтверждение (спека §6.5: умолч. No, запись только после Yes).
     SSHD_WZ_BACKUP_SEL=0  # newest listed first → first entry = 20251201120000
     sshd_wz::do_restore_selected
-    testframework::assert_equal "result" "$(tui::modal::top)" "restore opens result modal"
+    testframework::assert_equal "confirm" "$(tui::modal::top)" "restore requires nested confirm"
+    testframework::assert_equal "1" "${SSHD_WZ_CONFIRM_SEL}" "restore confirm defaults to No"
+    testframework::assert_true "! -f '${bm}/drop.conf'" "nothing written before confirm"
+    # No/ESC is a no-op: the modal closes, the target stays untouched.
+    # No/ESC — no-op: модалка закрывается, цель не меняется.
+    TUI_KEY="ESC"; sshd_wz::handle_confirm_key
+    testframework::assert_true "! -f '${bm}/drop.conf'" "Esc restores nothing"
+    testframework::assert_equal "" "$(tui::modal::top)" "Esc closes the confirm modal"
+    # Yes commits the restore: mock reload per the module contract (it records
+    # its outcome in SSHD_LAST_RELOAD_STATUS), then ENTER on Yes.
+    # Yes подтверждает восстановление: мок reload по контракту модуля (пишет
+    # исход в SSHD_LAST_RELOAD_STATUS), затем ENTER на Yes.
+    sshd::reload() { SSHD_LAST_RELOAD_STATUS=0; return 0; }  # мок / mock
+    SSHD_LAST_RELOAD_STATUS=""
+    sshd_wz::begin_backups
+    SSHD_WZ_BACKUP_SEL=0
+    sshd_wz::do_restore_selected
+    SSHD_WZ_CONFIRM_SEL=0
+    TUI_KEY="ENTER"; sshd_wz::handle_confirm_key
+    testframework::assert_equal "result" "$(tui::modal::top)" "Yes opens the restore result"
     testframework::assert_command "grep -q 'newer' '${bm}/drop.conf'" "restored file has newer content"
-    testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q 'Restored'" "status reports restored"
+    testframework::assert_true "'${SSHD_WZ_STATUS}' == restored*" "status reports restored"
+    unset -f sshd::reload
+    SSHD_LAST_RELOAD_STATUS=""
     tui::modal::close
     rm -rf "${bm}"
 
@@ -802,6 +1126,143 @@ main() {
         # делается в test_invoking_editor_invariants выше.
     }
     test_editor_round_trip_direct_cat
+
+    testframework::section "dry-run claims / dry-run не пишет (spec §9.2)"
+    # Dry-run must claim "no write" truthfully: save and apply both end in a
+    # dry-run:* result modal and leave the filesystem untouched.
+    # Dry-run обязан правдиво заявлять «не записано»: и save, и apply
+    # заканчиваются модалкой результата dry-run:* и не трогают ФС.
+    local drytmp; drytmp="$(mktemp -d)"
+    mkdir -p "${drytmp}/d"
+    export BS_SSHD_DIR="${drytmp}/d" BS_SSHD_DROPIN="99-bs.conf" BS_SSHD_MAIN="${drytmp}/sshd_config" BS_SSHD_BIN="/bin/true"
+    BS_SSHD_DRY_RUN=1
+    SSHD_WZ_TARGET="dropin"
+    SSHD_WZ_CONFIRM_MODE="apply"
+    SSHD_WZ_VALUES[Port]="2222"
+    # save: dry-run plan, no file written.
+    # save: план dry-run, файл не записан.
+    SSHD_WZ_SAVE_VALUE="${drytmp}/out.conf"
+    SSHD_WZ_SAVE_CURSOR=${#SSHD_WZ_SAVE_VALUE}
+    sshd_wz::begin_save
+    sshd_wz::do_save
+    testframework::assert_equal "result" "$(tui::modal::top)" "dry-run save opens result modal"
+    testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q '^dry-run:'" "dry-run save claims dry-run status"
+    testframework::assert_true "! -f '${drytmp}/out.conf'" "dry-run save writes no file"
+    tui::modal::close
+    # apply: dry-run plan after Yes, no target written.
+    # apply: план dry-run после Yes, цель не записана.
+    sshd_wz::apply
+    testframework::assert_equal "confirm" "$(tui::modal::top)" "dry-run apply opens confirm"
+    SSHD_WZ_CONFIRM_SEL=0
+    TUI_KEY="ENTER"; sshd_wz::handle_confirm_key
+    testframework::assert_equal "result" "$(tui::modal::top)" "dry-run apply opens result after Yes"
+    testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q '^dry-run:'" "dry-run apply claims dry-run status"
+    testframework::assert_true "! -f '${drytmp}/d/99-bs.conf'" "dry-run apply writes no target"
+    tui::modal::close
+    rm -rf "${drytmp}"
+    BS_SSHD_DRY_RUN=0
+
+    testframework::section "repeat apply noop / повторный apply — noop (spec §9.2)"
+    # Applying identical content twice is a noop: the second run must not
+    # open a confirm, must not write, and must not create a new backup.
+    # Повторное применение идентичного содержимого — noop: второй запуск не
+    # открывает подтверждение, не пишет и не создаёт новый backup.
+    local ntmp; ntmp="$(mktemp -d)"
+    mkdir -p "${ntmp}/d"
+    export BS_SSHD_DIR="${ntmp}/d" BS_SSHD_DROPIN="99-bs.conf" BS_SSHD_MAIN="${ntmp}/sshd_config" BS_SSHD_BIN="/bin/true"
+    SSHD_WZ_TARGET="dropin"
+    SSHD_WZ_CONFIRM_MODE="apply"
+    SSHD_WZ_VALUES[Port]="2222"
+    # Mock reload per the module contract: the outcome lands in
+    # SSHD_LAST_RELOAD_STATUS so do_apply maps success vs reload-failed.
+    # Мок reload по контракту модуля: исход попадает в
+    # SSHD_LAST_RELOAD_STATUS, чтобы do_apply различал success и reload-failed.
+    sshd::reload() { SSHD_LAST_RELOAD_STATUS=0; return 0; }
+    SSHD_LAST_RELOAD_STATUS=""
+    sshd_wz::apply
+    testframework::assert_equal "confirm" "$(tui::modal::top)" "first apply opens confirm"
+    SSHD_WZ_CONFIRM_SEL=0
+    TUI_KEY="ENTER"; sshd_wz::handle_confirm_key
+    testframework::assert_true "-f '${ntmp}/d/99-bs.conf'" "first apply wrote the dropin"
+    tui::modal::close
+    # Second run: preflight content-compare must short-circuit to noop.
+    # Второй запуск: preflight-сравнение содержимого должно дать noop.
+    sshd_wz::apply
+    testframework::assert_equal "result" "$(tui::modal::top)" "repeat apply opens result, not confirm"
+    testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q '^noop'" "repeat apply reports noop"
+    testframework::assert_equal "" "$(compgen -G "${ntmp}/d/99-bs.conf.bak.*" || true)" "noop creates no backup"
+    unset -f sshd::reload
+    SSHD_LAST_RELOAD_STATUS=""
+    tui::modal::close
+    rm -rf "${ntmp}"
+
+    testframework::section "backups viewport / viewport backup'ов (spec §9.2)"
+    # With 15 backups on a 20-line terminal the modal shows h=18 -> vis=12
+    # rows; PGDN overshoot must clamp the selection into [0, lines-1] and
+    # the draw window must keep the selection visible at all times.
+    # При 15 backup'ах на 20-строчном терминале модалка имеет h=18 ->
+    # vis=12 строк; промах PGDN должен удержать выбор в [0, lines-1], а
+    # окно отрисовки обязано всегда держать выделение видимым.
+    local vtmp; vtmp="$(mktemp -d)"
+    export BS_SSHD_DIR="${vtmp}" BS_SSHD_DROPIN="drop.conf" BS_SSHD_MAIN="${vtmp}/sshd_config" BS_SSHD_BIN="/bin/true"
+    SSHD_WZ_TARGET="dropin"
+    local -i vi
+    for (( vi = 0; vi < 15; vi++ )); do
+        printf 'backup %d\n' "${vi}" > "${vtmp}/drop.conf.bak.202501010000${vi}"
+    done
+    TUI_LINES=20
+    sshd_wz::begin_backups
+    testframework::assert_equal "backups" "$(tui::modal::top)" "viewport: backups modal opens"
+    testframework::assert_equal "15" "${#SSHD_WZ_BACKUP_ROWS[@]}" "viewport: 15 rows listed"
+    # No main loop in the harness: draw explicitly to publish the viewport.
+    # В тестовой обвязке нет основного цикла: рисуем явно, чтобы
+    # опубликовать geometry viewport.
+    TUI_KEY="PGDN"; sshd_wz::handle_backups_key
+    sshd_wz::modal_backups_draw
+    testframework::assert_equal "5" "${SSHD_WZ_BACKUP_SEL}" "viewport: PGDN moves selection by 5"
+    TUI_KEY="PGDN"; sshd_wz::handle_backups_key
+    sshd_wz::modal_backups_draw
+    TUI_KEY="PGDN"; sshd_wz::handle_backups_key   # 15 -> clamped to 14 on draw
+    sshd_wz::modal_backups_draw                   # 15 -> зажимается до 14 при отрисовке
+    testframework::assert_equal "14" "${SSHD_WZ_BACKUP_SEL}" "viewport: draw clamps overshooting selection"
+    testframework::assert_true "${SSHD_WZ_BACKUP_VIEW} -le ${SSHD_WZ_BACKUP_SEL} && ${SSHD_WZ_BACKUP_SEL} -lt $(( SSHD_WZ_BACKUP_VIEW + 12 ))" "viewport: selection visible after PGDN overshoot"
+    TUI_KEY="HOME"; sshd_wz::handle_backups_key
+    sshd_wz::modal_backups_draw
+    testframework::assert_equal "0" "${SSHD_WZ_BACKUP_SEL}" "viewport: HOME jumps to first"
+    testframework::assert_equal "0" "${SSHD_WZ_BACKUP_VIEW}" "viewport: HOME resets scroll"
+    TUI_KEY="END"; sshd_wz::handle_backups_key
+    sshd_wz::modal_backups_draw
+    testframework::assert_equal "14" "${SSHD_WZ_BACKUP_SEL}" "viewport: END jumps to last"
+    testframework::assert_equal "3" "${SSHD_WZ_BACKUP_VIEW}" "viewport: END scrolls to the bottom window"
+    TUI_KEY="ESC"; sshd_wz::handle_backups_key
+    rm -rf "${vtmp}"
+    TUI_LINES=30
+
+    testframework::section "missing editor/pager / нет редактора-пейджера (spec §6.6/§9.2)"
+    # A failing pick (rc=1) must be absorbed by the E/Pg dispatch arms: the
+    # wizard opens a dependency-missing result modal and KEEPS RUNNING
+    # (handle_view_key returns 0 — the main loop only exits on rc=1).
+    # Сбой выбора (rc=1) должен гаситься ветками E/Pg: визард открывает
+    # результат dependency-missing и ПРОДОЛЖАЕТ РАБОТАТЬ (handle_view_key
+    # возвращает 0 — основной цикл выходит только на rc=1).
+    local prev_active="${TUI_ACTIVE:-0}"
+    TUI_ACTIVE=1
+    sshd_wz::open_editor() { return 1; }
+    sshd_wz::open_pager() { return 1; }
+    SSHD_WZ_FOCUS="params"
+    local erc=0
+    TUI_KEY="E"; sshd_wz::handle_view_key || erc=$?
+    testframework::assert_equal "0" "${erc}" "E with missing editor keeps handle_view_key rc=0"
+    testframework::assert_equal "result" "$(tui::modal::top)" "missing editor opens result modal"
+    testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q '^dependency-missing:'" "missing editor reports dependency-missing status"
+    tui::modal::close
+    erc=0
+    TUI_KEY="Pg"; sshd_wz::handle_view_key || erc=$?
+    testframework::assert_equal "0" "${erc}" "Pg with missing pager keeps handle_view_key rc=0"
+    testframework::assert_equal "result" "$(tui::modal::top)" "missing pager opens result modal"
+    testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q '^dependency-missing:'" "missing pager reports dependency-missing status"
+    tui::modal::close
+    TUI_ACTIVE="${prev_active}"
 
     testframework::summary
 }

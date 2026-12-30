@@ -1266,7 +1266,11 @@ vpn::tui::run() {
         tui::render
         if vpn::tui::__wait_key 20; then
             tui::key_read
-            vpn::tui::key || VPN_TUI_RUN=0
+            if [[ "${TUI_KEY}" == "EOF" ]]; then
+                VPN_TUI_RUN=0
+            else
+                vpn::tui::key || VPN_TUI_RUN=0
+            fi
         fi
         if (( SECONDS != VPN_TUI_TICK )); then
             VPN_TUI_TICK="${SECONDS}"

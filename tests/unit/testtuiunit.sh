@@ -50,6 +50,15 @@ test_keys() {
 
     tui::key_read < <(printf '\eX')
     testframework::assert_equal "ALT+X" "${TUI_KEY}" "alt+char"
+
+    # Ctrl-D — терминальный сигнал EOF / Ctrl-D is the terminal EOF signal
+    tui::key_read < <(printf '\004')
+    testframework::assert_equal "EOF" "${TUI_KEY}" "ctrl-d reports EOF"
+    testframework::assert_equal "" "${TUI_KEY_CHAR}" "ctrl-d carries no char"
+
+    # Настоящий EOF stdin (fd закрыт): 5 повторов, затем EOF / real stdin EOF: 5 retries, then EOF
+    tui::key_read < /dev/null
+    testframework::assert_equal "EOF" "${TUI_KEY}" "stdin EOF reports EOF"
 }
 
 test_styles() {

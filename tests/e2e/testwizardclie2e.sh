@@ -6,15 +6,16 @@
 # Description:
 #   Запускает визарды sshd/fail2ban/bootloader/locale как подпроцессы через
 #   bs run: флаги --help/--print/--diagnose/--save/--load/--apply --dry-run,
-#   коды выхода (0 — успех; 2 — нет TTY; 1 — root-required и пин EOF) и
-#   загрузку под настоящим pty с выходом по q. pty-кейсы пропускаются, если
-#   нет script(1)/timeout(1). Харнесс: tests/tui_pty.sh.
+#   коды выхода (0 — успех; 2 — нет TTY; 1 — root-required; EOF на stdin —
+#   чистый выход с rc=0) и загрузку под настоящим pty с выходом по q.
+#   pty-кейсы пропускаются, если нет script(1)/timeout(1). Харнесс:
+#   tests/tui_pty.sh.
 #
 #   Runs the sshd/fail2ban/bootloader/locale wizards as subprocesses through
 #   bs run: --help/--print/--diagnose/--save/--load/--apply --dry-run flags,
-#   exit codes (0 — success; 2 — no TTY; 1 — root-required and the EOF pin)
-#   and boot under a real pty with q-quit. pty cases skip without
-#   script(1)/timeout(1). Harness: tests/tui_pty.sh.
+#   exit codes (0 — success; 2 — no TTY; 1 — root-required; EOF on stdin —
+#   a clean rc=0 exit) and boot under a real pty with q-quit. pty cases skip
+#   without script(1)/timeout(1). Harness: tests/tui_pty.sh.
 #
 # @author BS E2E Test Suite
 # @since 2026-12-28
@@ -108,25 +109,17 @@ test_sshd_help() {
     return 0
 }
 
-# EOF на stdin. Под bs run (строгий режим bs::strict) shell завершается с rc=1
-# на упавшем read внутри tui::key_read (lib/tui/tui.sh): retry/EOF-логика
-# недостижима под set -e, а собственный EOF-страж визарда (examples/sshd_wizard.sh,
-# «EOF on stdin; leaving») не срабатывает вовсе. Это известный баг —
-# контракт docblock tui::key_read («report a real EOF so the caller can leave
-# cleanly») противоречит поведению. ПИН текущего поведения; после фикса —
-# обновить ожидание на 0.
+# EOF на stdin: tui::key_read (lib/tui/tui.sh) после повторов отдаёт
+# TUI_KEY="EOF" и rc=0, а EOF-ветка главного цикла (examples/sshd_wizard.sh,
+# «EOF on stdin; leaving») выходит из цикла штатно — rc=0.
 #
-# EOF on stdin. Under bs run (strict bs::strict mode) the shell exits rc=1 on
-# the failed read inside tui::key_read (lib/tui/tui.sh): the retry/EOF logic
-# is unreachable under set -e, and the wizard's own EOF guard
-# (examples/sshd_wizard.sh, «EOF on stdin; leaving») never fires. This is a
-# known bug — the tui::key_read docblock contract («report a real EOF so the
-# caller can leave cleanly») contradicts the behaviour. PIN of current
-# behaviour; after the fix — update the expectation to 0.
-test_sshd_eof_pin() {
+# EOF on stdin: tui::key_read (lib/tui/tui.sh) retries and then reports
+# TUI_KEY="EOF" with rc=0, and the main loop's EOF branch
+# (examples/sshd_wizard.sh, «EOF on stdin; leaving») leaves cleanly — rc=0.
+test_sshd_eof_clean_exit() {
     run_wizard sshd_wizard.sh sshd-eof
-    testframework::assert_equal "1" "${RUN_RC}" \
-        "sshd EOF: rc 1 — PIN of known tui::key_read errexit bug (0 expected after fix)"
+    testframework::assert_equal "0" "${RUN_RC}" \
+        "sshd EOF: rc 0 — clean exit via the tui::key_read EOF branch"
     return 0
 }
 
@@ -141,19 +134,17 @@ test_fail2ban_help() {
     return 0
 }
 
-# EOF на stdin — тот же баг tui::key_read/set -e, что и у sshd (см. выше);
-# кроме того, у fail2ban вообще нет EOF-ветки в главном цикле
-# (examples/fail2ban_wizard.sh), так что чистый EOF крутил бы цикл вечно.
-# ПИН текущего поведения; после фикса — обновить ожидание на 0.
+# EOF на stdin: тот же контракт tui::key_read, что и у sshd (см. выше);
+# EOF-веть в главном цикле fail2ban (examples/fail2ban_wizard.sh) гасит
+# running и выходит — rc=0.
 #
-# EOF on stdin — the same tui::key_read/set -e bug as sshd (see above);
-# moreover fail2ban has no EOF branch at all in its main loop
-# (examples/fail2ban_wizard.sh), so a clean EOF would spin the loop forever.
-# PIN of current behaviour; after the fix — update the expectation to 0.
-test_fail2ban_eof_pin() {
+# EOF on stdin: the same tui::key_read contract as sshd (see above); the EOF
+# branch in the fail2ban main loop (examples/fail2ban_wizard.sh) clears
+# running and exits — rc=0.
+test_fail2ban_eof_clean_exit() {
     run_wizard fail2ban_wizard.sh f2b-eof
-    testframework::assert_equal "1" "${RUN_RC}" \
-        "fail2ban EOF: rc 1 — PIN of known tui::key_read errexit bug (0 expected after fix)"
+    testframework::assert_equal "0" "${RUN_RC}" \
+        "fail2ban EOF: rc 0 — clean exit via the tui::key_read EOF branch"
     return 0
 }
 
@@ -240,9 +231,9 @@ test_bootloader_root_guard() {
 # --- pty-загрузка / pty boot ---------------------------------------------------
 
 # Визард под настоящим pty: рисуется заголовок, q завершает с rc 0.
-# (Контраст с EOF-пином выше: чистый выход по клавише работает, EOF — нет.)
+# (Как и EOF-кейсы выше, но выход по клавише — отдельный сценарий.)
 # Wizard under a real pty: the header renders, q exits with rc 0.
-# (Contrast with the EOF pin above: a clean key-based exit works, EOF does not.)
+# (Like the EOF cases above, but quitting by key is a separate scenario.)
 test_sshd_pty_boot_quit() {
     if ! tui_pty::available; then
         testframework::skip "sshd wizard pty boot" "script(1) or timeout(1) not available"
@@ -284,9 +275,9 @@ main() {
     testframework::section "Wizard CLI surfaces / CLI-поверхности визардов"
 
     test_sshd_help
-    test_sshd_eof_pin
+    test_sshd_eof_clean_exit
     test_fail2ban_help
-    test_fail2ban_eof_pin
+    test_fail2ban_eof_clean_exit
     test_locale_help
     test_locale_notty_noaction
     test_locale_diagnose

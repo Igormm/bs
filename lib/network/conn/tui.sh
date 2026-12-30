@@ -1054,7 +1054,11 @@ network::conn::tui::run() {
         tui::render
         if network::conn::tui::__wait_key 20; then
             tui::key_read
-            network::conn::tui::key || NET_TUI_RUN=0
+            if [[ "${TUI_KEY}" == "EOF" ]]; then
+                NET_TUI_RUN=0
+            else
+                network::conn::tui::key || NET_TUI_RUN=0
+            fi
         fi
         if (( SECONDS != NET_TUI_TICK )); then
             NET_TUI_TICK="${SECONDS}"

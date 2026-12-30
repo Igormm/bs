@@ -278,6 +278,9 @@ main() {
         tui::modal::draw_all
         tui::render
         tui::key_read
+        if [[ "${TUI_KEY}" == "EOF" ]]; then
+            break
+        fi
 
         local top
         top="$(tui::modal::top)"

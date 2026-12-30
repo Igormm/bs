@@ -1026,8 +1026,10 @@ tui::drain_input() {
   return 0
 }
 
-# @description Read one key (raw mode), fill TUI_KEY/TUI_KEY_CHAR.
-# @description Прочитать клавишу (raw-режим), заполнить TUI_KEY.
+# @description Read one key (raw mode), fill TUI_KEY/TUI_KEY_CHAR. Ctrl-D
+#   (0x04) and a stdin EOF both report TUI_KEY="EOF" (the terminal EOF signal).
+# @description Прочитать клавишу (raw-режим), заполнить TUI_KEY/TUI_KEY_CHAR.
+#   Ctrl-D (0x04) и EOF stdin оба отдают TUI_KEY="EOF" (терминальный сигнал EOF).
 tui::key_read() {
   TUI_KEY=""
   TUI_KEY_CHAR=""
@@ -1043,8 +1045,16 @@ tui::key_read() {
   # Enter и открывала окно правки, которого оператор не просил — тот самый
   # «после :q визард ломается». Повторяем несколько раз, затем отдаём EOF.
   while :; do
-    IFS= read -r -s -n1 k
-    rc=$?
+    # `|| rc=$?` — не стиль, а корректность: под `set -e` (bs::strict) упавший
+    # read убил бы шелл раньше, чем отработает логика повторов ниже, и пути
+    # EOF/транзиентной ошибки стали бы мёртвым кодом (воспроизведено: FIFO-EOF
+    # ронял мастер с rc=1 без записи «wizard exit» в журнале).
+    # `|| rc=$?` is correctness, not style: under `set -e` (bs::strict) a failed
+    # read would kill the shell before the retry logic below runs, making the
+    # EOF / transient-error paths dead code (reproduced: FIFO EOF crashed the
+    # wizard with rc=1 and no "wizard exit" journal line).
+    rc=0
+    IFS= read -r -s -n1 k || rc=$?
     if (( rc == 0 )); then
       break
     fi
@@ -1067,6 +1077,15 @@ tui::key_read() {
     $'\n'|$'\r'|'') TUI_KEY="ENTER" ;;
     $'\t')    TUI_KEY="TAB" ;;
     $'\x7f'|$'\b') TUI_KEY="BACKSPACE" ;;
+    # Ctrl-D — терминальный сигнал EOF. В raw-режиме байт 0x04 приходит
+    # литералом (script(1) транслирует EOF своего stdin ровно в него); в
+    # canonical-режиме его поглощает line discipline и read падает в rc!=0 —
+    # путь повторов выше. Оба пути сходятся в TUI_KEY="EOF".
+    # Ctrl-D is the terminal EOF signal. In raw mode the 0x04 byte arrives
+    # literally (script(1) translates its stdin EOF into exactly this byte);
+    # in canonical mode the line discipline consumes it and read fails with
+    # rc!=0 — the retry path above. Both converge on TUI_KEY="EOF".
+    $'\x04')  TUI_KEY="EOF" ;;
     $'\e')
       # escape-последовательность / sequence
       IFS= read -r -s -n1 -t 0.05 k2 || k2=""

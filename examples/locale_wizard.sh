@@ -1608,6 +1608,10 @@ wiz::run_tui() {
         tui::modal::draw_all
         tui::render
         tui::key_read
+        if [[ "${TUI_KEY}" == "EOF" ]]; then
+            running=0
+            continue
+        fi
 
         case "${TUI_MODAL_TOP}" in
             input)   wiz::handle_input_key ;;

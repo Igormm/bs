@@ -2177,6 +2177,9 @@ tui::app::run() {
     while (( TUI_APP_STOP == 0 )); do
         tui::app::render
         tui::key_read
+        if [[ "${TUI_KEY}" == "EOF" ]]; then
+            break
+        fi
         tui::app::key "${TUI_KEY}"
     done
     tui::quit

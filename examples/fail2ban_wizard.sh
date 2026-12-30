@@ -665,6 +665,10 @@ main() {
         tui::modal::draw_all
         tui::render
         tui::key_read
+        if [[ "${TUI_KEY}" == "EOF" ]]; then
+            running=0
+            continue
+        fi
 
         top_before="$(tui::modal::top)"
         if [[ "${top_before}" == "edit" ]]; then

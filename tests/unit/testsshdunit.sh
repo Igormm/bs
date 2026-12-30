@@ -65,6 +65,21 @@ main() {
     testframework::assert_equal "22" "$(sshd::param_default Port)" "Port default 22"
     testframework::assert_equal "no" "$(sshd::param_recommended PasswordAuthentication)" "pw recommended no"
 
+    testframework::section "param_rule / правило валидации"
+    testframework::assert_equal "port|||reject" "$(sshd::param_rule Port)" "Port rule verbatim"
+    testframework::assert_equal "match|||reject" "$(sshd::param_rule Match)" "Match rule verbatim"
+    testframework::assert_equal "" "$(sshd::param_rule NoSuchParam)" "unknown param → empty rule"
+    # Каждый параметр каталога имеет корректное правило из 4 полей; Match живёт
+    # только в SSHD_RULES (это строка критериев, а не запись SSHD_PARAMS).
+    # Every catalog param carries a well-formed 4-field rule; Match lives in
+    # SSHD_RULES only (it is a criteria line, not an SSHD_PARAMS entry).
+    testframework::assert_equal "${#SSHD_PARAM_ORDER[@]}" "${#SSHD_PARAMS[@]}" "PARAMS keys == PARAM_ORDER size"
+    local rp rfields
+    for rp in "${!SSHD_PARAMS[@]}"; do
+        rfields="$(sshd::param_rule "${rp}" | awk -F'|' '{print NF}')"
+        testframework::assert_equal "4" "${rfields}" "rule has 4 fields: ${rp}"
+    done
+
     testframework::section "validate / валидация значений"
     local vrc=0
     sshd::validate PasswordAuthentication yes || vrc=$?
@@ -88,10 +103,53 @@ main() {
     vrc=0; sshd::validate Port 08 || vrc=$?
     testframework::assert_equal "0" "${vrc}" "port 08 valid (no octal misparse)"
 
+    # Регрессия регистра: upstream parse_multistate/parse_flag и log_*_number
+    # сравнивают через strcasecmp → bool/enum-параметры регистронезависимы.
+    # Единственное исключение — PermitTunnel (strcmp по tunmode_desc).
+    # Case regression: upstream parse_multistate/parse_flag and log_*_number
+    # compare via strcasecmp → bool/enum params are case-insensitive. The only
+    # exception is PermitTunnel (strcmp over tunmode_desc).
+    vrc=0; sshd::validate PasswordAuthentication YES || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "bool YES accepted (strcasecmp)"
+    vrc=0; sshd::validate PasswordAuthentication No || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "bool No accepted (strcasecmp)"
+    vrc=0; sshd::validate LogLevel debug || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "LogLevel debug accepted"
+    vrc=0; sshd::validate LogLevel Debug || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "LogLevel Debug accepted"
+    vrc=0; sshd::validate LogLevel quiet || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "LogLevel quiet accepted"
+    vrc=0; sshd::validate SyslogFacility auth || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "SyslogFacility auth accepted"
+    vrc=0; sshd::validate SyslogFacility local0 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "SyslogFacility local0 accepted"
+    vrc=0; sshd::validate PermitRootLogin Yes || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "PermitRootLogin Yes accepted"
+    vrc=0; sshd::validate PermitRootLogin NO || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "PermitRootLogin NO accepted"
+    vrc=0; sshd::validate PermitRootLogin Prohibit-Password || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "PermitRootLogin Prohibit-Password accepted"
+    vrc=0; sshd::validate GatewayPorts ClientSpecified || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "GatewayPorts ClientSpecified accepted"
+    vrc=0; sshd::validate AddressFamily INET || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "AddressFamily INET accepted"
+    vrc=0; sshd::validate AllowTcpForwarding LOCAL || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "AllowTcpForwarding LOCAL accepted"
+    vrc=0; sshd::validate Compression DELAYED || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "Compression DELAYED accepted"
+    vrc=0; sshd::validate PermitTunnel point-to-point || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "PermitTunnel point-to-point accepted"
+    # PermitTunnel — единственный case-sensitive параметр (strcmp upstream).
+    # PermitTunnel is the only case-sensitive param (upstream strcmp).
+    vrc=0; sshd::validate PermitTunnel POINT-TO-POINT || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "PermitTunnel POINT-TO-POINT rejected (strcmp)"
+
+    # pattern-list: пробел — разделитель шаблонов, запятая — нет
+    # pattern-list: space separates patterns, comma does not
+    vrc=0; sshd::validate AllowUsers "alice bob" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "userlist space ok (two patterns)"
     vrc=0; sshd::validate AllowUsers "alice,bob" || vrc=$?
-    testframework::assert_equal "0" "${vrc}" "userlist ok"
-    vrc=0; sshd::validate AllowUsers "alice root" || vrc=$?
-    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "userlist space rejected"
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "userlist comma rejected"
 
     vrc=0; sshd::validate Ciphers "aes256-ctr,chacha20-poly1305@openssh.com" || vrc=$?
     testframework::assert_equal "0" "${vrc}" "ciphers ok"
@@ -105,7 +163,9 @@ main() {
     vrc=0; sshd::validate LoginGraceTime 30 || vrc=$?
     testframework::assert_equal "0" "${vrc}" "time 30 ok"
     vrc=0; sshd::validate LoginGraceTime "1h30" || vrc=$?
-    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "time bad rejected"
+    testframework::assert_equal "0" "${vrc}" "time multi-part 1h30 ok"
+    vrc=0; sshd::validate LoginGraceTime "1x" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "time bad unit rejected"
 
     testframework::section "profiles / профили"
     local out
@@ -202,6 +262,137 @@ main() {
     max_line="$(printf '%s\n' "${rendered}" | grep -n '^MaxStartups ' | cut -d: -f1)"
     testframework::assert_true "port_line -lt max_line" "catalog order: Port before MaxStartups"
 
+    testframework::section "validator regressions / регрессии валидатора"
+    # MaxStartups: мастер строже вышестоящего — ровно 1 или 3 части, start>0,
+    # rate 1..100, full>start строго. Ubuntu-патченный парсер принимает и
+    # 4-частную форму, но каталог мастерa её не поддерживает.
+    # MaxStartups: the wizard is stricter than upstream — exactly 1 or 3 parts,
+    # start>0, rate 1..100, full>start strictly. The Ubuntu-patched parser also
+    # accepts a 4-part form, but the wizard catalog does not support it.
+    vrc=0; sshd::validate MaxStartups 010:030:060 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "MaxStartups leading zeros ok"
+    vrc=0; sshd::validate MaxStartups 10:100:200 || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "MaxStartups rate 100 ok"
+    vrc=0; sshd::validate MaxStartups 10:30:10 || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "MaxStartups full==start rejected"
+    vrc=0; sshd::validate MaxStartups 10:30 || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "MaxStartups two-part rejected"
+    vrc=0; sshd::validate MaxStartups 10:30:60:90 || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "MaxStartups four-part rejected (Ubuntu accepts, wizard stricter)"
+    vrc=0; sshd::validate MaxStartups 0:30:60 || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "MaxStartups start=0 rejected"
+    vrc=0; sshd::validate MaxStartups 10:0:60 || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "MaxStartups rate 0 rejected"
+    vrc=0; sshd::validate MaxStartups 10:101:200 || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "MaxStartups rate 101 rejected"
+    vrc=0; sshd::validate MaxStartups 000 || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "MaxStartups all-zeros rejected"
+    vrc=0; sshd::validate MaxStartups default || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "MaxStartups 'default' rejected"
+
+    # Match: форму keyword=value отвергаем с подсказкой; регистр ключевых слов
+    # не важен; invalid-user сочетается свободно; пустой элемент адреса — отказ.
+    # Match: the keyword=value form is rejected with a hint; keyword case does
+    # not matter; invalid-user combines freely; an empty address element fails.
+    vrc=0; sshd::validate Match "User=alice" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "Match keyword=value rejected"
+    vrc=0; sshd::validate Match "user=alice" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "Match keyword=value lowercase rejected"
+    vrc=0; sshd::validate Match "invalid-user User alice" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "Match invalid-user combines"
+    vrc=0; sshd::validate Match "all User alice" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "Match 'all' must be alone"
+    vrc=0; sshd::validate Match "# only comment" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "Match comment-only → zero attributes"
+    vrc=0; sshd::validate Match "Address 10.0.0.1,," || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "Match empty address element rejected"
+    vrc=0; sshd::validate Match "Address !*" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "Match negated wildcard ok"
+    vrc=0; sshd::validate Match "LocalPort 0" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "Match LocalPort 0 ok"
+    vrc=0; sshd::validate Match "LocalPort 65536" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "Match LocalPort 65536 rejected"
+
+    # algorithm-list: внутренний пробел и одиночный префикс отвергаются.
+    # algorithm-list: internal whitespace and a lone prefix are rejected.
+    vrc=0; sshd::validate Ciphers "aes256-ctr, chacha20-poly1305@openssh.com" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "Ciphers internal space rejected"
+    vrc=0; sshd::validate Ciphers "+" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "Ciphers lone '+' rejected"
+    vrc=0; sshd::validate Ciphers "-" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "Ciphers leading '-' accepted as-is"
+
+    # PermitOpen/PermitListen: слэш, голые скобки и пустой порт отвергаются;
+    # PermitListen допускает голый порт, PermitOpen требует явное двоеточие.
+    # PermitOpen/PermitListen: slash, bare brackets and an empty port are
+    # rejected; PermitListen allows a bare port, PermitOpen requires a colon.
+    vrc=0; sshd::validate PermitOpen "10.0.0.1/24" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "PermitOpen slash rejected"
+    vrc=0; sshd::validate PermitOpen "[::1]" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "PermitOpen bare [::1] rejected"
+    vrc=0; sshd::validate PermitOpen "host:" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "PermitOpen empty port rejected"
+    vrc=0; sshd::validate PermitOpen "10.0.0.1" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "PermitOpen bare host rejected"
+    vrc=0; sshd::validate PermitOpen ":22" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "PermitOpen empty host with port ok"
+    vrc=0; sshd::validate PermitListen "22/80" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "PermitListen slash rejected"
+    vrc=0; sshd::validate PermitListen "22" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "PermitListen bare port ok"
+    vrc=0; sshd::validate PermitListen "*" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "PermitListen star ok"
+
+    # auth-methods: имена чувствительны к регистру; 'any' — только единственный.
+    # auth-methods: names are case-sensitive; 'any' is valid only as the sole token.
+    vrc=0; sshd::validate AuthenticationMethods PUBLICKEY || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "AuthenticationMethods case-sensitive"
+    vrc=0; sshd::validate AuthenticationMethods "any publickey" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "AuthenticationMethods 'any' must be alone"
+    vrc=0; sshd::validate AuthenticationMethods "password:keyboard-interactive" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "AuthenticationMethods colon form ok"
+
+    # Мастер строже: deprecated-алиас without-password у PermitRootLogin и
+    # true/false/transport/all у TCPKeepAlive не предлагаются (ман 10.2
+    # документирует только yes/no).
+    # The wizard is stricter: the deprecated without-password alias for
+    # PermitRootLogin and true/false/transport/all for TCPKeepAlive are not
+    # offered (the 10.2 man page documents yes/no only).
+    vrc=0; sshd::validate PermitRootLogin without-password || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "PermitRootLogin without-password rejected (wizard-stricter)"
+    vrc=0; sshd::validate TCPKeepAlive true || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "TCPKeepAlive true rejected (wizard-stricter)"
+
+    # IFS-независимость: bs_shell_strict ставит IFS=$'\n\t' без пробела —
+    # валидаторы с разбиением по пробелу обязаны работать при любом IFS.
+    # IFS-independence: bs_shell_strict sets IFS=$'\n\t' without a space — the
+    # whitespace-splitting validators must work under any IFS.
+    local old_ifs="$IFS"
+    IFS=$'\n\t'
+    vrc=0; sshd::validate AllowUsers "alice bob" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "IFS regression: pattern-list space-split"
+    vrc=0; sshd::validate PermitOpen "a:22 b:80" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "IFS regression: PermitOpen multi-token"
+    vrc=0; sshd::validate ListenAddress "10.0.0.1 rdomain 5" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "IFS regression: ListenAddress rdomain"
+    vrc=0; sshd::validate Match "User alice" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "IFS regression: Match tokens"
+    IFS="${old_ifs}"
+
+    # Целостность каталога: default и recommended каждого параметра проходят
+    # собственный валидатор (ловит дрейф каталога и правил).
+    # Catalog integrity: every param's default and recommended pass their own
+    # validator (catches catalog/rule drift).
+    local cp cv crrc=0
+    for cp in "${SSHD_PARAM_ORDER[@]}"; do
+        cv="$(sshd::param_default "${cp}")"
+        crrc=0; sshd::validate "${cp}" "${cv}" >/dev/null 2>&1 || crrc=$?
+        testframework::assert_equal "0" "${crrc}" "default passes validator: ${cp}"
+        cv="$(sshd::param_recommended "${cp}")"
+        crrc=0; sshd::validate "${cp}" "${cv}" >/dev/null 2>&1 || crrc=$?
+        testframework::assert_equal "0" "${crrc}" "recommended passes validator: ${cp}"
+    done
+
 
     testframework::section "test/backup/install/revert / установка"
     local tmp; tmp="$(mktemp -d)"
@@ -267,6 +458,64 @@ EOF
 
     rm -rf "${tmp}"
 
+    testframework::section "hostkeys filter / фильтр hostkeys"
+    # Орэкун (live-система, OpenSSH 10.2): `sshd -t -f` на синтаксически
+    # валидном конфиге может завершиться ненулевым кодом с единственным
+    # stderr-строкой «no hostkeys available» — артефакт окружения (ключи
+    # хоста недоступны вызывающему), а не ошибка конфига. sshd::test обязан
+    # принимать это; смешанные и молчаливые провалы пробрасывают rc как есть.
+    # Oracle (live system, OpenSSH 10.2): `sshd -t -f` on a syntactically
+    # valid config may exit non-zero with «no hostkeys available» as the only
+    # stderr line — an environment artifact (host keys unreadable by the
+    # caller), not a config error. sshd::test must accept that; mixed and
+    # silent failures propagate rc unchanged.
+    local hkt; hkt="$(mktemp -d)"
+    printf 'Port 22\n' > "${hkt}/x.conf"
+    export BS_SSHD_BIN="${hkt}/sshd-hostkeys" BS_SSHD_SERVICE="sshd"
+    local hrc=0
+
+    cat > "${BS_SSHD_BIN}" <<'EOF'
+#!/bin/bash
+echo "sshd: no hostkeys available -- exiting." >&2
+exit 1
+EOF
+    chmod +x "${BS_SSHD_BIN}"
+    hrc=0; sshd::test "${hkt}/x.conf" 2>/dev/null || hrc=$?
+    testframework::assert_equal "0" "${hrc}" "hostkeys-only stderr is accepted"
+
+    # Смешанный stderr (реальная ошибка + hostkeys-строка) — провал с rc.
+    # Mixed stderr (real error + hostkeys line) fails with the original rc.
+    cat > "${BS_SSHD_BIN}" <<'EOF'
+#!/bin/bash
+echo "/etc/ssh/sshd_config line 3: Badly formatted port number" >&2
+echo "sshd: no hostkeys available -- exiting." >&2
+exit 255
+EOF
+    hrc=0; sshd::test "${hkt}/x.conf" 2>/dev/null || hrc=$?
+    testframework::assert_equal "255" "${hrc}" "mixed stderr propagates rc"
+
+    # Пустой stderr при ненулевом rc — провал без фильтрации.
+    # Empty stderr with non-zero rc fails without filtering.
+    cat > "${BS_SSHD_BIN}" <<'EOF'
+#!/bin/bash
+exit 3
+EOF
+    hrc=0; sshd::test "${hkt}/x.conf" 2>/dev/null || hrc=$?
+    testframework::assert_equal "3" "${hrc}" "silent failure propagates rc"
+
+    # Успех не зависит от stderr: rc=0 при hostkeys-шуме остаётся успехом.
+    # Success is stderr-independent: rc=0 with hostkeys noise stays success.
+    cat > "${BS_SSHD_BIN}" <<'EOF'
+#!/bin/bash
+echo "sshd: no hostkeys available -- exiting." >&2
+exit 0
+EOF
+    hrc=0; sshd::test "${hkt}/x.conf" 2>/dev/null || hrc=$?
+    testframework::assert_equal "0" "${hrc}" "rc=0 with hostkeys noise stays success"
+
+    rm -rf "${hkt}"
+    export BS_SSHD_BIN="/bin/true"
+
     testframework::section "install_main / managed block"
     local mt; mt="$(mktemp -d)"
     export BS_SSHD_MAIN="${mt}/sshd_config"
@@ -312,16 +561,38 @@ EOF
     rm -rf "${mt}"
 
     testframework::section "addr validation / валидация адресов"
+    # Грамматика listen валидирует только синтаксис: хосты не проверяются
+    # (sshd резолвит при разборе; DNS-ошибки — средовые, финальный гейт — sshd -t).
+    # The listen grammar validates syntax only: hosts are not checked (sshd
+    # resolves at parse time; DNS errors are environmental, final gate is sshd -t).
     vrc=0; sshd::validate ListenAddress 192.168.0.1 || vrc=$?
     testframework::assert_equal "0" "${vrc}" "ipv4 ok"
     vrc=0; sshd::validate ListenAddress 999.1.1.1 || vrc=$?
-    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "ipv4 octet >255 rejected"
+    testframework::assert_equal "0" "${vrc}" "bare host accepted (no octet check)"
     vrc=0; sshd::validate ListenAddress ::1 || vrc=$?
     testframework::assert_equal "0" "${vrc}" "ipv6 loopback ok"
     vrc=0; sshd::validate ListenAddress deadbeef || vrc=$?
-    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "colon-less ipv6 rejected"
+    testframework::assert_equal "0" "${vrc}" "colon-less bare host accepted"
+    # ≥2 двоеточий → вся строка берётся как голый IPv6-текст / >=2 colons →
+    # the whole string is taken as a bare IPv6 text
     vrc=0; sshd::validate ListenAddress :::: || vrc=$?
-    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "triple colon rejected"
+    testframework::assert_equal "0" "${vrc}" "multi-colon bare string accepted"
+    # синтаксические отклонения / syntactic rejects
+    vrc=0; sshd::validate ListenAddress "10.0.0.1/24" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "slash rejected"
+    vrc=0; sshd::validate ListenAddress ":22" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "empty host rejected"
+    vrc=0; sshd::validate ListenAddress "host:" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "empty port rejected"
+    vrc=0; sshd::validate ListenAddress "[::1]x" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "junk after ] rejected"
+    vrc=0; sshd::validate ListenAddress "[::1" || vrc=$?
+    testframework::assert_equal "${LIB_ERROR_INVALID_INPUT}" "${vrc}" "unbalanced [ rejected"
+    # синтаксический приём / syntactic accepts
+    vrc=0; sshd::validate ListenAddress "[::1]:22" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "bracketed ipv6 with port ok"
+    vrc=0; sshd::validate ListenAddress "10.0.0.1 rdomain 5" || vrc=$?
+    testframework::assert_equal "0" "${vrc}" "rdomain form ok"
 
     testframework::section "install rollback / откат после установки"
     local rb; rb="$(mktemp -d)"

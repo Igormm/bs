@@ -26,13 +26,18 @@ tui_pty::available() {
 
 # @description Run a TUI app in a pty and record the session. The app is
 #   launched via «<repo root>/bs run»; raw keys are fed to stdin after a
-#   0.2s pause (give the app time to boot). If the app does not quit by
-#   itself, timeout kills it — TUI apps busy-loop on stdin EOF by design.
+#   0.2s pause. When the keys file is exhausted the pipe closes and script(1)
+#   best-effort relays that stdin EOF as a single Ctrl-D (0x04) byte, but the
+#   byte can be lost while the app is still booting — tests that need a clean
+#   EOF exit must feed Ctrl-D (0x04) explicitly in the keys; timeout remains
+#   the safety net for a hung app.
 # @description Запустить TUI-приложение в pty и записать сессию.
 #   Приложение стартует через «<repo root>/bs run»; сырые клавиши подаются
-#   в stdin через паузу 0.2s (дать приложению время стартовать). Если
-#   приложение само не вышло, его убивает timeout — TUI-приложения
-#  busy-loop-ят на EOF stdin по замыслу.
+#   в stdin через паузу 0.2s. Когда файл клавиш исчерпан, pipe закрывается и
+#   script(1) по возможности транслирует этот EOF stdin единственным байтом
+#   Ctrl-D (0x04), но байт может потеряться, пока приложение ещё грузится, —
+#   тестам, которым нужен штатный выход по EOF, следует явно подавать
+#   Ctrl-D (0x04) в клавишах; timeout остаётся страховкой от зависшего приложения.
 # @param $1 path to the app script / путь к скрипту приложения
 # @param $2 file with raw keys / файл с сырыми клавишами
 # @param $3 [rows, default 24] строк pty / pty rows

@@ -106,6 +106,11 @@ lasts until the next `Match` or end of file). The file mode of the main config
 is kept.
 `BS_SSHD_DRY_RUN=1` prints the planned actions and writes nothing.
 
+`sshd::test` treats a non-zero exit as success when stderr contains ONLY the
+`no hostkeys available` message: that is a host key material problem (e.g.
+keys unreadable by the calling user), not a config problem — the config
+itself parsed fine. Mixed errors still fail with the original exit code.
+
 ## Error codes
 
 | Code | Meaning |
@@ -123,8 +128,26 @@ is kept.
 `examples/sshd_wizard.sh` is a full-screen TUI on `lib/tui/tui`: pick a
 profile, tune parameters by section (each with its Russian tip), add
 Match/chroot blocks, preview, and apply to a drop-in or the main config (or
-just print). Run:
+just print). Keys: `←`/`→` menu and parameters, `↑↓` select, `Enter` edit,
+`T` target, `P` profile, `M`/`C` Match and its criteria, `V` preview inside
+the wizard, `E` preview in `$EDITOR`, `Pg` preview in `$PAGER`, `A` apply,
+`S` save, `B` backups, `R` reset, `U` undo, `?` help, `q` quit. The wizard
+is a thin UI over `sshd::*`: every write goes through the module; apply and
+restore require confirmation (default — No), and applying an identical
+drop-in is a no-op without a new backup.
+
+Run:
 
 ```bash
 bs run examples/sshd_wizard.sh --dry-run
+bs run examples/sshd_wizard.sh --help      # keys and journal path
+bs run examples/sshd_wizard.sh --verbose   # mirror the journal to stderr
 ```
+
+Every exit leaves a step journal at `${TMPDIR:-/tmp}/sshd_wizard.log`
+(override with `SSHD_WZ_LOG`): start, save/apply/restore results with
+errors, exit. The on-disk state trace is enabled with `BS_DEBUG_TUI=1`
+(`/tmp/sshd-wz-debug.log`, override with `SSHD_WZ_DEBUG_LOG`). When the
+editor/pager is missing the wizard says so and keeps working; EOF on stdin
+is a clean exit. On terminals smaller than 80×20 the wizard switches to a
+fallback screen.

@@ -158,14 +158,22 @@ test_enter_button_modal() {
     return 0
 }
 
-# Без клавиш приложение busy-loop'ит на EOF stdin — timeout его убивает (rc 124).
-# Without keys the app busy-loops on stdin EOF — timeout kills it (rc 124).
-test_timeout_kills_idle_app() {
+# Приложение получает Ctrl-D (0x04) — терминальный сигнал EOF: tui::key_read
+# отображает его в TUI_KEY="EOF", tui::app::run выходит из цикла штатно,
+# приложение завершается с rc 0. Ctrl-D подаётся явно в файле клавиш: EOT-байт,
+# который script(1) досылает при закрытии pipe, может потеряться, пока
+# приложение ещё грузится, и тогда timeout убивал его (rc 124).
+# The app receives Ctrl-D (0x04) — the terminal EOF signal: tui::key_read maps
+# it to TUI_KEY="EOF", tui::app::run leaves the loop cleanly and the app exits
+# with rc 0. Ctrl-D is fed explicitly in the keys file: the EOT byte that
+# script(1) sends when the pipe closes can be lost while the app is still
+# booting, and then timeout killed it (rc 124).
+test_idle_app_exits_on_eof() {
     local out="${WORK_DIR}/idle.out" rc=0
-    printf '%s' "" > "${WORK_DIR}/keys"
+    printf '\004' > "${WORK_DIR}/keys"
     export BS_TUI_SHOWCASE_LOG="${WORK_DIR}/events.log"
-    tui_pty::run "${SHOWCASE_APP}" "${WORK_DIR}/keys" 24 80 2 "${out}" || rc=$?
-    testframework::assert_equal "124" "${rc}" "timeout: idle app killed by timeout (124)"
+    tui_pty::run "${SHOWCASE_APP}" "${WORK_DIR}/keys" 24 80 10 "${out}" || rc=$?
+    testframework::assert_equal "0" "${rc}" "idle app: clean exit on stdin EOF (rc 0)"
     return 0
 }
 
@@ -185,7 +193,7 @@ main() {
     test_tab_focus_window
     test_prev_focus_from_button
     test_enter_button_modal
-    test_timeout_kills_idle_app
+    test_idle_app_exits_on_eof
 
     testframework::summary
 }

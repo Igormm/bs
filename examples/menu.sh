@@ -25,6 +25,10 @@ main() {
         tui::menu 2 2 items "${sel}" "Menu"
         tui::render
         tui::key_read
+        if [[ "${TUI_KEY}" == "EOF" ]]; then
+            tui::quit
+            return 0
+        fi
 
         case "${TUI_KEY}" in
             UP|k)

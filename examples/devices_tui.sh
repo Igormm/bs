@@ -353,6 +353,9 @@ main() {
         [[ "${MODAL}" == "picker" ]] && dtui::draw_picker
         tui::render
         tui::key_read
+        if [[ "${TUI_KEY}" == "EOF" ]]; then
+            break
+        fi
         dtui::key "${TUI_KEY}" || break
     done
 
