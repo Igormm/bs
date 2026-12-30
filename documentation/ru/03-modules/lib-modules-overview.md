@@ -113,7 +113,7 @@ RFC-хелперы: UUID 4/7 ([uuid.sh](../../../lib/rfc/uuid.sh)), URI, CSV.
 
 Ключевые функции: `http::get`, `http::post`, `http::retry`, `openbao::request`, `openbao::kv::put`, `openbao::login`, `llm::chat`, `llm::chat_file`, `k8s::pod::list`, `k8s::deployment::restart`, `k8s::apply`, `vkapi::api_call`, `vkmusic::search_and_download`, `wireguard::create_interface`, `wireguard::add_peer`, `result::run`, `result::wrap`, `result::ok`, `result::error`.
 
-Подробнее: [integration-http.md](integration-http.md), [integration-openbao.md](integration-openbao.md), [integration-llm.md](integration-llm.md), [integration-k8s.md](integration-k8s.md), [integration-result.md](integration-result.md)
+Подробнее: [integration-http.md](integration-http.md), [integration-openbao.md](integration-openbao.md), [integration-llm.md](integration-llm.md), [integration-k8s.md](integration-k8s.md), [integration-result.md](integration-result.md), [integration-wireguard.md](integration-wireguard.md)
 
 ## ts — `lib/ts/`
 
