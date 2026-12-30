@@ -138,8 +138,11 @@ and applying an identical drop-in is a no-op without a new backup.
 
 The monitor (`I`) is a full-screen read-only modal with six categories:
 service status and binary version, active SSH activity in two
-complementary blocks — sessions (usernames via `who`, then a `ps`
-fallback) and connections (remote peers via `ss` on the listening port) —
+complementary blocks — sessions (one row per login: `user pts ip date`;
+source `who`, or a `ps` fallback on utmp-less hosts where the remote IP is
+correlated with `ss` by the session pid and the date is the process start
+time; a missing field stays an honest "—") and connections (remote peers via
+`ss` on the listening port) —
 closed by a total line (`sessions: N · connections: M`), so who connects
 and from where stays visible even without utmp; host keys, key settings
 (a curated network+authentication subset of `sshd -T`; the full dump

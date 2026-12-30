@@ -1331,9 +1331,11 @@ MOCK
 case "${FAKE_PS_MODE:-sessions}" in
     none) ;;
     *)
-        echo "root     sshd-session: testuser [priv]"
-        echo "testuser sshd-session: testuser@pts/0"
-        echo "root     sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups"
+        # procps layout: USER PID «Dow Mon Day Time Year» ARGS.
+        # Раскладка procps: USER PID «Dow Mon Day Time Year» ARGS.
+        echo "root      900 Tue Dec 30 10:00:00 2026 sshd-session: testuser [priv]"
+        echo "testuser  901 Tue Dec 30 10:01:00 2026 sshd-session: testuser@pts/0"
+        echo "root      902 Tue Dec 30 09:00:00 2026 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups"
         ;;
 esac
 MOCK
@@ -1344,8 +1346,10 @@ MOCK
 case "${FAKE_SS_MODE:-none}" in
     none) ;;
     *)
-        printf '0      0                 0.0.0.0:2222           10.0.0.5:51000\n'
-        printf '0      0              192.168.1.5:2222         10.0.0.6:51001\n'
+        # Process column ties pid 901/902 to the peers for correlation.
+        # Колонка процессов связывает pid 901/902 с пирами для корреляции.
+        printf '0      0      0.0.0.0:2222      10.0.0.5:51000    users:(("sshd",pid=901,fd=4))\n'
+        printf '0      0      192.168.1.5:2222  10.0.0.6:51001    users:(("sshd",pid=902,fd=4))\n'
         ;;
 esac
 MOCK
@@ -1377,7 +1381,9 @@ MOCK
     testframework::assert_true "'${mon}' == *'5. Авторизованные ключи'*" "monitor: section 5 header"
     testframework::assert_true "'${mon}' == *'6. Мастер vs live'*" "monitor: section 6 header"
     testframework::assert_true "'${mon}' == *'OpenSSH_9.6p1 Fake'*" "monitor: version read from stderr"
-    testframework::assert_true "'${mon}' == *'testuser pts/0'*" "monitor: who session listed"
+    # who session row: user pts ip date columns from USER TTY DATE TIME (HOST).
+    # Строка who-сессии: колонки user pts ip дата из USER TTY DATE TIME (HOST).
+    testframework::assert_true "'${mon}' == *'testuser'*'pts/0'*'10.0.0.1'*'2026-12-30 10:00'*" "monitor: who session listed as user/pts/ip/date"
     testframework::assert_true "'${mon}' == *'SHA256:FAKEFP'*" "monitor: host key fingerprint"
     testframework::assert_true "'${mon}' == *'++ port=2222'*" "monitor: key setting port from live map"
     testframework::assert_true "'${mon}' == *'++ pubkeyauthentication=yes'*" "monitor: key setting from live map"
@@ -1422,19 +1428,31 @@ MOCK
     unset SSH_TTY
     FAKE_WHO_MODE=empty sshd_wz::monitor_collect
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
-    testframework::assert_true "'${mon}' == *'testuser pts/0'*" "fallback: ps session listed"
+    # ps session row: user pts ip date; without ss there is nothing to
+    # correlate with, so the IP column is an honest «—», the date comes from
+    # the process start time (lstart).
+    # Строка ps-сессии: user pts ip дата; без ss коррелировать не с чем,
+    # колонка IP — честное «—», дата — из времени старта процесса (lstart).
+    testframework::assert_true "'${mon}' == *'testuser'*'pts/0'*'—'*'2026-12-30 10:01'*" "fallback: ps session listed as user/pts/ip/date"
     testframework::assert_true "'${mon}' == *'источник сессий / sessions source: ps'*" "fallback: ps source noted"
     testframework::assert_true "! '${mon}' == *'[priv]'*" "fallback: [priv] helper skipped"
     testframework::assert_true "! '${mon}' == *'[listener]'*" "fallback: [listener] skipped"
     testframework::assert_true "! '${mon}' == *'← ты / you'*" "fallback: no marker without SSH_TTY"
+    # IP correlation via ss: pid 901 of the ps row matches the established
+    # connection of pid 901, so the session row shows the remote IP 10.0.0.5.
+    # Корреляция IP через ss: pid 901 строки ps совпадает с установленным
+    # соединением pid 901 — строка сессии показывает удалённый IP 10.0.0.5.
+    FAKE_WHO_MODE=empty FAKE_SS_MODE=peers sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'testuser'*'pts/0'*'10.0.0.5'*'2026-12-30 10:01'*" "fallback: session ip correlated via ss pid"
     # Current-session marker on both data paths: SSH_TTY=/dev/pts/0 marks pts/0.
     # Маркер текущей сессии на обоих источниках: SSH_TTY=/dev/pts/0 помечает pts/0.
     SSH_TTY=/dev/pts/0 FAKE_WHO_MODE=empty sshd_wz::monitor_collect
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
-    testframework::assert_true "'${mon}' == *'testuser pts/0  ← ты / you'*" "fallback: current session marked (ps path)"
+    testframework::assert_true "'${mon}' == *'testuser'*'pts/0'*'← ты / you'*" "fallback: current session marked (ps path)"
     SSH_TTY=/dev/pts/0 sshd_wz::monitor_collect
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
-    testframework::assert_true "'${mon}' == *'(10.0.0.1)  ← ты / you'*" "monitor: current session marked (who path)"
+    testframework::assert_true "'${mon}' == *'10.0.0.1'*'2026-12-30 10:00  ← ты / you'*" "monitor: current session marked (who path)"
     # Empty ps: honest "no active sessions" in the sessions block, no source
     # note; the connections block (ss present, no peers) reports separately.
     # Пустой ps: честное «нет активных сессий» в блоке сессий, пометки

@@ -692,7 +692,14 @@ scenario_monitor() {
     wait_for_text "${SESS}" "OpenSSH_9.6p1 PTY-mock"
     wait_for_text "${SESS}" "отсутствует / missing"
     wait_for_text "${SESS}" "2. Сессии"
-    wait_for_text "${SESS}" "mockuser pts/0"
+    # Строка сессии — колонки user pts ip дата с выравнивающим паддингом,
+    # поэтому ждём отдельные ячейки, а не склейку «user pts».
+    # The session row is padded user/pts/ip/date columns, so we wait for the
+    # individual cells rather than a glued "user pts" substring.
+    wait_for_text "${SESS}" "mockuser"
+    wait_for_text "${SESS}" "pts/0"
+    wait_for_text "${SESS}" "192.0.2.1"
+    wait_for_text "${SESS}" "2026-12-30 10:00"
     wait_for_text "${SESS}" "источник сессий / sessions source: who"
     # Итоговый счётчик секции 2: сессии перечислены и посчитаны (ss в ферме
     # нет, блок подключений молчит — итог показывает только сессии).

@@ -2339,9 +2339,13 @@ sshd_wz::__monitor_collect_status() {
 }
 
 # @private Monitor section 2: who is connected and from where, in two
-#   complementary blocks. Block 1 «sessions»: `who` lines, or — on a utmp-less
-#   host — `ps -eo user=,args=` lines for `sshd-session: USER@pts/N`
-#   ([priv]/[listener] helpers skipped): this shows WHICH USER is logged in.
+#   complementary blocks. Block 1 «sessions»: one row per login in columns
+#   `user pts ip date`, from `who` (USER TTY DATE TIME (HOST)) or — on a
+#   utmp-less host — from `ps -eo user=,pid=,lstart=,args=` rows for
+#   `sshd-session: USER@pts/N` ([priv]/[listener] helpers skipped). In the ps
+#   path the remote IP is correlated with `ss -Htnp state established` by the
+#   session pid (root sees the process column; without it every missing field
+#   stays an honest «—»), and the date is the process start time from lstart.
 #   Block 2 «connections»: established TCP peers on the sshd listening port
 #   (`ss -Htn state established`, port from the live `sshd -T` map, 22 when
 #   unknown): this shows the REMOTE ADDRESS of every connection even when
@@ -2350,9 +2354,13 @@ sshd_wz::__monitor_collect_status() {
 #   (block 2) is marked «← ты / you»; each block notes its source honestly
 #   and the section closes with a total: N sessions · M connections.
 # @private Секция 2 монитора: кто подключён и откуда — два взаимодополняющих
-#   блока. Блок 1 «сессии»: строки `who`, а на хосте без utmp —
-#   `ps -eo user=,args=` по строкам `sshd-session: USER@pts/N`
-#   (хелперы [priv]/[listener] пропускаются): видно КАКОЙ ПОЛЬЗОВАТЕЛЬ вошёл.
+#   блока. Блок 1 «сессии»: по строке на вход в колонках
+#   `user pts ip дата` — из `who` (USER TTY DATE TIME (HOST)) либо, на хосте
+#   без utmp, из `ps -eo user=,pid=,lstart=,args=` по строкам
+#   `sshd-session: USER@pts/N` (хелперы [priv]/[listener] пропускаются). В
+#   ps-пути удалённый IP коррелируется с `ss -Htnp state established` по pid
+#   сессии (без root колонка процессов пуста — тогда каждое недостающее поле
+#   остаётся честным «—»), а дата — это время старта процесса из lstart.
 #   Блок 2 «подключения»: установленные TCP-пиры на слушающем порту sshd
 #   (`ss -Htn state established`, порт из live-карты `sshd -T`, иначе 22):
 #   виден УДАЛЁННЫЙ АДРЕС каждого соединения, даже когда utmp и процессы
@@ -2374,39 +2382,94 @@ sshd_wz::__monitor_collect_sessions() {
     fi
     if [[ -n "${out//[[:space:]]/}" ]]; then
         src="who"
+        local w_user w_date w_time w_host w_ip
         while IFS= read -r line; do
             [[ -z "${line//[[:space:]]/}" ]] && continue
-            # who line: USER TTY DATE TIME (HOST) — TTY is the 2nd field.
-            w_tty="${line#* }"
-            w_tty="${w_tty%% *}"
+            # who line: USER TTY DATE TIME (HOST) — the host may be absent.
+            # Строка who: USER TTY DATE TIME (HOST) — host может отсутствовать.
+            IFS=$' \t' read -r w_user w_tty w_date w_time w_host <<< "${line}"
+            w_ip="${w_host#(}"
+            w_ip="${w_ip%)}"
+            [[ -n "${w_ip}" ]] || w_ip="—"
             mark=""
             if [[ -n "${cur_tty}" && "${w_tty}" == "${cur_tty}" ]]; then
                 mark="  ← ты / you"
             fi
-            sshd_wz::__monitor_push "  ${line}${mark}"
+            sshd_wz::__monitor_push "$(printf '  %-12s %-7s %-21s %s %s%s' \
+                "${w_user}" "${w_tty}" "${w_ip}" "${w_date}" "${w_time}" "${mark}")"
             found=$(( found + 1 ))
         done <<< "${out}"
     elif is::command ps; then
         src="ps"
+        # pid → remote IP from `ss -Htnp state established`: the process column
+        # (`users:(("sshd",pid=N,fd=M))`) ties a connection to its session.
+        # Without root ss shows no process column, so the map stays empty and
+        # every session IP degrades to «—» — honest, never guessed.
+        # pid → удалённый IP из `ss -Htnp state established`: колонка процессов
+        # (`users:(("sshd",pid=N,fd=M))`) связывает соединение с сессией. Без
+        # root у ss нет колонки процессов — карта пуста, IP каждой сессии
+        # деградирует в «—», честно, без догадок.
+        local -A pid_ip=()
+        local ss_line ss_q ss_s ss_l ss_p ss_rest
+        if is::command ss; then
+            while IFS= read -r ss_line; do
+                [[ -z "${ss_line//[[:space:]]/}" ]] && continue
+                IFS=$' \t' read -r ss_q ss_s ss_l ss_p ss_rest <<< "${ss_line}"
+                [[ "${ss_rest}" =~ pid=([0-9]+) ]] || continue
+                [[ -n "${pid_ip[${BASH_REMATCH[1]}]:-}" ]] || \
+                    pid_ip["${BASH_REMATCH[1]}"]="${ss_p%%:*}"
+            done < <(ss -Htnp state established 2>/dev/null)
+        fi
+        # ps rows: USER PID «Dow Mon Day Time Year» ARGS (LC_ALL=C keeps the
+        # month names English so the mapping below is locale-proof).
+        # Строки ps: USER PID «Dow Mon Day Time Year» ARGS (LC_ALL=C держит
+        # имена месяцев английскими, чтобы маппинг ниже не зависел от локали).
         local -A seen=()
-        local re='^[^[:space:]]+[[:space:]]+sshd(-session)?:[[:space:]]*([^[:space:]@]+)@([A-Za-z0-9/._-]+)'
+        local p_user p_pid p_dow p_mon p_day p_time p_year p_args
+        local p_mn="" p_ip p_date
+        # Anchored: only rows whose ARGS *start* with the sshd session banner,
+        # never a log text echoed inside some other process' command line.
+        # С якорем: только строки, чей ARGS *начинается* с баннера sshd-сессии,
+        # никогда — текст лога внутри командной строки другого процесса.
+        local re='^sshd(-session)?:[[:space:]]*([^[:space:]@]+)@([A-Za-z0-9/._-]+)'
         while IFS= read -r line; do
             [[ -z "${line//[[:space:]]/}" ]] && continue
             case "${line}" in
                 *" [priv]"*|*" [listener]"*) continue ;;
             esac
-            [[ "${line}" =~ ${re} ]] || continue
+            IFS=$' \t' read -r p_user p_pid p_dow p_mon p_day p_time p_year p_args <<< "${line}"
+            [[ "${p_args}" =~ ${re} ]] || continue
             user="${BASH_REMATCH[2]}"
             tty="${BASH_REMATCH[3]}"
             [[ -n "${seen[${user}|${tty}]:-}" ]] && continue
             seen["${user}|${tty}"]=1
+            p_ip="—"
+            [[ -n "${pid_ip[${p_pid}]:-}" ]] && p_ip="${pid_ip[${p_pid}]}"
+            # lstart start time → ISO date `YYYY-MM-DD HH:MM`; anything the
+            # mapping does not recognise degrades to «—».
+            # Время старта из lstart → ISO-дата `ГГГГ-ММ-ДД ЧЧ:ММ`; всё, что
+            # маппинг не узнал, деградирует в «—».
+            case "${p_mon:-}" in
+                Jan) p_mn="01" ;; Feb) p_mn="02" ;; Mar) p_mn="03" ;;
+                Apr) p_mn="04" ;; May) p_mn="05" ;; Jun) p_mn="06" ;;
+                Jul) p_mn="07" ;; Aug) p_mn="08" ;; Sep) p_mn="09" ;;
+                Oct) p_mn="10" ;; Nov) p_mn="11" ;; Dec) p_mn="12" ;;
+                *)   p_mn="" ;;
+            esac
+            if [[ -n "${p_mn}" && "${p_day:-}" =~ ^[0-9]{1,2}$ && \
+                  "${p_year:-}" =~ ^[0-9]{4}$ ]]; then
+                p_date="$(printf '%s-%s-%02d %s' "${p_year}" "${p_mn}" "${p_day}" "${p_time%:*}")"
+            else
+                p_date="—"
+            fi
             mark=""
             if [[ -n "${cur_tty}" && "${tty}" == "${cur_tty}" ]]; then
                 mark="  ← ты / you"
             fi
-            sshd_wz::__monitor_push "  ${user} ${tty}${mark}"
+            sshd_wz::__monitor_push "$(printf '  %-12s %-7s %-21s %s%s' \
+                "${user}" "${tty}" "${p_ip}" "${p_date}" "${mark}")"
             found=$(( found + 1 ))
-        done < <(ps -eo user=,args= 2>/dev/null)
+        done < <(LC_ALL=C ps -eo user=,pid=,lstart=,args= 2>/dev/null)
     fi
     # Block 1 «sessions»: who is logged in (who lines, or ps when utmp-less).
     # Блок 1 «сессии»: кто вошёл (строки who, либо ps на хосте без utmp).
