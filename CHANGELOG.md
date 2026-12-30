@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.36.0] - 2026-12-30 "монитор"
+
+### Added
+- feat(sshd): read-only монитор состояния sshd в визарде (`examples/sshd_wizard.sh`, клавиша `I|i|ш|Ш`) — полноэкранная read-only модалка из шести категорий: статус сервиса (`systemctl is-active`) и версия бинарника (`sshd -V`), активные сессии (`who`), ключи хоста (`ssh-keygen -lf`), действующий конфиг (`sshd -T`, кап 30 строк), опись authorized_keys (хук `SSHD_WZ_MONITOR_AUTH_ROOTS`, первые 10 записей на файл) и сравнение «мастер vs live». Пробники честно деградируют без root («нет данных» / «нет прав»); `R` пересобирает категории, `↑↓`/`PgUp`/`PgDn`/`Home`/`End` прокручивают, `Enter`/`Esc`/`q` закрывают; кадр-кеш как у preview. Спека: `docs/superpowers/specs/2026-12-30-sshd-state-monitor-design.md`. Тесты: юнит (сбор, сравнение =/≠/?, деградация, прокрутка, refresh — 229 проверок) и PTY-сценарий 7 (моки sshd/systemctl/who/ssh-keygen, арифметика футера 46 строк, read-only-ассерт — 29 проверок); раздел визарда `system-sshd.md` (ru/en).
+
 ## [0.35.0] - 2026-12-29 "мастер"
 
 ### Added
