@@ -121,6 +121,11 @@ io::streams::print "hello from BS"
   визард запуска opencode-сервера
 - `opencode_serve.sh` — helper that starts the opencode server /
   помощник запуска opencode-сервера
+- `svcview.sh` — read-only systemd + TCP connections viewer: decoded states,
+  port labels, processes, CLI tables, watch loop and full-screen TUI /
+  просмотр systemd-сервисов и TCP-подключений только для чтения:
+  расшифрованные состояния, подписи портов, процессы, CLI-таблицы,
+  живой цикл и полноэкранный TUI
 
 ### Complete small tools / Законченные мини-инструменты
 
