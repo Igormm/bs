@@ -46,6 +46,32 @@ main() {
     for key in $(tui::cell_keys); do joined+="$(tui::cell "${key%,*}" "${key#*,}")"; done
     testframework::assert_true "'${joined}' == *а*" "desc pane has Russian text"
 
+    testframework::section "status band / статус в полосе статуса (хвост 0.36.0)"
+    # draw_status: hint band — текст ($1), SSHD_WZ_STATUS — сообщение, а не
+    # стиль; статус должен быть виден в строке статуса, а не потерян.
+    # draw_status: hint band is text ($1), SSHD_WZ_STATUS is a message, not a
+    # style; the status must be visible in the status row, not lost.
+    tui::buf::clear
+    SSHD_WZ_FOCUS="params"
+    SSHD_WZ_STATUS="success: сохранено /tmp/x"
+    sshd_wz::draw_status
+    local srow="" c2
+    for (( c2 = 0; c2 < TUI_COLS; c2++ )); do srow+="$(tui::cell $(( TUI_LINES - 1 )) "${c2}")"; done
+    testframework::assert_command "printf '%s' \"${srow}\" | grep -qF 'success'" "status message rendered in the status band"
+    testframework::assert_command "printf '%s' \"${srow}\" | grep -qF 'параметр'" "hint band still visible after the status"
+    SSHD_WZ_STATUS=""
+    tui::buf::clear
+    sshd_wz::draw_status
+    srow=""
+    for (( c2 = 0; c2 < TUI_COLS; c2++ )); do srow+="$(tui::cell $(( TUI_LINES - 1 )) "${c2}")"; done
+    testframework::assert_command "printf '%s' \"${srow}\" | grep -qF 'параметр'" "hint band rendered when status empty"
+    SSHD_WZ_FOCUS="menu"
+    tui::buf::clear
+    sshd_wz::draw_status
+    srow=""
+    for (( c2 = 0; c2 < TUI_COLS; c2++ )); do srow+="$(tui::cell $(( TUI_LINES - 1 )) "${c2}")"; done
+    testframework::assert_command "printf '%s' \"${srow}\" | grep -qF 'секция'" "menu hint band rendered in menu focus"
+
     testframework::section "profile fill / заполнение профиля"
     sshd_wz::apply_profile strict
     testframework::assert_equal "no" "${SSHD_WZ_VALUES[PasswordAuthentication]:-}" "strict fills PasswordAuthentication=no"

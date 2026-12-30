@@ -1710,13 +1710,23 @@ sshd_wz::draw_desc() {
 sshd_wz::update_desc() { sshd_wz::cache_desc_meta; sshd_wz::paint_desc_rows; }
 
 sshd_wz::draw_status() {
-    # Read the prepared string, do not fork per status repaint / Читаем готовую
-    # строку, а не форкаемся на каждую перерисовку статуса
+    # tui::statusbar($1=text, $2=style): the hint band is the text, and
+    # SSHD_WZ_STATUS is a human-readable message ("success: ...") — it must
+    # NEVER be passed as the style argument (it would render as garbage).
+    # When a status is set, prefix it to the hint: status first (transient
+    # feedback wins), hint tail truncated by terminal width.
+    # tui::statusbar($1=текст, $2=стиль): полоса подсказок — это текст, а
+    # SSHD_WZ_STATUS — человекочитаемое сообщение ("success: ...") — его
+    # НИКОГДА нельзя передавать аргументом стиля (отрисовался бы мусором).
+    # Когда статус задан, ставим его перед подсказкой: статус первым
+    # (переходная обратная связь важнее), хвост подсказки обрезается шириной.
+    local hint
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        tui::statusbar "${SSHD_WZ_HINT_MENU_RU}" "${SSHD_WZ_STATUS}"
+        hint="${SSHD_WZ_HINT_MENU_RU}"
     else
-        tui::statusbar "${SSHD_WZ_HINT_PARAMS_RU}" "${SSHD_WZ_STATUS}"
+        hint="${SSHD_WZ_HINT_PARAMS_RU}"
     fi
+    tui::statusbar "${SSHD_WZ_STATUS:+${SSHD_WZ_STATUS} · }${hint}" ""
 }
 
 # @description EN hint band — list of one-shot keys rendered on the bottom
