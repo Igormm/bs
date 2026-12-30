@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.35.0] - 2026-12-29 "мастер"
+
+### Added
+- feat(sshd): правила валидации параметров — реестр `SSHD_RULES` (грамматика, границы и политика пустого значения на директиву) и семейство `sshd::__validate_*` (`port`, `listen`, `enum`, `bool`, `uint`, `time`, `maxstartups`, `auth_methods`, `pattern_list`, `forward`, `algorithm_list`, `path_token`, `match`, `legacy`) плюс публичный `sshd::param_rule`: значения каталога соответствуют документированному синтаксису OpenSSH, валидатор не отклоняет значения, подтверждённые оракулом, а на плохой ввод объясняет ошибку без падения. `tests/unit/testsshdunit.sh` (539 проверок).
+- feat(sshd): `sshd::test` — ненулевой код выхода считается успехом, если stderr содержит ТОЛЬКО `no hostkeys available` (проблема материала ключей хоста, а не конфига); смешанные ошибки остаются провалом с исходным кодом.
+- feat(wizard): визард sshd укреплён по спеке (§6/§7): снимки фреймов модалок (`sshd_wz::modal_open/close`, ребейз при resize), правило футера + `fill_interior` после каждой модалки, подтверждение apply/restore (умолчание No), журнал шагов через steplog (`${TMPDIR:-/tmp}/sshd_wizard.log`, маркеры start/exit, `--verbose` дублирует в stderr), модалки правки и выбора, прокрутка предпросмотра (`↑↓`/`PgUp`/`PgDown`/`Home`/`End`), предпроверка apply (зависимость `BS_SSHD_BIN`, no-op на идентичном drop-in до backup), модалки результата с именованными состояниями, вьюпорт бэкапов с зажимом выделения, очистка временных файлов на всех ветках, запасной экран при терминале <80×20, чистый выход при EOF stdin, продолжение работы при отсутствующих `$EDITOR`/`$PAGER` с модалкой «программа не найдена». `tests/unit/testsshdwizardunit.sh` (191 проверка).
+- test(integration): `tests/integration/testsshdwizardpty.sh` — 25 проверок в настоящем PTY через tmux (изолированный сокет, временные HOME/TMPDIR, хуки `BS_SSHD_*`, `--dry-run`, без настоящего systemctl): тайтлбар и клавиши, модалки, сценарии редактора с моками, EOF и Ctrl-C, прокрутка предпросмотра, отсутствие утечек временных файлов; автообнаружение в `tests/runalltests.sh`, явный skip без tmux.
+- feat(tests): `--filter <путь>` для `tests/runalltests.sh` — выборочный прогон тестов по пути; доки 07-testing (ru/en).
+- test(docs): `tests/validatedocs.sh` — валидатор структуры доков (заголовки, оглавление, ссылки) + починка 7 битых ссылок + шаг CI.
+- test(e2e): `tests/e2e/testwizardclie2e.sh` — CLI-поверхности четырёх визардов (`--help`/`--version`/неизвестный флаг) + pty-загрузка каждого; доки 07-testing (ru/en).
+- feat(meta): скилл `bs-context-economy` — экономия контекста сессии и compaction-протокол (`.agents/skills/`, AGENTS.md).
+
+### Fixed
+- fix(tui): `tui::key_read` — EOF на stdin больше не убивает шелл под `set -eu` (незащищённый `read` перед логикой повтора); путь чистого выхода работает: rc=0, журнал содержит start и exit.
+- fix(tui): EOF stdin выводит из цикла все TUI-потребители `tui::key_read` — ветка `TUI_KEY="EOF"` добавлена в визарды sshd/fail2ban/bootloader/locale/ntp, `users_edit`, `menu`, `tui_demo`, `devices_tui`, `tui::app::run`, TUI conn/vpn (`NET_TUI_RUN`/`VPN_TUI_RUN`) и `textclean::tui::run` (EOF = отмена без побочных эффектов); раньше после фикса key_read они крутили цикл вечно. e2e-пины обновлены: `testwizardclie2e` (rc=0), `testtuiptye2e` (чистый выход вместо rc=124).
+- fix(tui): `tui::key_read` отображает Ctrl-D (0x04) в `TUI_KEY="EOF"` — стандартный терминальный сигнал EOF; раньше байт попадал в ветку «обычный символ», и приложение не могло по нему выйти. E2E-тест `test_idle_app_exits_on_eof` подаёт Ctrl-D явно в файле клавиш: EOT-байт, который `script(1)` досылает при закрытии stdin, может потеряться, пока приложение ещё грузится, и тогда timeout убивал его (rc=124). Юнит-пины: Ctrl-D → EOF, настоящий EOF stdin → EOF (5 повторов).
+- fix(wizard): `--help` печатал `\$EDITOR`/`\$PAGER` и `${SSHD_WZ_DEBUG_LOG}` литералами (одинарные кавычки); теперь `$EDITOR`, `$PAGER` и фактический путь debug-лога.
+
+### Changed
+- docs(sshd): `documentation/{ru,en}/03-modules/system-sshd.md` — кастом `sshd::test` с hostkeys, раздел визарда: клавиши, флаги (`--dry-run`/`--help`/`--verbose`), журнал шагов и его маркеры, debug-трейс `BS_DEBUG_TUI=1`, поведение редактора/пейджера, запасной экран, EOF, dry-run.
+- ci: убран `|| true` из гейтов — падение тестов и broken-сниппетов роняет сборку.
+- test: честный триаж 11 падающих тестов — явный skip с причиной вместо env-провалов.
+- docs(tui): `tui.md` (ru/en) — модалки message/input/confirm и программный open палитры; виджет-доки синхронизированы с реализацией 0.34; docblocks виджетов приведены к фактическому поведению.
+
 ## [0.34.0] - 2026-12-28 "виджеты"
 
 ### Added
