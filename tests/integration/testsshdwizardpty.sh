@@ -146,8 +146,8 @@ build_mocks() {
 # Wrapper: boots the bs kernel, loads the wizard, then points it at the hermetic
 # sandbox. The module's BS_SSHD_* hooks are plain globals set at source time, so
 # they are reassigned AFTER sourcing (same pattern as the unit tests).
-build_wrapper() { # $1=n $2=journal $3=debug-log
-    local n="$1" journal="$2" dbg="$3"
+build_wrapper() { # $1=n $2=journal $3=debug-log ${4:-live}: "live"=main без --dry-run
+    local n="$1" journal="$2" dbg="$3" live="${4:-}"
     {
         printf '%s\n' '#!/usr/bin/env bash'
         printf '%s\n' "# Wrapper for PTY test instance ${n} (generated)."
@@ -170,7 +170,15 @@ build_wrapper() { # $1=n $2=journal $3=debug-log
         printf '%s\n' "SSHD_WZ_MONITOR_AUTH_ROOTS='${WORK}/home/.ssh/authorized_keys*'"
         printf '%s\n' "SSHD_WZ_LOG='${journal}'"
         printf '%s\n' "SSHD_WZ_DEBUG_LOG='${dbg}'"
-        printf '%s\n' 'main --dry-run'
+        # live-инстанс (сценарий backup): main без --dry-run — apply/restore
+        # пишут в песочницу по-настоящему. Все пути — только ${WORK}.
+        # live instance (backup scenario): main without --dry-run — apply/restore
+        # really write into the sandbox. All paths are ${WORK}-only.
+        if [[ "${live}" == "live" ]]; then
+            printf '%s\n' 'main'
+        else
+            printf '%s\n' 'main --dry-run'
+        fi
     } > "${WORK}/wrapper${n}.sh"
     chmod +x "${WORK}/wrapper${n}.sh"
 }
@@ -216,18 +224,22 @@ build_launcher() { # $1=n $2=editor-path(""=none) $3=fifo(""=none) ${4:-pager-pa
 # ---------------------------------------------------------------------------
 # Жизненный цикл экземпляра / Instance lifecycle
 # ---------------------------------------------------------------------------
-# Один экземпляр = одна свежая tmux-сессия (уникальное имя wzN). Запуск с
-# --dry-run: мастер не пишет в реальные пути. remain-on-exit ставится до первых
-# send-keys, чтобы мёртвая панель сохранялась для постмортем-ассертов.
-# One instance = one fresh tmux session (unique wzN name). --dry-run: the wizard
-# never writes to real paths. remain-on-exit is set before the first send-keys so
-# the dead pane survives for post-mortem asserts.
-start_instance() { # $1=editor-path(""=none) $2=fifo(""=none) ${3:-1}=wait-title(0/1) ${4:-pager-path}(""=none)
+# Один экземпляр = одна свежая tmux-сессия (уникальное имя wzN). По умолчанию
+# запуск с --dry-run: мастер не пишет в реальные пути; live-инстанс (аргумент
+# "live") пишет только в песочницу ${WORK} (сценарий backup). remain-on-exit
+# ставится до первых send-keys, чтобы мёртвая панель сохранялась для
+# постмортем-ассертов.
+# One instance = one fresh tmux session (unique wzN name). Default: launched
+# with --dry-run — the wizard never writes to real paths; a live instance
+# (argument "live") writes into the ${WORK} sandbox only (backup scenario).
+# remain-on-exit is set before the first send-keys so the dead pane survives
+# for post-mortem asserts.
+start_instance() { # $1=editor-path(""=none) $2=fifo(""=none) ${3:-1}=wait-title(0/1) ${4:-pager-path}(""=none) ${5:-live}(""=dry-run, "live"=main без --dry-run)
     INSTANCE_N=$(( INSTANCE_N + 1 ))
     SESS="wz${INSTANCE_N}"
     JOURNAL="${WORK}/logs/journal${INSTANCE_N}.log"
     DBG="${WORK}/logs/debug${INSTANCE_N}.log"
-    build_wrapper "${INSTANCE_N}" "${JOURNAL}" "${DBG}"
+    build_wrapper "${INSTANCE_N}" "${JOURNAL}" "${DBG}" "${5:-}"
     build_launcher "${INSTANCE_N}" "${1:-}" "${2:-}" "${4:-}"
     "${TMUX_BIN}" -S "${TMUX_SOCK}" new-session -d -s "${SESS}" -x 100 -y 30 "${WORK}/launcher${INSTANCE_N}.sh"
     "${TMUX_BIN}" -S "${TMUX_SOCK}" set-window-option -t "${SESS}" remain-on-exit on
@@ -767,6 +779,132 @@ scenario_pager() {
 }
 
 # ---------------------------------------------------------------------------
+# Сценарий 9: живой backup — BACKUP:-ветка apply + восстановление из копии
+# Scenario 9: live backup — apply's BACKUP: branch + restore from a backup
+# ---------------------------------------------------------------------------
+# Все прежние экземпляры работали под --dry-run: apply/restore никогда не дошли
+# до реальной записи, и BACKUP:-ветка confirm-модалки (видна только когда цель
+# существует и sshd::next_backup непустой) осталась непроверенной live. Здесь
+# live-инстанс (без --dry-run) + пред-существующая цель, ОТЛИЧАЮЩАЯСЯ от
+# рендера (иначе preflight уводит в noop). Песочница герметична: запись идёт
+# только в ${WORK}/dropin, systemctl/sshd — моки.
+# All previous instances ran under --dry-run: apply/restore never reached a
+# real write, and the BACKUP: branch of the confirm modal (visible only when
+# the target exists and sshd::next_backup is non-empty) stayed unverified
+# live. Here: a live instance (no --dry-run) + a pre-existing target that
+# DIFFERS from the render (otherwise preflight diverts to noop). The sandbox
+# is hermetic: writes go only into ${WORK}/dropin; systemctl/sshd are mocks.
+scenario_backup_live() {
+    testframework::section "S9a: backup live / Резервная копия — живой прогон"
+    printf '%s\n' "port 2222" "# S9 pre-existing marker" > "${WORK}/dropin/99-bs.conf"
+    start_instance "" "" 1 "" live
+    key "${SESS}" A
+    # Подтверждение apply: сообщение «Записать в dropin и reload?» (уникально
+    # для confirm-модалки; в главном виде такой строки нет).
+    # The apply confirmation: the «write to dropin and reload?» message
+    # (unique to the confirm modal; the main view has no such line).
+    wait_for_text "${SESS}" "Записать в dropin и reload?"
+    # BACKUP:-ветка: путь будущей копии виден до Yes (спека §6.5).
+    # The BACKUP: branch: the future backup path is visible before Yes (spec §6.5).
+    local cap ok=false
+    cap="$(pane_capture "${SESS}")"
+    [[ "${cap}" == *"BACKUP:"* ]] && ok=true
+    testframework::assert_true "${ok}" "S9a: apply confirmation shows the BACKUP: hint branch"
+    # Умолчание No; Left → Yes; Enter → apply (запись + reload через моки).
+    # Default No; Left → Yes; Enter → apply (write + reload via mocks).
+    key "${SESS}" Left
+    key "${SESS}" Enter
+    wait_for_text "${SESS}" "Применено / Applied"
+    cap="$(pane_capture "${SESS}")"
+    ok=false
+    [[ "${cap}" == *"Backup:"* ]] && ok=true
+    testframework::assert_true "${ok}" "S9a: result modal surfaces the Backup: line"
+    # Цель перезаписана рендером (маркер исчез)...
+    # The target was overwritten with the render (the marker is gone)...
+    ok=false
+    ! grep -qF "S9 pre-existing marker" "${WORK}/dropin/99-bs.conf" && ok=true
+    testframework::assert_true "${ok}" "S9a: apply overwrote the dropin target"
+    # ...и копия сохранила старое содержимое (ровно одна).
+    # ...and the backup preserved the old content (exactly one).
+    local -i nb=0
+    local backup_file="" f
+    for f in "${WORK}"/dropin/99-bs.conf.bak.*; do
+        [[ -e "${f}" ]] || continue
+        nb=$(( nb + 1 ))
+        backup_file="${f}"
+    done
+    ok=false
+    (( nb == 1 )) && grep -qF "S9 pre-existing marker" "${backup_file}" && ok=true
+    testframework::assert_true "${ok}" "S9a: apply created exactly one backup preserving the old target"
+    assert_no_temp_leak "S9a apply"
+    # Меню backup'ов: копия в списке (строка «▸ …99-bs.conf.bak.…»).
+    # The backups menu: the backup is listed («▸ …99-bs.conf.bak.…» row).
+    key "${SESS}" Escape
+    wait_no_text "${SESS}" "Применено / Applied"
+    key "${SESS}" B
+    wait_for_text "${SESS}" "Резервные копии / Backups for"
+    cap="$(pane_capture "${SESS}")"
+    ok=false
+    [[ "${cap}" == *"99-bs.conf.bak."* ]] && ok=true
+    testframework::assert_true "${ok}" "S9a: backups menu lists the backup"
+    # Enter → вложенное подтверждение (умолчание No), заголовок «Восстановить /
+    # Restore»; Left → Yes; Enter → do_restore_commit (валидация моком, reload
+    # моком) → цель снова содержит маркер из копии.
+    # Enter → nested confirmation (default No), «Restore» title; Left → Yes;
+    # Enter → do_restore_commit (validation via mock, reload via mock) → the
+    # target contains the backup's marker again.
+    key "${SESS}" Enter
+    wait_for_text "${SESS}" "Восстановить / Restore"
+    key "${SESS}" Left
+    key "${SESS}" Enter
+    wait_for_text "${SESS}" "Восстановлено / Restored"
+    ok=false
+    grep -qF "S9 pre-existing marker" "${WORK}/dropin/99-bs.conf" && ok=true
+    testframework::assert_true "${ok}" "S9a: restore brought the old target back"
+    # Чистый выход + журнал: apply и restore отчитались reload ok.
+    # Clean exit + journal: apply and restore reported reload ok.
+    key "${SESS}" Escape
+    wait_no_text "${SESS}" "Восстановлено / Restored"
+    key "${SESS}" q
+    wait_for_dead "${SESS}"
+    testframework::assert_equal "0" "$(pane_dead_status "${SESS}")" "S9a: clean exit after restore"
+    local j=""
+    [[ -f "${JOURNAL}" ]] && j="$(cat "${JOURNAL}")"
+    ok=false
+    [[ "${j}" == *"apply:"*"reload ok"* ]] && ok=true
+    testframework::assert_true "${ok}" "S9a: journal records the apply with reload ok"
+    ok=false
+    [[ "${j}" == *"restore:"*"reload ok"* ]] && ok=true
+    testframework::assert_true "${ok}" "S9a: journal records the restore with reload ok"
+    assert_no_temp_leak "S9a"
+    kill_instance
+
+    testframework::section "S9b: apply без существующей цели / apply without an existing target"
+    # Цель удалена → next_backup пустой → confirm-модалка показывает ветку
+    # «(файла для backup нет / no file to back up)» вместо BACKUP:.
+    # The target is removed → next_backup is empty → the confirm modal shows
+    # the «(no file to back up)» branch instead of BACKUP:.
+    rm -f -- "${WORK}/dropin/99-bs.conf"
+    start_instance "" "" 1 "" live
+    key "${SESS}" A
+    wait_for_text "${SESS}" "Записать в dropin и reload?"
+    cap="$(pane_capture "${SESS}")"
+    ok=false
+    [[ "${cap}" == *"файла для backup нет"* ]] && ok=true
+    testframework::assert_true "${ok}" "S9b: confirm shows the no-backup hint when the target is absent"
+    ok=false
+    [[ "${cap}" != *"BACKUP:"* ]] && ok=true
+    testframework::assert_true "${ok}" "S9b: no BACKUP: hint when the target is absent"
+    key "${SESS}" Escape
+    wait_no_text "${SESS}" "Записать в dropin и reload?"
+    key "${SESS}" q
+    wait_for_dead "${SESS}"
+    testframework::assert_equal "0" "$(pane_dead_status "${SESS}")" "S9b: clean exit"
+    assert_no_temp_leak "S9b"
+    kill_instance
+}
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 main() {
@@ -797,6 +935,7 @@ main() {
     scenario_ctrl_c
     scenario_monitor
     scenario_pager
+    scenario_backup_live
 
     testframework::summary
 }
