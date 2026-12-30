@@ -1303,8 +1303,8 @@ main() {
     TUI_ACTIVE="${prev_active}"
 
     testframework::section "monitor / монитор состояния (spec 2026-12-30)"
-    # Hermetic fake bin farm: sshd (-V on stderr, -T modes), who, systemctl,
-    # ssh-keygen. PATH is restored at the end of the section.
+    # Hermetic fake bin farm: sshd (-V on stderr, -T modes), who (FAKE_WHO_MODE),
+    # ps (FAKE_PS_MODE), systemctl, ssh-keygen. PATH is restored at the end.
     local mtmp; mtmp="$(mktemp -d)"
     mkdir -p "${mtmp}/bin" "${mtmp}/etc-ssh" "${mtmp}/home/.ssh"
     cat > "${mtmp}/bin/sshd" <<'MOCK'
@@ -1319,7 +1319,24 @@ case "$1" in
         esac ;;
 esac
 MOCK
-    printf '#!/usr/bin/env bash\necho "testuser pts/0 2026-12-30 10:00 (10.0.0.1)"\n' > "${mtmp}/bin/who"
+    cat > "${mtmp}/bin/who" <<'MOCK'
+#!/usr/bin/env bash
+case "${FAKE_WHO_MODE:-ok}" in
+    empty) ;;
+    *)     echo "testuser pts/0 2026-12-30 10:00 (10.0.0.1)" ;;
+esac
+MOCK
+    cat > "${mtmp}/bin/ps" <<'MOCK'
+#!/usr/bin/env bash
+case "${FAKE_PS_MODE:-sessions}" in
+    none) ;;
+    *)
+        echo "root     sshd-session: testuser [priv]"
+        echo "testuser sshd-session: testuser@pts/0"
+        echo "root     sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups"
+        ;;
+esac
+MOCK
     printf '#!/usr/bin/env bash\necho active\n' > "${mtmp}/bin/systemctl"
     printf '#!/usr/bin/env bash\necho "256 SHA256:FAKEFP ${3:-} (ED25519)"\n' > "${mtmp}/bin/ssh-keygen"
     chmod +x "${mtmp}/bin/"*
@@ -1355,6 +1372,7 @@ MOCK
     testframework::assert_true "'${mon}' == *'port 2222'*" "monitor: effective config line"
     testframework::assert_true "'${mon}' == *'ключей / keys: 4'*" "monitor: authorized_keys count skips comments"
     testframework::assert_equal "0" "${SSHD_WZ_MONITOR_T_RC}" "monitor: sshd -T rc recorded"
+    testframework::assert_true "'${mon}' == *'источник / source: who'*" "monitor: who source noted"
 
     testframework::section "monitor compare / сравнение мастер vs live"
     testframework::assert_true "'${mon}' == *'= Port=2222'*" "compare: matching value marked ="
@@ -1362,6 +1380,42 @@ MOCK
     testframework::assert_true "'${mon}' == *'? UseDNS=yes'*" "compare: missing live data marked ?"
     testframework::assert_equal "2222" "${SSHD_WZ_MONITOR_LIVE[port]}" "compare: live map parses key value"
     testframework::assert_equal "2" "${#SSHD_WZ_MONITOR_LIVE[@]}" "compare: live map has one entry per -T line"
+
+    testframework::section "monitor sessions fallback / сессии без utmp"
+    # When `who` returns nothing (a host without utmp), the monitor must fall
+    # back to scanning ps for sshd-session processes, mark the current session
+    # via SSH_TTY, skip [priv]/[listener] helpers, and stay honest when there
+    # are no sessions at all.
+    # Когда `who` ничего не даёт (хост без utmp), монитор обязан переключиться
+    # на сканирование ps процессов sshd-session, пометить текущую сессию через
+    # SSH_TTY, пропустить хелперы [priv]/[listener] и честно сказать, когда
+    # сессий нет вовсе.
+    local prev_ssh_tty="${SSH_TTY-}"
+    unset SSH_TTY
+    FAKE_WHO_MODE=empty sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'testuser pts/0'*" "fallback: ps session listed"
+    testframework::assert_true "'${mon}' == *'источник / source: ps'*" "fallback: ps source noted"
+    testframework::assert_true "! '${mon}' == *'[priv]'*" "fallback: [priv] helper skipped"
+    testframework::assert_true "! '${mon}' == *'[listener]'*" "fallback: [listener] skipped"
+    testframework::assert_true "! '${mon}' == *'← ты / you'*" "fallback: no marker without SSH_TTY"
+    # Current-session marker on both data paths: SSH_TTY=/dev/pts/0 marks pts/0.
+    # Маркер текущей сессии на обоих источниках: SSH_TTY=/dev/pts/0 помечает pts/0.
+    SSH_TTY=/dev/pts/0 FAKE_WHO_MODE=empty sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'testuser pts/0  ← ты / you'*" "fallback: current session marked (ps path)"
+    SSH_TTY=/dev/pts/0 sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'(10.0.0.1)  ← ты / you'*" "monitor: current session marked (who path)"
+    # Empty ps: honest "no active sessions", no source note.
+    # Пустой ps: честное «нет активных сессий», пометки источника нет.
+    FAKE_WHO_MODE=empty FAKE_PS_MODE=none sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'нет активных сессий / no active sessions'*" "fallback: empty ps means no sessions"
+    testframework::assert_true "! '${mon}' == *'источник'*" "fallback: no source note when nothing found"
+    if [[ -n "${prev_ssh_tty}" ]]; then
+        SSH_TTY="${prev_ssh_tty}"
+    fi
 
     testframework::section "monitor degradation / деградация без прав"
     FAKE_SSHD_T_MODE=fail sshd_wz::monitor_collect

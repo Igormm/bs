@@ -119,10 +119,10 @@ build_path_farm() {
 build_mocks() {
     # -T отдаёт 32 строки: 2 реальных + 30 filler'а (usepam 3..32), чтобы
     # проверить 30-строчный кап секции 4 монитора и полноэкранную прокрутку
-    # (46 собранных строк > 27 видимых при 100x30).
+    # (47 собранных строк > 27 видимых при 100x30).
     # -T returns 32 lines: 2 real + 30 filler (usepam 3..32), to exercise the
     # monitor's 30-line cap in section 4 and full-screen scrolling
-    # (46 collected lines > 27 visible at 100x30).
+    # (47 collected lines > 27 visible at 100x30).
     printf '%s\n' '#!/usr/bin/env sh' 'case "$1" in' \
         '    -V) echo "OpenSSH_9.6p1 PTY-mock" >&2 ;;' \
         '    -T) printf "port 22\npubkeyauthentication yes\n"; n=3; while [ "$n" -le 32 ]; do printf "usepam %s\n" "$n"; n=$(( n + 1 )); done ;;' \
@@ -657,12 +657,12 @@ scenario_ctrl_c() {
 # Сценарий 7: монитор sshd (I) — шесть категорий, прокрутка, R-refresh, закрытие
 # Scenario 7: sshd monitor (I) — six categories, scrolling, R refresh, close
 # ---------------------------------------------------------------------------
-# Контент детерминирован моками: 46 собранных строк (S1=5, S2=2, S3=2,
-# S4=32: 2 реальных + кап 30, S5=3, S6=2), видимых 27 → футер «1–27 / 46»;
-# END → maxoff=19 → «20–46 / 46»; R пересобирает и сбрасывает offset в 0.
-# The content is deterministic from the mocks: 46 collected lines (S1=5, S2=2,
+# Контент детерминирован моками: 47 собранных строк (S1=5, S2=3, S3=2,
+# S4=32: 2 реальных + кап 30, S5=3, S6=2), видимых 27 → футер «1–27 / 47»;
+# END → maxoff=20 → «21–47 / 47»; R пересобирает и сбрасывает offset в 0.
+# The content is deterministic from the mocks: 47 collected lines (S1=5, S2=3,
 # S3=2, S4=32: 2 real + the 30-line cap, S5=3, S6=2), 27 visible → footer
-# "1–27 / 46"; END → maxoff=19 → "20–46 / 46"; R re-collects and resets the
+# "1–27 / 47"; END → maxoff=20 → "21–47 / 47"; R re-collects and resets the
 # offset to 0.
 scenario_monitor() {
     testframework::section "S7: sshd monitor / Монитор sshd"
@@ -677,14 +677,15 @@ scenario_monitor() {
     wait_for_text "${SESS}" "отсутствует / missing"
     wait_for_text "${SESS}" "2. Сессии"
     wait_for_text "${SESS}" "mockuser pts/0"
+    wait_for_text "${SESS}" "источник / source: who"
     wait_for_text "${SESS}" "3. Ключи хоста"
     wait_for_text "${SESS}" "SHA256:PTYMOCKFP"
     wait_for_text "${SESS}" "port 22"
-    wait_for_text "${SESS}" "1–27 / 46"
+    wait_for_text "${SESS}" "1–27 / 47"
     # END → хвост: кап 30 строк, секция 5 (3 ключа) и секция 6.
     # END → the tail: the 30-line cap, section 5 (3 keys) and section 6.
     key "${SESS}" End
-    wait_for_text "${SESS}" "20–46 / 46"
+    wait_for_text "${SESS}" "21–47 / 47"
     wait_for_text "${SESS}" "ещё 2 строк"
     wait_for_text "${SESS}" "ключей / keys: 3"
     wait_for_text "${SESS}" "6. Мастер vs live"
@@ -692,7 +693,7 @@ scenario_monitor() {
     # R пересобирает категории и сбрасывает offset в 0.
     # R re-collects the categories and resets the offset to 0.
     key "${SESS}" R
-    wait_for_text "${SESS}" "1–27 / 46"
+    wait_for_text "${SESS}" "1–27 / 47"
     # ESC закрывает модалку (пауза 0.15s — см. примечание перед S3).
     # ESC closes the modal (0.15s pause — see the note before S3).
     sleep 0.15

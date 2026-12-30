@@ -2333,24 +2333,65 @@ sshd_wz::__monitor_collect_status() {
     return 0
 }
 
-# @private Monitor section 2: active login sessions via `who`.
-# @private Секция 2 монитора: активные сессии через `who`.
+# @private Monitor section 2: active login sessions. Tries `who` first; when
+#   it yields nothing (a host without utmp) it falls back to scanning
+#   `ps -eo user=,args=` for `sshd-session: USER@pts/N` lines, skipping
+#   [priv]/[listener] helpers. The line whose tty equals ${SSH_TTY} is marked
+#   as the current one; the data source is noted honestly.
+# @private Секция 2 монитора: активные сессии входа. Сначала пробует `who`;
+#   если он ничего не дал (хост без utmp) — запасное сканирование
+#   `ps -eo user=,args=` на строки `sshd-session: USER@pts/N`, пропуская
+#   вспомогательные [priv]/[listener]. Строка с tty, равным ${SSH_TTY},
+#   помечается как текущая; источник данных указывается честно.
 sshd_wz::__monitor_collect_sessions() {
-    local out
+    local out="" src="" line user tty w_tty mark found=0 cur_tty="${SSH_TTY-}"
+    cur_tty="${cur_tty#/dev/}"
     sshd_wz::__monitor_push "## 2. Сессии / Sessions"
-    if ! is::command who; then
-        sshd_wz::__monitor_push "  who не найден / not found — нет данных / no data"
-        return 0
+    if is::command who; then
+        out="$(who 2>/dev/null)" || out=""
     fi
-    out="$(who 2>/dev/null)" || out=""
-    if [[ -z "${out//[[:space:]]/}" ]]; then
-        sshd_wz::__monitor_push "  нет активных сессий / no active sessions"
-    else
-        local line
+    if [[ -n "${out//[[:space:]]/}" ]]; then
+        src="who"
         while IFS= read -r line; do
             [[ -z "${line//[[:space:]]/}" ]] && continue
-            sshd_wz::__monitor_push "  ${line}"
+            # who line: USER TTY DATE TIME (HOST) — TTY is the 2nd field.
+            w_tty="${line#* }"
+            w_tty="${w_tty%% *}"
+            mark=""
+            if [[ -n "${cur_tty}" && "${w_tty}" == "${cur_tty}" ]]; then
+                mark="  ← ты / you"
+            fi
+            sshd_wz::__monitor_push "  ${line}${mark}"
+            found=$(( found + 1 ))
         done <<< "${out}"
+    elif is::command ps; then
+        src="ps"
+        local -A seen=()
+        local re='^[^[:space:]]+[[:space:]]+sshd(-session)?:[[:space:]]*([^[:space:]@]+)@([A-Za-z0-9/._-]+)'
+        while IFS= read -r line; do
+            [[ -z "${line//[[:space:]]/}" ]] && continue
+            case "${line}" in
+                *" [priv]"*|*" [listener]"*) continue ;;
+            esac
+            [[ "${line}" =~ ${re} ]] || continue
+            user="${BASH_REMATCH[2]}"
+            tty="${BASH_REMATCH[3]}"
+            [[ -n "${seen[${user}|${tty}]:-}" ]] && continue
+            seen["${user}|${tty}"]=1
+            mark=""
+            if [[ -n "${cur_tty}" && "${tty}" == "${cur_tty}" ]]; then
+                mark="  ← ты / you"
+            fi
+            sshd_wz::__monitor_push "  ${user} ${tty}${mark}"
+            found=$(( found + 1 ))
+        done < <(ps -eo user=,args= 2>/dev/null)
+    fi
+    if (( found > 0 )); then
+        sshd_wz::__monitor_push "  источник / source: ${src}"
+    elif is::command who || is::command ps; then
+        sshd_wz::__monitor_push "  нет активных сессий / no active sessions"
+    else
+        sshd_wz::__monitor_push "  who и ps не найдены / not found — нет данных / no data"
     fi
     return 0
 }
