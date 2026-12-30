@@ -2223,9 +2223,10 @@ sshd_wz::handle_preview_key() {
 # Monitor / Монитор состояния sshd (spec 2026-12-30)
 #
 # Read-only snapshot of the live sshd state in six categories: status &
-# version, sessions (who / ps / ss peers), host keys, key settings (a
-# curated network+auth subset of `sshd -T`), authorized_keys and a
-# wizard-vs-live comparison. The monitor never writes anything; every
+# version, sessions + connections (usernames via who / ps, remote peers
+# via ss on the listening port, closed by a total line), host keys, key
+# settings (a curated network+auth subset of `sshd -T`), authorized_keys
+# and a wizard-vs-live comparison. The monitor never writes anything; every
 # external probe is guarded by is::command and degrades to an honest
 # «нет данных / no data» note when the source is missing or unreadable
 # (the typical non-root case: `sshd -T` refuses drop-ins it cannot read).
@@ -2337,29 +2338,34 @@ sshd_wz::__monitor_collect_status() {
     return 0
 }
 
-# @private Monitor section 2: active login sessions. First tries `who`;
-#   if it yields nothing (a host without utmp) it falls back to scanning
-#   `ps -eo user=,args=` for `sshd-session: USER@pts/N` lines, skipping
-#   [priv]/[listener] helpers, and then — when still nothing is found — to
-#   `ss -Htn state established` peers on the listening port, so "who is
-#   connected and from where" stays visible even without utmp. The line whose
-#   tty equals ${SSH_TTY} (or peer equals ${SSH_CONNECTION} IP) is marked as
-#   the current one; the data source is noted honestly.
-# @private Секция 2 монитора: активные сессии входа. Сначала пробует `who`;
-#   если он ничего не дал (хост без utmp) — запасное сканирование
-#   `ps -eo user=,args=` на строки `sshd-session: USER@pts/N`, пропуская
-#   вспомогательные [priv]/[listener], а затем — и там пусто — установленные
-#   TCP-пиры `ss -Htn state established` на слушающем порту, чтобы «кто
-#   подключён и откуда» оставалось видимым даже без utmp. Строка с tty,
-#   равным ${SSH_TTY} (или пир, равный IP из ${SSH_CONNECTION}), помечается
-#   как текущая; источник данных указывается честно.
+# @private Monitor section 2: who is connected and from where, in two
+#   complementary blocks. Block 1 «sessions»: `who` lines, or — on a utmp-less
+#   host — `ps -eo user=,args=` lines for `sshd-session: USER@pts/N`
+#   ([priv]/[listener] helpers skipped): this shows WHICH USER is logged in.
+#   Block 2 «connections»: established TCP peers on the sshd listening port
+#   (`ss -Htn state established`, port from the live `sshd -T` map, 22 when
+#   unknown): this shows the REMOTE ADDRESS of every connection even when
+#   utmp and session processes are unavailable. A line whose tty equals
+#   ${SSH_TTY} (block 1) or whose peer equals the ${SSH_CONNECTION} IP
+#   (block 2) is marked «← ты / you»; each block notes its source honestly
+#   and the section closes with a total: N sessions · M connections.
+# @private Секция 2 монитора: кто подключён и откуда — два взаимодополняющих
+#   блока. Блок 1 «сессии»: строки `who`, а на хосте без utmp —
+#   `ps -eo user=,args=` по строкам `sshd-session: USER@pts/N`
+#   (хелперы [priv]/[listener] пропускаются): видно КАКОЙ ПОЛЬЗОВАТЕЛЬ вошёл.
+#   Блок 2 «подключения»: установленные TCP-пиры на слушающем порту sshd
+#   (`ss -Htn state established`, порт из live-карты `sshd -T`, иначе 22):
+#   виден УДАЛЁННЫЙ АДРЕС каждого соединения, даже когда utmp и процессы
+#   сессий недоступны. Строка с tty = ${SSH_TTY} (блок 1) или пир = IP из
+#   ${SSH_CONNECTION} (блок 2) помечается «← ты / you»; каждый блок честно
+#   указывает источник, секция завершается итогом: сессий N · подключений M.
 sshd_wz::__monitor_collect_sessions() {
     local out="" src="" line user tty w_tty mark found=0 cur_tty="${SSH_TTY-}"
     cur_tty="${cur_tty#/dev/}"
     # Peer IP of the session we are running in (SSH_CONNECTION="IP port IP port").
-    # Used to mark "you" on the ss data path when SSH_TTY is unavailable.
+    # Used to mark "you" in the connections block when SSH_TTY is unavailable.
     # Пир-IP сессии, в которой работаем (SSH_CONNECTION="IP порт IP порт");
-    # помечает «ты» на пути ss, когда SSH_TTY недоступен.
+    # помечает «ты» в блоке подключений, когда SSH_TTY недоступен.
     local cur_ip=""
     [[ -n "${SSH_CONNECTION-}" ]] && cur_ip="${SSH_CONNECTION%% *}"
     sshd_wz::__monitor_push "## 2. Сессии / Sessions"
@@ -2402,19 +2408,27 @@ sshd_wz::__monitor_collect_sessions() {
             found=$(( found + 1 ))
         done < <(ps -eo user=,args= 2>/dev/null)
     fi
+    # Block 1 «sessions»: who is logged in (who lines, or ps when utmp-less).
+    # Блок 1 «сессии»: кто вошёл (строки who, либо ps на хосте без utmp).
     if (( found > 0 )); then
-        sshd_wz::__monitor_push "~~ источник / source: ${src}"
-    elif is::command ss; then
-        # utmp-less fallback #2: established TCP peers on the sshd listening
-        # port — shows WHO connects and FROM WHERE even with no utmp and no
-        # matching sshd-session processes visible. Port comes from the live
-        # `sshd -T` map (22 when unknown).
-        # Фолбэк без utmp №2: установленные TCP-пиры на слушающем порту sshd —
-        # видно КТО подключается и ОТКУДА, даже без utmp и видимых процессов
-        # sshd-session. Порт берётся из live-карты `sshd -T` (22, если неизвестен).
+        sshd_wz::__monitor_push "~~ источник сессий / sessions source: ${src}"
+    elif is::command who || is::command ps; then
+        sshd_wz::__monitor_push "~~ нет активных сессий / no active sessions"
+    else
+        sshd_wz::__monitor_push "@@ who и ps не найдены / not found — сессии: нет данных / sessions: no data"
+    fi
+    # Block 2 «connections»: remote addresses on the sshd listening port.
+    # Complementary to block 1: without root the user↔socket correlation is
+    # not available, so both views are shown side by side, each honest about
+    # its source. Port comes from the live `sshd -T` map (22 when unknown).
+    # Блок 2 «подключения»: удалённые адреса на слушающем порту sshd.
+    # Взаимодополняет блок 1: без root корреляция юзер↔сокет недоступна,
+    # поэтому оба взгляда показываются рядом, каждый честно про свой источник.
+    # Порт берётся из live-карты `sshd -T` (22, если неизвестен).
+    local -i ssfound=0
+    if is::command ss; then
         local -r ssport="${SSHD_WZ_MONITOR_LIVE[port]:-22}"
         local -A ssseen=()
-        local -i ssfound=0
         local line_l line_r _q _s _rest pmark
         while IFS= read -r line; do
             [[ -z "${line//[[:space:]]/}" ]] && continue
@@ -2432,14 +2446,15 @@ sshd_wz::__monitor_collect_sessions() {
             ssfound=$(( ssfound + 1 ))
         done < <(ss -Htn state established 2>/dev/null)
         if (( ssfound > 0 )); then
-            sshd_wz::__monitor_push "~~ источник / source: ss (порт / port ${ssport})"
+            sshd_wz::__monitor_push "~~ источник подключений / connections source: ss (порт / port ${ssport})"
         else
-            sshd_wz::__monitor_push "~~ нет активных сессий / no active sessions (порт / port ${ssport})"
+            sshd_wz::__monitor_push "~~ нет активных подключений / no active connections (порт / port ${ssport})"
         fi
-    elif is::command who || is::command ps; then
-        sshd_wz::__monitor_push "~~ нет активных сессий / no active sessions"
+        sshd_wz::__monitor_push "~~ всего / total: сессий / sessions: ${found} · подключений / connections: ${ssfound}"
     else
-        sshd_wz::__monitor_push "@@ who и ps не найдены / not found — нет данных / no data"
+        (( found == 0 )) && \
+            sshd_wz::__monitor_push "@@ ss не найден / not found — подключения: нет данных / connections: no data"
+        sshd_wz::__monitor_push "~~ всего / total: сессий / sessions: ${found}"
     fi
     return 0
 }

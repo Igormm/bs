@@ -137,11 +137,13 @@ through the module; apply and restore require confirmation (default — No),
 and applying an identical drop-in is a no-op without a new backup.
 
 The monitor (`I`) is a full-screen read-only modal with six categories:
-service status and binary version, active sessions (`who`, then a `ps`
-fallback, then established TCP peers via `ss` on the listening port — who
-connects and from where stays visible even without utmp), host keys, key
-settings (a curated network+authentication subset of `sshd -T`; the full
-dump lives in the `V` preview), the authorized_keys inventory, and a
+service status and binary version, active SSH activity in two
+complementary blocks — sessions (usernames via `who`, then a `ps`
+fallback) and connections (remote peers via `ss` on the listening port) —
+closed by a total line (`sessions: N · connections: M`), so who connects
+and from where stays visible even without utmp; host keys, key settings
+(a curated network+authentication subset of `sshd -T`; the full dump
+lives in the `V` preview), the authorized_keys inventory, and a
 wizard-vs-live comparison. Every probe degrades honestly without root (partial dump, "no
 data", "no permission"); frame lines carry colour state markers: green `++`
 for a positive state, yellow `@@` for a warning, red `!!` for an error, dim

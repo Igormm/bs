@@ -1385,13 +1385,19 @@ MOCK
     testframework::assert_true "! '${mon}' == *'x11forwarding'*" "monitor: non-key directives filtered out"
     testframework::assert_true "'${mon}' == *'ключей / keys: 4'*" "monitor: authorized_keys count skips comments"
     testframework::assert_equal "0" "${SSHD_WZ_MONITOR_T_RC}" "monitor: sshd -T rc recorded"
-    testframework::assert_true "'${mon}' == *'источник / source: who'*" "monitor: who source noted"
+    testframework::assert_true "'${mon}' == *'источник сессий / sessions source: who'*" "monitor: who source noted"
     # Visual state prefixes: ++ positive, @@ warning, !! error, ~~ dim note.
     # Визуальные префиксы состояния: ++ позитив, @@ предупреждение, !! ошибка, ~~ пометка.
     testframework::assert_true "'${mon}' == *'++ сервис ssh: active'*" "monitor: active service carries ++ prefix"
     testframework::assert_true "'${mon}' == *'++ ssh_host_ed25519_key.pub: 256 SHA256:FAKEFP'*" "monitor: fingerprint line carries ++ prefix"
     testframework::assert_true "'${mon}' == *'++ ${mtmp}/home/.ssh/authorized_keys: ключей / keys: 4'*" "monitor: keys count line carries ++ prefix"
-    testframework::assert_true "'${mon}' == *'~~ источник / source: who'*" "monitor: source note carries ~~ prefix"
+    testframework::assert_true "'${mon}' == *'~~ источник сессий / sessions source: who'*" "monitor: source note carries ~~ prefix"
+    # Two-block sessions: with ss available but no peers, the connections
+    # block still reports itself and the section closes with the total.
+    # Два блока сессий: при наличии ss без пиров блок подключений всё равно
+    # отчитывается, секция завершается итогом.
+    testframework::assert_true "'${mon}' == *'нет активных подключений / no active connections (порт / port 2222)'*" "monitor: empty connections block noted"
+    testframework::assert_true "'${mon}' == *'всего / total: сессий / sessions: 1 · подключений / connections: 0'*" "monitor: section total counts sessions and connections"
 
     testframework::section "monitor compare / сравнение мастер vs live"
     testframework::assert_true "'${mon}' == *'= Port=2222'*" "compare: matching value marked ="
@@ -1417,7 +1423,7 @@ MOCK
     FAKE_WHO_MODE=empty sshd_wz::monitor_collect
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
     testframework::assert_true "'${mon}' == *'testuser pts/0'*" "fallback: ps session listed"
-    testframework::assert_true "'${mon}' == *'источник / source: ps'*" "fallback: ps source noted"
+    testframework::assert_true "'${mon}' == *'источник сессий / sessions source: ps'*" "fallback: ps source noted"
     testframework::assert_true "! '${mon}' == *'[priv]'*" "fallback: [priv] helper skipped"
     testframework::assert_true "! '${mon}' == *'[listener]'*" "fallback: [listener] skipped"
     testframework::assert_true "! '${mon}' == *'← ты / you'*" "fallback: no marker without SSH_TTY"
@@ -1429,23 +1435,27 @@ MOCK
     SSH_TTY=/dev/pts/0 sshd_wz::monitor_collect
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
     testframework::assert_true "'${mon}' == *'(10.0.0.1)  ← ты / you'*" "monitor: current session marked (who path)"
-    # Empty ps: honest "no active sessions", no source note.
-    # Пустой ps: честное «нет активных сессий», пометки источника нет.
+    # Empty ps: honest "no active sessions" in the sessions block, no source
+    # note; the connections block (ss present, no peers) reports separately.
+    # Пустой ps: честное «нет активных сессий» в блоке сессий, пометки
+    # источника нет; блок подключений (ss есть, пиров нет) отчитывается отдельно.
     FAKE_WHO_MODE=empty FAKE_PS_MODE=none sshd_wz::monitor_collect
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
     testframework::assert_true "'${mon}' == *'нет активных сессий / no active sessions'*" "fallback: empty ps means no sessions"
-    testframework::assert_true "! '${mon}' == *'источник'*" "fallback: no source note when nothing found"
-    # utmp-less fallback #2: ss peers on the listening port show who connects
-    # and from where when who and ps both yield nothing.
-    # Фолбэк без utmp №2: пиры ss на слушающем порту показывают, кто
-    # подключается и откуда, когда who и ps не дали ничего.
+    testframework::assert_true "! '${mon}' == *'сессий / sessions source'*" "fallback: no source note when nothing found"
+    testframework::assert_true "'${mon}' == *'всего / total: сессий / sessions: 0 · подключений / connections: 0'*" "fallback: total counts both blocks as zero"
+    # Connections block with peers: ss peers on the listening port show the
+    # remote address of every connection next to the sessions block.
+    # Блок подключений с пирами: пиры ss на слушающем порту показывают
+    # удалённый адрес каждого соединения рядом с блоком сессий.
     local prev_ssh_conn="${SSH_CONNECTION-}"
     unset SSH_CONNECTION
     FAKE_WHO_MODE=empty FAKE_PS_MODE=none FAKE_SS_MODE=peers sshd_wz::monitor_collect
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
     testframework::assert_true "'${mon}' == *'10.0.0.5:51000'*" "ss fallback: peer listed"
     testframework::assert_true "'${mon}' == *'10.0.0.6:51001'*" "ss fallback: second peer listed"
-    testframework::assert_true "'${mon}' == *'источник / source: ss (порт / port 2222)'*" "ss fallback: source and port noted"
+    testframework::assert_true "'${mon}' == *'источник подключений / connections source: ss (порт / port 2222)'*" "ss fallback: source and port noted"
+    testframework::assert_true "'${mon}' == *'всего / total: сессий / sessions: 0 · подключений / connections: 2'*" "ss fallback: total counts both blocks"
     # Current-session marker via SSH_CONNECTION peer IP on the ss path.
     # Маркер текущей сессии через пир-IP из SSH_CONNECTION на пути ss.
     SSH_CONNECTION="10.0.0.5 51000 192.168.1.5 2222" \
@@ -1488,6 +1498,39 @@ MOCK
     sshd_wz::monitor_collect
     mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
     testframework::assert_true "'${mon}' == *'authorized_keys не найдены / none found'*" "degrade: no authorized_keys noted"
+    # ss полностью отсутствует (герметично: PATH сужен до фермы, а фейковый ss
+    # из фермы убран в сторону — тот же трюк, что в PTY-ферме, где ss нет):
+    # блок подключений деградирует честно, и пометка появляется только когда
+    # сессий тоже нет. Симлинк на bash нужен: все моки фермы имеют shebang
+    # #!/usr/bin/env bash, а env ищет интерпретатор уже по суженному PATH.
+    # ss is entirely missing (hermetic: PATH narrowed to the farm, the farm's
+    # fake ss moved aside — the same trick as the PTY farm, which has no ss):
+    # the connections block degrades honestly, and the note appears only when
+    # there are no sessions either. The bash symlink is needed: every farm
+    # mock has a #!/usr/bin/env bash shebang, and env resolves the interpreter
+    # through the narrowed PATH.
+    ln -sf "$(command -v head)" "${mtmp}/bin/head"
+    ln -sf "$(command -v date)" "${mtmp}/bin/date"
+    ln -sf "$(command -v bash)" "${mtmp}/bin/bash"
+    local ssfarm="${mtmp}/bin/ss"
+    mv "${ssfarm}" "${ssfarm}.off"
+    local prev_path_noss="${PATH}"
+    export PATH="${mtmp}/bin"
+    FAKE_WHO_MODE=empty FAKE_PS_MODE=none sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "'${mon}' == *'@@ ss не найден / not found — подключения: нет данных / connections: no data'*" "degrade: missing ss noted when no sessions"
+    testframework::assert_true "'${mon}' == *'всего / total: сессий / sessions: 0'*" "degrade: total counts sessions without ss"
+    testframework::assert_true "! '${mon}' == *'· подключений / connections:'*" "degrade: total omits the connections count without ss"
+    # Сессии есть, ss нет: пометки деградации подключений нет, итог — только
+    # про сессии.
+    # Sessions exist but ss is missing: no connections-degrade note; the total
+    # covers sessions only.
+    FAKE_WHO_MODE=ok sshd_wz::monitor_collect
+    mon="$(printf '%s\n' "${SSHD_WZ_MONITOR_LINES[@]}")"
+    testframework::assert_true "! '${mon}' == *'ss не найден'*" "degrade: no ss note when sessions exist"
+    testframework::assert_true "'${mon}' == *'всего / total: сессий / sessions: 1'*" "degrade: sessions-only total without ss"
+    export PATH="${prev_path_noss}"
+    mv "${ssfarm}.off" "${ssfarm}"
 
     testframework::section "monitor keys/scroll / клавиши и прокрутка монитора"
     SSHD_WZ_MONITOR_AUTH_ROOTS="${mtmp}/home/.ssh/authorized_keys"

@@ -117,12 +117,14 @@ build_path_farm() {
 # (scenario 7) adds who/systemctl/ssh-keygen — the pane resolves them via
 # PATH, so they live in the same farm.
 build_mocks() {
-    # -T отдаёт 32 строки: 2 реальных + 30 filler'а (usepam 3..32), чтобы
-    # проверить 30-строчный кап секции 4 монитора и полноэкранную прокрутку
-    # (47 собранных строк > 27 видимых при 100x30).
-    # -T returns 32 lines: 2 real + 30 filler (usepam 3..32), to exercise the
-    # monitor's 30-line cap in section 4 and full-screen scrolling
-    # (47 collected lines > 27 visible at 100x30).
+    # -T отдаёт 32 строки: 2 реальных + 30 filler'а (usepam 3..32). Секция 4
+    # монитора показывает только whitelist-ключи (filler'ы на счёт строк не
+    # влияют), но дамп всё равно нужен: полнота прокрутки (29 собранных строк
+    # > 27 видимых при 100x30) и live-карта port=22/usepam=32.
+    # -T returns 32 lines: 2 real + 30 filler (usepam 3..32). Monitor section 4
+    # shows only whitelist keys (the filler does not affect the line count),
+    # but the dump is still needed: full scrolling (29 collected lines > 27
+    # visible at 100x30) and the live map port=22/usepam=32.
     printf '%s\n' '#!/usr/bin/env sh' 'case "$1" in' \
         '    -V) echo "OpenSSH_9.6p1 PTY-mock" >&2 ;;' \
         '    -T) printf "port 22\npubkeyauthentication yes\n"; n=3; while [ "$n" -le 32 ]; do printf "usepam %s\n" "$n"; n=$(( n + 1 )); done ;;' \
@@ -669,13 +671,15 @@ scenario_ctrl_c() {
 # Сценарий 7: монитор sshd (I) — шесть категорий, прокрутка, R-refresh, закрытие
 # Scenario 7: sshd monitor (I) — six categories, scrolling, R refresh, close
 # ---------------------------------------------------------------------------
-# Контент детерминирован моками: 47 собранных строк (S1=5, S2=3, S3=2,
-# S4=32: 2 реальных + кап 30, S5=3, S6=2), видимых 27 → футер «1–27 / 47»;
-# END → maxoff=20 → «21–47 / 47»; R пересобирает и сбрасывает offset в 0.
-# The content is deterministic from the mocks: 47 collected lines (S1=5, S2=3,
-# S3=2, S4=32: 2 real + the 30-line cap, S5=3, S6=2), 27 visible → footer
-# "1–27 / 47"; END → maxoff=20 → "21–47 / 47"; R re-collects and resets the
-# offset to 0.
+# Контент детерминирован моками: 29 собранных строк (S1=5, S2=4: who-сессия +
+# источник + итог, S3=2, S4=13, S5=3, S6=2), видимых 27 → футер «1–27 / 29»;
+# END → maxoff=2 → «3–29 / 29»; R пересобирает и сбрасывает offset в 0.
+# Число строк проверено headless-репликой песочницы S7 (те же моки и PATH-ферма).
+# The content is deterministic from the mocks: 29 collected lines (S1=5, S2=4:
+# who session + source note + total, S3=2, S4=13, S5=3, S6=2), 27 visible →
+# footer "1–27 / 29"; END → maxoff=2 → "3–29 / 29"; R re-collects and resets
+# the offset to 0. The counts were verified against a headless replica of the
+# S7 sandbox (same mocks and PATH farm).
 scenario_monitor() {
     testframework::section "S7: sshd monitor / Монитор sshd"
     start_instance
@@ -689,23 +693,29 @@ scenario_monitor() {
     wait_for_text "${SESS}" "отсутствует / missing"
     wait_for_text "${SESS}" "2. Сессии"
     wait_for_text "${SESS}" "mockuser pts/0"
-    wait_for_text "${SESS}" "источник / source: who"
+    wait_for_text "${SESS}" "источник сессий / sessions source: who"
+    # Итоговый счётчик секции 2: сессии перечислены и посчитаны (ss в ферме
+    # нет, блок подключений молчит — итог показывает только сессии).
+    # Section-2 total counter: sessions are listed and counted (no ss in the
+    # farm, so the connections block stays silent and the total shows the
+    # sessions count only).
+    wait_for_text "${SESS}" "всего / total: сессий / sessions: 1"
     wait_for_text "${SESS}" "3. Ключи хоста"
     wait_for_text "${SESS}" "SHA256:PTYMOCKFP"
     wait_for_text "${SESS}" "4. Ключевые параметры"
     wait_for_text "${SESS}" "port=22"
-    wait_for_text "${SESS}" "1–27 / 28"
+    wait_for_text "${SESS}" "1–27 / 29"
     # END → хвост: секция 5 (3 ключа) и секция 6.
     # END → the tail: section 5 (3 keys) and section 6.
     key "${SESS}" End
-    wait_for_text "${SESS}" "2–28 / 28"
+    wait_for_text "${SESS}" "3–29 / 29"
     wait_for_text "${SESS}" "ключей / keys: 3"
     wait_for_text "${SESS}" "6. Мастер vs live"
     wait_for_text "${SESS}" "no params set in the wizard"
     # R пересобирает категории и сбрасывает offset в 0.
     # R re-collects the categories and resets the offset to 0.
     key "${SESS}" R
-    wait_for_text "${SESS}" "1–27 / 28"
+    wait_for_text "${SESS}" "1–27 / 29"
     # ESC закрывает модалку (пауза 0.15s — см. примечание перед S3).
     # ESC closes the modal (0.15s pause — see the note before S3).
     sleep 0.15
