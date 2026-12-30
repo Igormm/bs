@@ -130,7 +130,7 @@ profile, tune parameters by section (each with its Russian tip), add
 Match/chroot blocks, preview, and apply to a drop-in or the main config (or
 just print). Keys: `←`/`→` menu and parameters, `↑↓` select, `Enter` edit,
 `T` target, `P` profile, `M`/`C` Match and its criteria, `V` preview inside
-the wizard, `I` sshd state monitor, `E` preview in `$EDITOR`, `Pg` preview
+the wizard, `I` sshd state monitor, `E` preview in `$EDITOR`, `O` preview
 in `$PAGER`, `A` apply, `S` save, `B` backups, `R` reset, `U` undo, `?`
 help, `q` quit. The wizard is a thin UI over `sshd::*`: every write goes
 through the module; apply and restore require confirmation (default — No),

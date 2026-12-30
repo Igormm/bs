@@ -175,14 +175,14 @@ build_wrapper() { # $1=n $2=journal $3=debug-log
     chmod +x "${WORK}/wrapper${n}.sh"
 }
 
-# Launcher: герметичное окружение панели (PATH-ферма, HOME/TMPDIR, EDITOR),
-# cd в песочницу (путь сохранения по умолчанию относителен CWD) и exec wrapper.
-# Для сценария FIFO-EOF добавляется перенаправление stdin из FIFO.
-# Launcher: hermetic pane env (PATH farm, HOME/TMPDIR, EDITOR), cd into the
-# sandbox (the default save path is relative to CWD) and exec the wrapper.
+# Launcher: герметичное окружение панели (PATH-ферма, HOME/TMPDIR, EDITOR,
+# PAGER), cd в песочницу (путь сохранения по умолчанию относителен CWD) и
+# exec wrapper. Для сценария FIFO-EOF добавляется перенаправление stdin из FIFO.
+# Launcher: hermetic pane env (PATH farm, HOME/TMPDIR, EDITOR, PAGER), cd into
+# the sandbox (the default save path is relative to CWD) and exec the wrapper.
 # The FIFO-EOF scenario adds a stdin redirection from the FIFO.
-build_launcher() { # $1=n $2=editor-path(""=none) $3=fifo(""=none)
-    local n="$1" editor="${2:-}" fifo="${3:-}" redir=""
+build_launcher() { # $1=n $2=editor-path(""=none) $3=fifo(""=none) ${4:-pager-path}(""=none)
+    local n="$1" editor="${2:-}" fifo="${3:-}" pager="${4:-}" redir=""
     [[ -n "${fifo}" ]] && redir=" < '${fifo}'"
     {
         printf '%s\n' '#!/usr/bin/env bash'
@@ -197,6 +197,15 @@ build_launcher() { # $1=n $2=editor-path(""=none) $3=fifo(""=none)
             printf '%s\n' 'unset VISUAL'
         else
             printf '%s\n' 'unset EDITOR VISUAL'
+        fi
+        # PAGER: явный мок (сценарий пейджера) либо unset — PAGER хоста не
+        # должен протекать в панель через окружение tmux-сервера.
+        # PAGER: an explicit mock (pager scenario) or unset — the host's PAGER
+        # must not leak into the pane through the tmux server's environment.
+        if [[ -n "${pager}" ]]; then
+            printf '%s\n' "export PAGER='${pager}'"
+        else
+            printf '%s\n' 'unset PAGER'
         fi
         printf '%s\n' "cd '${WORK}' || exit 90"
         printf '%s\n' "exec '${TEST_BASH}' '${WORK}/wrapper${n}.sh'${redir}"
@@ -213,13 +222,13 @@ build_launcher() { # $1=n $2=editor-path(""=none) $3=fifo(""=none)
 # One instance = one fresh tmux session (unique wzN name). --dry-run: the wizard
 # never writes to real paths. remain-on-exit is set before the first send-keys so
 # the dead pane survives for post-mortem asserts.
-start_instance() { # $1=editor-path(""=none) $2=fifo(""=none) ${3:-1}=wait-title(0/1)
+start_instance() { # $1=editor-path(""=none) $2=fifo(""=none) ${3:-1}=wait-title(0/1) ${4:-pager-path}(""=none)
     INSTANCE_N=$(( INSTANCE_N + 1 ))
     SESS="wz${INSTANCE_N}"
     JOURNAL="${WORK}/logs/journal${INSTANCE_N}.log"
     DBG="${WORK}/logs/debug${INSTANCE_N}.log"
     build_wrapper "${INSTANCE_N}" "${JOURNAL}" "${DBG}"
-    build_launcher "${INSTANCE_N}" "${1:-}" "${2:-}"
+    build_launcher "${INSTANCE_N}" "${1:-}" "${2:-}" "${4:-}"
     "${TMUX_BIN}" -S "${TMUX_SOCK}" new-session -d -s "${SESS}" -x 100 -y 30 "${WORK}/launcher${INSTANCE_N}.sh"
     "${TMUX_BIN}" -S "${TMUX_SOCK}" set-window-option -t "${SESS}" remain-on-exit on
     if [[ "${3:-1}" == "1" ]]; then
@@ -550,6 +559,17 @@ scenario_editor_missing() {
     start_instance
     key "${SESS}" E
     wait_for_text "${SESS}" "Программа не найдена / Program not found"
+    # Хинт с клавишей E виден целиком в обеих языках: RU и EN — отдельные
+    # строки модалки, обе ≤ 60 символов (иначе обрезались бы при ширине 64).
+    # The E-key hint is fully visible in both languages: RU and EN are separate
+    # modal lines, both ≤ 60 chars (else they would be truncated at width 64).
+    local cap
+    cap="$(pane_capture "${SESS}")"
+    local ru=false en=false
+    [[ "${cap}" == *"повторите E"* ]] && ru=true
+    [[ "${cap}" == *"press E again"* ]] && en=true
+    testframework::assert_true "${ru}" "S5c: RU hint advertises the E key"
+    testframework::assert_true "${en}" "S5c: EN hint advertises the E key"
     key "${SESS}" Escape
     wait_no_text "${SESS}" "Программа не найдена"
     key "${SESS}" q
@@ -686,6 +706,67 @@ scenario_monitor() {
 }
 
 # ---------------------------------------------------------------------------
+# Сценарий 8: внешний пейджер (O) — настоящий байт клавиши через tmux
+# send-keys. Страж от «мёртвой привязки»: юнит-тесты выставляют TUI_KEY
+# напрямую и не могут поймать клавишу, которую tui::key_read не выдаёт
+# (баг с Pg). Здесь мастер получает реальный байт «O» из настоящего PTY.
+# Scenario 8: external pager (O) — the real key byte via tmux send-keys.
+# Guard against a "dead binding": unit tests set TUI_KEY directly and cannot
+# catch a key tui::key_read never emits (the Pg bug). Here the wizard receives
+# the real 'O' byte from a real PTY.
+# ---------------------------------------------------------------------------
+scenario_pager() {
+    testframework::section "S8a: pager success / Успешный пейджер"
+    # PAGER → mock-ed-ok (выходит с 0): pager::pick резолвит абсолютный путь,
+    # мастер exec'ает мок на временном файле и продолжает.
+    # PAGER → mock-ed-ok (exits 0): pager::pick resolves the absolute path, the
+    # wizard execs the mock on the temp file and continues.
+    start_instance "" "" 1 "${WORK}/editors/mock-ed-ok"
+    key "${SESS}" O
+    # Пейджер отработал и вернулся; мастер доложил цикл в debug-трейс.
+    # The pager ran and returned; the wizard reported the cycle to the debug trace.
+    wait_for_file_text "${DBG}" "branch=pager done"
+    key "${SESS}" q
+    wait_for_dead "${SESS}"
+    testframework::assert_equal "0" "$(pane_dead_status "${SESS}")" "S8a: clean exit after pager"
+    local ok=false
+    grep -qF "maybe_invoke: pager exited" "${DBG}" && ok=true
+    testframework::assert_true "${ok}" "S8a: debug log records pager exit"
+    assert_no_temp_leak "S8a"
+    kill_instance
+
+    testframework::section "S8b: pager missing / Пейджер не найден"
+    # В PATH-ферме нет less/more и PAGER unset → pager::pick падает, модалка
+    # результата даёт подсказку с клавишей O (спека §6.6).
+    # No less/more in the PATH farm and PAGER unset → pager::pick fails and the
+    # result modal shows the O-key hint (spec §6.6).
+    start_instance "" "" 1 ""
+    key "${SESS}" O
+    wait_for_text "${SESS}" "Программа не найдена / Program not found"
+    local cap
+    cap="$(pane_capture "${SESS}")"
+    local ru=false en=false
+    [[ "${cap}" == *"повторите O"* ]] && ru=true
+    [[ "${cap}" == *"press O again"* ]] && en=true
+    testframework::assert_true "${ru}" "S8b: RU hint advertises the O key"
+    testframework::assert_true "${en}" "S8b: EN hint advertises the O key"
+    key "${SESS}" Escape
+    wait_no_text "${SESS}" "Программа не найдена"
+    key "${SESS}" q
+    wait_for_dead "${SESS}"
+    testframework::assert_equal "0" "$(pane_dead_status "${SESS}")" "S8b: clean exit after missing-pager result"
+    # Журнал после выхода: зависимость отмечена как ошибка, мастер продолжил.
+    # Journal post-exit: the dependency is recorded as an error, the wizard continued.
+    local j=""
+    [[ -f "${JOURNAL}" ]] && j="$(cat "${JOURNAL}")"
+    ok=false
+    [[ "${j}" == *"pager: program not found"* ]] && ok=true
+    testframework::assert_true "${ok}" "S8b: journal records the missing pager"
+    assert_no_temp_leak "S8b"
+    kill_instance
+}
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 main() {
@@ -715,6 +796,7 @@ main() {
     scenario_fifo_eof
     scenario_ctrl_c
     scenario_monitor
+    scenario_pager
 
     testframework::summary
 }

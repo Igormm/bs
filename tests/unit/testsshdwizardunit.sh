@@ -776,7 +776,7 @@ main() {
     iso="${iso//$'\x1b'\[2J$'\x1b'\[H/}"
     testframework::assert_equal "ok" "${iso}" "handler survives set -u without a caller-local i"
 
-    testframework::section "editor/pager dispatch / E и Pg"
+    testframework::section "editor/pager dispatch / E и O"
     # open_editor и open_pager должны:
     #   1. записать текущий отрендеренный конфиг во временный файл;
     #   2. вернуть 0 на укомплектованной машине (есть nano/less);
@@ -825,7 +825,7 @@ main() {
         fi
     fi
 
-    # Клавиши: E|e → open_editor, Pg|pg → open_pager.
+    # Клавиши: E|e → open_editor, O|o → open_pager.
     # На этом этапе open_editor/open_pager работают под тестом: запускают
     # реальный nano/less на 0 байт. Заглушим их, чтобы handle_view_key
     # просто подтвердил, что ключи подключены.
@@ -847,31 +847,43 @@ main() {
     TUI_KEY="E"; sshd_wz::handle_view_key
     testframework::assert_equal "1" "${SSHD_WZ_EDITOR_DISPATCHED}" "E key triggers open_editor"
     SSHD_WZ_EDITOR_DISPATCHED=
+    TUI_KEY="O"; sshd_wz::handle_view_key
+    testframework::assert_equal "1" "${SSHD_WZ_PAGER_DISPATCHED}" "O key triggers open_pager"
+    SSHD_WZ_PAGER_DISPATCHED=
+    # Мёртвая привязка Pg|pg удалена: tui::key_read никогда не выдаёт "Pg"
+    # (только PGUP/PGDN), поэтому она была недостижима с физической
+    # клавиатуры. Страхуем регресс: старый паттерн и клавиши прокрутки не
+    # должны диспатчить пейджер (скролл != $PAGER).
+    # Dead Pg|pg binding removed: tui::key_read never emits "Pg" (only
+    # PGUP/PGDN), so it was unreachable from a physical keyboard. Guard:
+    # the old pattern and the scroll keys must not dispatch the pager.
     TUI_KEY="Pg"; sshd_wz::handle_view_key
-    testframework::assert_equal "1" "${SSHD_WZ_PAGER_DISPATCHED}" "Pg key triggers open_pager"
+    testframework::assert_equal "0" "${SSHD_WZ_PAGER_DISPATCHED:-0}" "old Pg key no longer dispatches open_pager"
+    TUI_KEY="PGUP"; sshd_wz::handle_view_key
+    testframework::assert_equal "0" "${SSHD_WZ_PAGER_DISPATCHED:-0}" "PGUP (scroll) does not dispatch open_pager"
     SSHD_WZ_PAGER_DISPATCHED=
     # Hint-text содержит обе привязки — EN и RU версии
     local hm
     hm="$(sshd_wz::hint_band_text_en)"
     testframework::assert_command "printf '%s' '${hm}' | grep -qF 'V preview(in-wiz)'" "en hint band lists V preview(in-wiz)"
     testframework::assert_command "printf '%s' '${hm}' | grep -qF 'E EDITOR'" "en hint band lists E EDITOR"
-    testframework::assert_command "printf '%s' '${hm}' | grep -qF 'Pg PAGER(less)'" "en hint band lists Pg PAGER(less)"
+    testframework::assert_command "printf '%s' '${hm}' | grep -qF 'O PAGER(less)'" "en hint band lists O PAGER(less)"
     local hru
     hru="$(sshd_wz::hint_band_text_ru)"
     testframework::assert_command "printf '%s' '${hru}' | grep -qF 'V preview(в-виз)'" "ru hint band lists V preview(в-виз)"
     testframework::assert_command "printf '%s' '${hru}' | grep -qF 'E EDITOR'" "ru hint band lists E EDITOR"
-    testframework::assert_command "printf '%s' '${hru}' | grep -qF 'Pg PAGER(less)'" "ru hint band lists Pg PAGER(less)"
+    testframework::assert_command "printf '%s' '${hru}' | grep -qF 'O PAGER(less)'" "ru hint band lists O PAGER(less)"
 
-    # Подсказка и draw_help говорят про E/Pg, иначе оператор не понимает,
+    # Подсказка и draw_help говорят про E/O, иначе оператор не понимает,
     # что это за клавиши. (Баг, который пришёл как "не понятно что такое Pg".)
     test_help_advertises_external_keys() {
         local hm_en hm_ru
         hm_en="$(sshd_wz::hint_band_text_en)"
         testframework::assert_command "printf '%s' '${hm_en}' | grep -qF 'E EDITOR'" "en hint band mentions E"
-        testframework::assert_command "printf '%s' '${hm_en}' | grep -qF 'Pg PAGER(less)'" "en hint band mentions Pg"
+        testframework::assert_command "printf '%s' '${hm_en}' | grep -qF 'O PAGER(less)'" "en hint band mentions O"
         hm_ru="$(sshd_wz::hint_band_text_ru)"
         testframework::assert_command "printf '%s' '${hm_ru}' | grep -qF 'E EDITOR'" "ru hint band mentions E"
-        testframework::assert_command "printf '%s' '${hm_ru}' | grep -qF 'Pg PAGER(less)'" "ru hint band mentions Pg"
+        testframework::assert_command "printf '%s' '${hm_ru}' | grep -qF 'O PAGER(less)'" "ru hint band mentions O"
         # draw_help должна тоже упомянуть обе клавиши / draw_help must too
         tui::buf::clear
         sshd_wz::cache_styles
@@ -1265,10 +1277,10 @@ main() {
     TUI_LINES=30
 
     testframework::section "missing editor/pager / нет редактора-пейджера (spec §6.6/§9.2)"
-    # A failing pick (rc=1) must be absorbed by the E/Pg dispatch arms: the
+    # A failing pick (rc=1) must be absorbed by the E/O dispatch arms: the
     # wizard opens a dependency-missing result modal and KEEPS RUNNING
     # (handle_view_key returns 0 — the main loop only exits on rc=1).
-    # Сбой выбора (rc=1) должен гаситься ветками E/Pg: визард открывает
+    # Сбой выбора (rc=1) должен гаситься ветками E/O: визард открывает
     # результат dependency-missing и ПРОДОЛЖАЕТ РАБОТАТЬ (handle_view_key
     # возвращает 0 — основной цикл выходит только на rc=1).
     local prev_active="${TUI_ACTIVE:-0}"
@@ -1283,8 +1295,8 @@ main() {
     testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q '^dependency-missing:'" "missing editor reports dependency-missing status"
     tui::modal::close
     erc=0
-    TUI_KEY="Pg"; sshd_wz::handle_view_key || erc=$?
-    testframework::assert_equal "0" "${erc}" "Pg with missing pager keeps handle_view_key rc=0"
+    TUI_KEY="O"; sshd_wz::handle_view_key || erc=$?
+    testframework::assert_equal "0" "${erc}" "O with missing pager keeps handle_view_key rc=0"
     testframework::assert_equal "result" "$(tui::modal::top)" "missing pager opens result modal"
     testframework::assert_command "printf '%s' '${SSHD_WZ_STATUS}' | grep -q '^dependency-missing:'" "missing pager reports dependency-missing status"
     tui::modal::close

@@ -30,9 +30,9 @@
 # External programs (the alt-screen is dropped while they run; the wizard
 #   catches up on return):
 #   E — открыть preview во внешнем $EDITOR и вернуться в wizard
-#   Pg — открыть preview во внешнем $PAGER (less/more)
+#   O — открыть preview во внешнем $PAGER (less/more)
 #   E — open preview in $EDITOR and resume the wizard
-#   Pg — open preview in $PAGER (less/more)
+#   O — open preview in $PAGER (less/more)
 
 load "lib/system/sshd"
 load "lib/io/streams"
@@ -305,8 +305,8 @@ declare -g SSHD_WZ_PAGER_FILE=""
 # @global SSHD_WZ_EDITOR_DISPATCHED — Sshd wizard: 1 after E key pressed; tests rely on this (category: state)
 # @global SSHD_WZ_EDITOR_DISPATCHED — Визард sshd: 1 после нажатия E; используется тестами (категория: state)
 declare -gi SSHD_WZ_EDITOR_DISPATCHED=0
-# @global SSHD_WZ_PAGER_DISPATCHED — Sshd wizard: 1 after Pg key pressed; tests rely on this (category: state)
-# @global SSHD_WZ_PAGER_DISPATCHED — Визард sshd: 1 после нажатия Pg; используется тестами (категория: state)
+# @global SSHD_WZ_PAGER_DISPATCHED — Sshd wizard: 1 after O key pressed; tests rely on this (category: state)
+# @global SSHD_WZ_PAGER_DISPATCHED — Визард sshd: 1 после нажатия O; используется тестами (категория: state)
 declare -gi SSHD_WZ_PAGER_DISPATCHED=0
 # Frame stack: one serialized snapshot per open modal (spec §6.2 push/pop).
 # Text and style rows are joined into a single string, each row \n-terminated
@@ -1731,22 +1731,22 @@ sshd_wz::draw_status() {
 
 # @description EN hint band — list of one-shot keys rendered on the bottom
 #   status-bar. Single source of truth, returned as a single string so the
-#   test can grep for `E EDITOR` / `Pg PAGER(less)`.
+#   test can grep for `E EDITOR` / `O PAGER(less)`.
 sshd_wz::hint_band_text_en() {
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
-        io::streams::print "  ↑↓ section · → params · P profile (switch) · V preview(in-wiz) · I monitor · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? help · q quit"
+        io::streams::print "  ↑↓ section · → params · P profile (switch) · V preview(in-wiz) · I monitor · E EDITOR · O PAGER(less) · A apply · S save · B backups · ? help · q quit"
     else
-        io::streams::print "  ↑↓ param · ← menu · Enter edit · T target · P profile (switch) · V preview(in-wiz) · I monitor · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R reset · U undo · ? help · q quit"
+        io::streams::print "  ↑↓ param · ← menu · Enter edit · T target · P profile (switch) · V preview(in-wiz) · I monitor · E EDITOR · O PAGER(less) · A apply · S save · B backups · R reset · U undo · ? help · q quit"
     fi
 }
 
 # @description RU hint band — аналог hint_band_text_en, по-русски.
 # @global SSHD_WZ_HINT_MENU_RU — Sshd wizard: RU status hint for the section menu (category: const)
 # @global SSHD_WZ_HINT_MENU_RU — Визард sshd: RU-подсказка для меню разделов (категория: const)
-declare -g SSHD_WZ_HINT_MENU_RU="  ↑↓ секция · → параметры · P профиль (смена) · V preview(в-виз) · I монитор · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · ? справка · q выход"
+declare -g SSHD_WZ_HINT_MENU_RU="  ↑↓ секция · → параметры · P профиль (смена) · V preview(в-виз) · I монитор · E EDITOR · O PAGER(less) · A apply · S save · B backups · ? справка · q выход"
 # @global SSHD_WZ_HINT_PARAMS_RU — Sshd wizard: RU status hint for the parameter list (category: const)
 # @global SSHD_WZ_HINT_PARAMS_RU — Визард sshd: RU-подсказка для списка параметров (категория: const)
-declare -g SSHD_WZ_HINT_PARAMS_RU="  ↑↓ параметр · ← меню · Enter правка · T цель · P профиль (смена) · V preview(в-виз) · I монитор · E EDITOR · Pg PAGER(less) · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
+declare -g SSHD_WZ_HINT_PARAMS_RU="  ↑↓ параметр · ← меню · Enter правка · T цель · P профиль (смена) · V preview(в-виз) · I монитор · E EDITOR · O PAGER(less) · A apply · S save · B backups · R сброс · U откат · ? справка · q выход"
 
 sshd_wz::hint_band_text_ru() {
     if [[ "${SSHD_WZ_FOCUS}" == "menu" ]]; then
@@ -1812,7 +1812,7 @@ sshd_wz::draw_help() {
     #   width 72 — самая широкая строка это
     #     "R — сброс параметра к дефолту / reset param to default" → подобрано.
     #   height 18 — заголовок (1) + верхний паддинг (1) + 15 строк команд
-    #   (включая E/Pg/I) = 16 + нижняя подсказка "Enter/Esc — закрыть" внутри
+    #   (включая E/O/I) = 16 + нижняя подсказка "Enter/Esc — закрыть" внутри
     #   рамки. Должны вмещаться 15 команд + 1 хинт = 16 строк внутри рамки
     #   (h-2=16 при h=18).
     local -i w=72 h=18
@@ -1833,7 +1833,7 @@ sshd_wz::draw_help() {
     tui::put $(( by + 12 )) $(( bx + 2 )) "S — сохранить в файл / save to file" ""
     tui::put $(( by + 13 )) $(( bx + 2 )) "B — резервные копии / backups" ""
     tui::put $(( by + 14 )) $(( bx + 2 )) "E — внешний редактор (\$EDITOR)" ""
-    tui::put $(( by + 15 )) $(( bx + 2 )) "Pg — пейджер (\$PAGER)" ""
+    tui::put $(( by + 15 )) $(( bx + 2 )) "O — пейджер (\$PAGER)" ""
     tui::put $(( by + 16 )) $(( bx + 2 )) "Enter/Esc — закрыть / close" "${SSHD_WZ_ST_DIM}"
 }
 
@@ -1894,12 +1894,12 @@ sshd_wz::drop_render() {
 # @description Write the wizard's current rendered config into a fresh
 #   temp file prepended with a bilingual "managed by sshd_wizard" banner.
 #   Returns the chosen path on stdout. Used by both the editor (E) and the
-#   pager (Pg) flows — split out so tests can verify the contract without
+#   pager (O) flows — split out so tests can verify the contract without
 #   firing up nano/less in CI.
 # @description Записать текущий отрендеренный конфиг визарда в свежий
 #   временный файл, добавив в начало двуязычный комментарий «managed by
 #   sshd_wizard». Печатает путь в stdout. Используется обоими путями —
-#   редактора (E) и пейджера (Pg) — и вынесен отдельно, чтобы тесты
+#   редактора (E) и пейджера (O) — и вынесен отдельно, чтобы тесты
 #   проверяли контракт без запуска nano/less.
 # @stdout absolute path to the freshly created temp file (or empty on failure)
 sshd_wz::write_editor_file() {
@@ -1983,7 +1983,7 @@ sshd_wz::open_pager() {
     return 0
 }
 
-# @description Если нажатие E/Pg поставило SSHD_WZ_EDITOR_FILE /
+# @description Если нажатие E/O поставило SSHD_WZ_EDITOR_FILE /
 #   SSHD_WZ_PAGER_FILE и соответствующая программа резолвится — выйти из
 #   TUI, запустить внешнюю программу на временном файле, после возврата
 #   восстановить TUI и перерисовать визард. Применение правок из
@@ -2067,29 +2067,38 @@ sshd_wz::maybe_invoke_editor_pager() {
     return 0
 }
 
-# @private Open the result modal when E/Pg found no editor/pager program
+# @private Open the result modal when E/O found no editor/pager program
 #   (spec §6.6: a missing program must not kill the wizard). Guarded by
 #   TUI_ACTIVE so unit tests without a live TUI only set the status.
-# @private Открыть модалку результата, когда E/Pg не нашли программу
+# @private Открыть модалку результата, когда E/O не нашли программу
 #   редактора/пейджера (спека §6.6: отсутствие программы не должно убивать
 #   визард). Под защитой TUI_ACTIVE: в юнит-тестах без живого TUI задаётся
 #   только статус.
 sshd_wz::__missing_program_result() {
     local -r role="${1:-program}"
-    local msg hint
+    local msg hint_ru hint_en
+    # RU и EN — отдельными строками (как в остальных результат-модалках):
+    # модалка режет подробности до w-4=60 символов, а склеенная RU+EN строка
+    # (~110 симв.) обрезалась бы на середине и EN-половина не показывалась.
+    # RU and EN as separate lines (as in the other result modals): the modal
+    # truncates details to w-4=60 chars, so a glued RU+EN line (~110 chars)
+    # would be cut in half and the EN half would never be shown.
     if [[ "${role}" == "editor" ]]; then
         msg="dependency-missing: редактор не найден / editor not found"
-        hint="Установите nano/vim или задайте \$VISUAL/\$EDITOR, затем повторите E."
-        hint="${hint} Install nano/vim or set \$VISUAL/\$EDITOR, then press E again."
+        # Короткая RU-строка (59 ≤ 60): без «задайте», иначе строка режется.
+        # Short RU line (59 ≤ 60): without «задайте», or the line gets cut.
+        hint_ru="Установите nano/vim или \$VISUAL/\$EDITOR, затем повторите E."
+        hint_en="Install nano/vim or set \$VISUAL/\$EDITOR, then press E again."
     else
         msg="dependency-missing: пейджер не найден / pager not found"
-        hint="Установите less/more или задайте \$PAGER, затем повторите Pg."
-        hint="${hint} Install less/more or set \$PAGER, then press Pg again."
+        hint_ru="Установите less/more или задайте \$PAGER, затем повторите O."
+        hint_en="Install less/more or set \$PAGER, then press O again."
     fi
     steplog::error "${role}: program not found; wizard continues"
     if (( TUI_ACTIVE == 1 )); then
         sshd_wz::result_set "${msg}" "${SSHD_WZ_ST_RED}" "Программа не найдена / Program not found"
-        sshd_wz::result_add "${hint}"
+        sshd_wz::result_add "${hint_ru}"
+        sshd_wz::result_add "${hint_en}"
         sshd_wz::modal_open result sshd_wz::modal_result_draw
     else
         SSHD_WZ_STATUS="${msg}"
@@ -3083,9 +3092,14 @@ sshd_wz::handle_view_key() {
         # Spec §6.6: a pick failure shows a result modal with a hint and does
         # NOT end the wizard (open_editor's rc 1 is absorbed here).
         E|e) _sshd_wz_log "handle_view_key: E -> open_editor"; sshd_wz::open_editor || sshd_wz::__missing_program_result "editor" ;;
-        # Pg открывает preview во внешнем $PAGER (less/more) — read-only.
-        # Pg instead of P because P is taken by the profile cycle.
-        Pg|pg) _sshd_wz_log "handle_view_key: Pg -> open_pager"; sshd_wz::open_pager || sshd_wz::__missing_program_result "pager" ;;
+        # O открывает preview во внешнем $PAGER (less/more) — read-only.
+        # O вместо Pg: tui::key_read не выдаёт "Pg" (только PGUP/PGDN для
+        # прокрутки), P занята циклом профиля; O свободна в главном виде —
+        # кириллическая о|О в ветке UP это другой code point, коллизии нет.
+        # O (not Pg): tui::key_read never emits "Pg" (only PGUP/PGDN for
+        # scrolling) and P is taken by the profile cycle; O is free in the
+        # main view — Cyrillic о|О in the UP arm is a different code point.
+        O|o) _sshd_wz_log "handle_view_key: O -> open_pager"; sshd_wz::open_pager || sshd_wz::__missing_program_result "pager" ;;
         T|t) sshd_wz::cycle_target; sshd_wz::draw_title ;;
         M|m) sshd_wz::jump_match ;;
         C|c) sshd_wz::begin_match_edit ;;
@@ -3122,7 +3136,7 @@ main() {
                 io::streams::print '         S save · B backups · R reset · U undo · ? справка · q выход'
                 io::streams::print 'Внешние программы (alt-screen выключается на время вызова):'
                 io::streams::print '         E — $EDITOR — открыть preview в редакторе и вернуться'
-                io::streams::print '         Pg — $PAGER — открыть preview в пейджере (read-only)'
+                io::streams::print '         O — $PAGER — открыть preview в пейджере (read-only)'
                 io::streams::print 'Диагностический трейс: --verbose (или BS_DEBUG_TUI=1)'
                 io::streams::printf '       логи пишутся в %s (переопределяется SSHD_WZ_DEBUG_LOG).\n' "${SSHD_WZ_DEBUG_LOG}"
                 io::streams::printf 'Журнал шагов / Step log: %s\n' "${SSHD_WZ_LOG}"
@@ -3289,7 +3303,7 @@ main() {
         else
             sshd_wz::handle_view_key || running=0
         fi
-        # После E / Pg визард ставит SSHD_WZ_EDITOR_FILE или SSHD_WZ_PAGER_FILE
+        # После E / O визард ставит SSHD_WZ_EDITOR_FILE или SSHD_WZ_PAGER_FILE
         # и выставляет EDITOR_RESOLVED / PAGER_RESOLVED. Здесь мы
         # «выпрыгиваем» из TUI: tui::quit восстанавливает терминал,
         # exec … запускает внешнюю программу с временным файлом, после

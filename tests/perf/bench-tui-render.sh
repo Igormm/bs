@@ -109,7 +109,7 @@ bench_render_wizard() {
     tui::box $(( TUI_LINES - 5 )) 1 "${TUI_COLS}" 5 "Tip"
     tui::list 3 $(( TUI_COLS / 4 + 4 )) $(( 3 * TUI_COLS / 4 - 6 )) $(( TUI_LINES - 11 )) \
         BS_LABELS 0 ""
-    tui::statusbar "↑↓ · Enter · E editor · Pg pager · q quit" ""
+    tui::statusbar "↑↓ · Enter · E editor · O pager · q quit" ""
     tui::render >/dev/null
 }
 
