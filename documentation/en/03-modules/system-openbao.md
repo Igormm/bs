@@ -151,6 +151,25 @@ bs run examples/openbao_wizard.sh --role client
 bs run examples/openbao_wizard.sh --dry-run
 ```
 
+### Read-only monitor
+
+`--monitor` runs a state monitor instead of the wizard flow. It only reads:
+service status and binary version, seal state and the live API (health /
+seal-status / leader), presence and modes of secret files (contents are
+never printed), the configured listen address against the real socket, and
+a config-vs-env comparison. Every probe degrades to an honest "no data"
+note when its source is missing or unreachable (the typical case before the
+first install).
+
+```bash
+bs run examples/openbao_wizard.sh --monitor                    # TTY: live loop
+bs run examples/openbao_wizard.sh --monitor </dev/null         # non-TTY: one-shot dump
+bs run examples/openbao_wizard.sh --monitor --monitor-interval 10
+```
+
+In a TTY: `r` — refresh, `↑↓`/`j`/`k` — scroll, `Space` — pause,
+`q` — quit. The monitor never changes anything and never writes secrets.
+
 ## Dependencies
 
 - `core/const`, `core/logger`, `core/utils`, `lib/io/files`,

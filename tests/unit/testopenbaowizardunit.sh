@@ -88,6 +88,7 @@ main() {
     testframework::assert_equal "2" "$(obw::parse_args --role bad; printf '%s' "$?")" "bad role returns 2"
     testframework::assert_equal "2" "$(obw::parse_args --role; printf '%s' "$?")" "missing role value"
     OBW_ROLE="" OBW_PROFILE="" OBW_ADDR="" OBW_VERBOSE=0
+    OBW_MONITOR=0 OBW_MONITOR_INTERVAL=5
     obw::parse_args --role client --profile dev --addr https://bao.test:8200 --dry-run --verbose
     testframework::assert_equal "client" "${OBW_ROLE}" "role parsed"
     testframework::assert_equal "dev" "${OBW_PROFILE}" "profile parsed"
@@ -96,6 +97,11 @@ main() {
     testframework::assert_equal "true" "${FRAMEWORK_DRY_RUN}" "framework dry-run"
     testframework::assert_equal "1" "${OBW_VERBOSE}" "verbose flag"
     export BS_OPENBAO_DRY_RUN=0 FRAMEWORK_DRY_RUN=false
+    obw::parse_args --monitor --monitor-interval 7
+    testframework::assert_equal "1" "${OBW_MONITOR}" "monitor flag parsed"
+    testframework::assert_equal "7" "${OBW_MONITOR_INTERVAL}" "monitor interval parsed"
+    testframework::assert_equal "2" "$(obw::parse_args --monitor-interval abc; printf '%s' "$?")" "bad monitor interval rejected"
+    OBW_MONITOR=0 OBW_MONITOR_INTERVAL=5
     testframework::assert_command "obw::help | grep -qF -- '--role server|client|both'" "help mentions role"
     testframework::assert_command "obw::help | grep -qF '${BS_OPENBAO_TOKEN_FILE}'" "help mentions token file"
 
@@ -154,6 +160,55 @@ main() {
     testframework::assert_command "printf '%s' '${dev_out}' | grep -qF 'OpenBao dev готов / ready'" "dev dry-run reached dev start"
     testframework::assert_command "printf '%s' '${dev_out}' | grep -qF 'Root token'" "dev root token shown"
     export BS_OPENBAO_DRY_RUN=0
+
+    testframework::section "monitor collect and render / сбор и отрисовка монитора"
+    export FAKE_BODY='{"initialized":true,"sealed":false}'
+    obw::monitor_collect
+    testframework::assert_equal "0" "$?" "collect succeeds on degraded state"
+    local mon_lines
+    mon_lines="$(printf '%s\n' "${OBW_MONITOR_LINES[@]}")"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF 'Сервис и версия'" "section 1 collected"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF 'Seal и API'" "section 2 collected"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF 'Файлы и режимы'" "section 3 collected"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF 'Сеть'" "section 4 collected"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF 'Конфиг против окружения'" "section 5 collected"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF '9.9.9'" "binary version shown"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF 'инициализирован'" "health parsed from fake curl"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF 'seal: открыт'" "seal state parsed"
+
+    export FAKE_BODY='{"initialized":true,"sealed":true}'
+    obw::monitor_collect
+    mon_lines="$(printf '%s\n' "${OBW_MONITOR_LINES[@]}")"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF 'seal: закрыт'" "sealed state parsed"
+    export FAKE_BODY='{"initialized":true,"sealed":false}'
+
+    testframework::section "monitor render is read-only and secret-free / рендер только читает и не печатает секретов"
+    OBW_TOKEN="monitor-secret-token"
+    export FAKE_BODY='{"initialized":true,"sealed":false,"token":"monitor-secret-token"}'
+    local mon_out=""
+    mon_out="$( obw::monitor_render 2>&1 )" || true
+    testframework::assert_command "printf '%s' '${mon_out}' | grep -qF '◆'" "render draws frames"
+    testframework::assert_command "! printf '%s' '${mon_out}' | grep -qF 'monitor-secret-token'" "render never prints tokens"
+    OBW_TOKEN=""
+    export FAKE_BODY='{"initialized":true,"sealed":false}'
+
+    testframework::section "monitor one-shot on non-TTY / разовый дамп не в TTY"
+    local mon_rc=0
+    mon_out="$( obw::monitor_main 2>&1 )" || mon_rc=$?
+    testframework::assert_equal "0" "${mon_rc}" "monitor_main exits 0 without a TTY"
+    testframework::assert_command "printf '%s' '${mon_out}' | grep -qF 'Монитор' || printf '%s' '${mon_out}' | grep -qF 'Сервис'" "one-shot dump printed"
+
+    testframework::section "monitor config comparison / сравнение конфига"
+    mkdir -p "$(dirname "${BS_OPENBAO_CONFIG}")"
+    printf 'listener "tcp" {\n  address = "%s"\n  tls_disable = 1\n}\n' "${BS_OPENBAO_LISTEN}" > "${BS_OPENBAO_CONFIG}"
+    obw::monitor_collect
+    mon_lines="$(printf '%s\n' "${OBW_MONITOR_LINES[@]}")"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF 'совпадает'" "matching config detected"
+    printf 'listener "tcp" {\n  address = "127.0.0.1:9999"\n  tls_disable = 0\n}\n' > "${BS_OPENBAO_CONFIG}"
+    obw::monitor_collect
+    mon_lines="$(printf '%s\n' "${OBW_MONITOR_LINES[@]}")"
+    testframework::assert_command "printf '%s' '${mon_lines}' | grep -qF '≠ address'" "mismatching config detected"
+    rm -f "${BS_OPENBAO_CONFIG}"
 
     sandbox_drop
     testframework::summary

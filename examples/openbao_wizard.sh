@@ -9,9 +9,15 @@
 #   sudo bs run examples/openbao_wizard.sh
 #   sudo bs run examples/openbao_wizard.sh --profile prod
 #   bs run examples/openbao_wizard.sh --role client
+#   bs run examples/openbao_wizard.sh --monitor
 #
 # Keys / Клавиши: стрелки, 1-9, Enter, Space (в чекбоксах), q — отмена.
 # Секреты вводятся скрыто и не пишутся в журнал.
+#
+# Monitor keys / Клавиши монитора (--monitor): r — refresh / обновить,
+# ↑↓ (или j/k) — прокрутка / scroll, Space — пауза / pause, q — выход / quit.
+# Монитор только читает состояние и ничего не меняет.
+# The monitor only reads state and never changes anything.
 #
 # @depends lib/ui/wizard, lib/ui/steplog, lib/ui/presentation,
 #   lib/system/openbao, lib/integration/openbao
@@ -46,6 +52,18 @@ declare -g OBW_SERVER_READY=0
 # @global OBW_CLIENT_READY — OpenBao wizard: client settings prepared (category: state)
 # @global OBW_CLIENT_READY — Визард OpenBao: настройки клиента готовы (категория: state)
 declare -g OBW_CLIENT_READY=0
+# @global OBW_MONITOR — OpenBao wizard: read-only monitor mode (category: state)
+# @global OBW_MONITOR — Визард OpenBao: режим read-only монитора (категория: state)
+declare -g OBW_MONITOR=0
+# @global OBW_MONITOR_INTERVAL — OpenBao wizard: monitor auto-refresh seconds (category: state)
+# @global OBW_MONITOR_INTERVAL — Визард OpenBao: интервал автообновления монитора, сек (категория: state)
+declare -g OBW_MONITOR_INTERVAL=5
+# @global OBW_MONITOR_LINES — OpenBao wizard: monitor frame lines (category: state)
+# @global OBW_MONITOR_LINES — Визард OpenBao: строки кадра монитора (категория: state)
+declare -ga OBW_MONITOR_LINES=()
+# @global OBW_MONITOR_OFFSET — OpenBao wizard: monitor scroll offset (category: state)
+# @global OBW_MONITOR_OFFSET — Визард OpenBao: offset прокрутки монитора (категория: state)
+declare -g OBW_MONITOR_OFFSET=0
 
 # @private Usage / Справка
 obw::help() {
@@ -61,6 +79,8 @@ obw::help() {
     printf '  --role server|client|both   роль / role\n'
     printf '  --profile dev|prod          профиль сервера / server profile\n'
     printf '  --addr URL                  адрес клиента / client address\n'
+    printf '  --monitor                   live-монитор состояния (read-only) / read-only state monitor\n'
+    printf '  --monitor-interval N        интервал обновления монитора, сек / monitor refresh seconds\n'
     printf '  --dry-run                   показать действия / print actions only\n'
     printf '  --verbose                   журнал в stderr / log to stderr\n'
     printf '  -h, --help                  эта справка / this help\n\n'
@@ -69,6 +89,11 @@ obw::help() {
     printf '  Токен клиента — в %s (0600).\n' "${BS_OPENBAO_TOKEN_FILE}"
     printf '  Секреты не выводятся в консоль и не попадают в журнал.\n'
     printf '  Secrets are not printed and never reach the log.\n'
+    printf '  --monitor только читает состояние: статус, seal, API, файлы\n'
+    printf '  (presence + режимы) и сеть; ничего не меняет и не печатает\n'
+    printf '  содержимого секретов. / --monitor only reads state: status,\n'
+    printf '  seal, API, files (presence + modes) and network; it never\n'
+    printf '  changes anything and never prints secret contents.\n'
     printf '  Журнал / Log: %s/openbao_wizard.log\n' "${TMPDIR:-/tmp}"
 }
 
@@ -163,6 +188,18 @@ obw::parse_args() {
                 shift
                 ;;
             --addr=*) OBW_ADDR="${1#*=}" ;;
+            --monitor) OBW_MONITOR=1 ;;
+            --monitor-interval)
+                [[ -n "${2:-}" && "${2}" =~ ^[1-9][0-9]*$ ]] \
+                    || { printf 'openbao_wizard: --monitor-interval needs a positive integer\n' >&2; return 2; }
+                OBW_MONITOR_INTERVAL="${2}"
+                shift
+                ;;
+            --monitor-interval=*)
+                [[ "${1#*=}" =~ ^[1-9][0-9]*$ ]] \
+                    || { printf 'openbao_wizard: --monitor-interval needs a positive integer\n' >&2; return 2; }
+                OBW_MONITOR_INTERVAL="${1#*=}"
+                ;;
             --) shift; break ;;
             *) printf 'openbao_wizard: unknown option: %s\n' "${1}" >&2; return 2 ;;
         esac
@@ -497,6 +534,417 @@ obw::final_client() {
     presentation::info "Журнал / Log: ${STEPLOG_FILE}"
 }
 
+# Monitor / Монитор состояния OpenBao (read-only)
+#
+# Read-only snapshot of the live OpenBao state in five categories: service
+# and binary version, seal state and API (health / seal-status / leader),
+# key files (presence and modes only — never contents), network (configured
+# listen vs the actual socket) and a config-vs-env comparison. The monitor
+# never writes anything; every external probe is guarded by is::command and
+# degrades to an honest «нет данных / no data» note when the source is
+# missing or unreachable (the typical case before the first install).
+
+# @private Push one frame line onto the monitor buffer. Prefixes select the
+#   draw style: '## ' category header (bold magenta ◆), '!! ' error (bold
+#   red), '++ ' positive state (green), '@@ ' warning (bold yellow),
+#   '~~ ' dim annotation; anything else is plain text.
+# @private Положить одну строку кадра в буфер монитора. Префиксы выбирают
+#   стиль отрисовки: '## ' — заголовок категории (жирный пурпурный ◆), '!! ' —
+#   ошибка (красный), '++ ' — позитивное состояние (зелёный), '@@ ' —
+#   предупреждение (жёлтый), '~~ ' — приглушённая пометка; остальное —
+#   обычный текст.
+obw::__mon_push() {
+    OBW_MONITOR_LINES+=("$*")
+    return 0
+}
+
+# @private One file row: presence and mode only, never contents.
+# @private Одна строка про файл: наличие и режим, но никогда содержимое.
+# @param $1 Label / Метка
+# @param $2 Path / Путь
+obw::__mon_file() {
+    local -r label="${1:?label required}" path="${2:?path required}"
+    local mode=""
+    if [[ -e "${path}" ]]; then
+        if is::command stat; then
+            mode="$(utils::attempt stat -c %a "${path}" || printf '')"
+        fi
+        if [[ -r "${path}" ]]; then
+            obw::__mon_push "++ ${label} ${path}: есть / present (режим / mode ${mode:-?}, читается / readable)"
+        else
+            obw::__mon_push "@@ ${label} ${path}: есть / present, но нет прав / no read permission (режим / mode ${mode:-?})"
+        fi
+    else
+        obw::__mon_push "!! ${label} ${path}: отсутствует / missing"
+    fi
+    return 0
+}
+
+# @private Extract one JSON field without jq: jq when present, a tolerant
+#   sed fallback otherwise; missing fields yield an empty value (no data).
+# @private Достать одно поле JSON без jq: jq если есть, иначе терпимый sed;
+#   отсутствующее поле даёт пустое значение (нет данных).
+# @param $1 JSON / JSON-строка
+# @param $2 Field name (identifier only) / Имя поля (только идентификатор)
+# @stdout value or empty / значение или пусто
+obw::__mon_json() {
+    local -r json="${1-}" field="${2:?field required}"
+    [[ "${field}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 0
+    local jq="${BS_OPENBAO_JQ:-jq}" val=""
+    if is::command "${jq}"; then
+        val="$(printf '%s' "${json}" | utils::attempt "${jq}" -r ".${field}" 2>/dev/null)" || val=""
+        [[ "${val}" == "null" ]] && val=""
+    fi
+    if [[ -z "${val}" ]]; then
+        val="$(printf '%s' "${json}" \
+            | sed -n "s/.*\"${field}\"[[:space:]]*:[[:space:]]*\([A-Za-z0-9._+-]*\).*/\1/p" \
+            | head -1)"
+        [[ "${val}" == "null" ]] && val=""
+    fi
+    printf '%s' "${val}"
+    return 0
+}
+
+# @private Monitor section 1: service status and binary version.
+# @private Секция 1 монитора: статус сервиса и версия бинарника.
+obw::__mon_collect_service() {
+    obw::__mon_push "## 1. Сервис и версия / Service & version"
+    local out rc=0 ver=""
+    if is::command systemctl; then
+        out="$(systemctl is-active "${BS_OPENBAO_SERVICE}" 2>/dev/null)" || rc=$?
+        if (( rc == 0 )) && [[ "${out}" == "active" ]]; then
+            obw::__mon_push "++ сервис ${BS_OPENBAO_SERVICE}: active (запущен / running)"
+        else
+            obw::__mon_push "@@ сервис ${BS_OPENBAO_SERVICE}: ${out:-неизвестно / unknown} (rc=${rc})"
+        fi
+    else
+        obw::__mon_push "~~ сервис ${BS_OPENBAO_SERVICE}: systemctl не найден / not found — нет данных / no data"
+    fi
+    if is::file "${BS_OPENBAO_BIN}" && is::executable "${BS_OPENBAO_BIN}"; then
+        ver="$(openbao_server::version)" || ver=""
+        if [[ -n "${ver}" ]]; then
+            obw::__mon_push "++ бинарник ${BS_OPENBAO_BIN}: OpenBao ${ver}"
+        else
+            obw::__mon_push "@@ бинарник ${BS_OPENBAO_BIN}: версия не разобрана / unparsable — нет данных / no data"
+        fi
+    else
+        obw::__mon_push "!! бинарник ${BS_OPENBAO_BIN}: не найден / not found — сервер не установлен / server not installed"
+    fi
+    return 0
+}
+
+# @private Monitor section 2: seal state and live API. Points the client at
+#   the local server in a snapshot of the client globals (restored at the
+#   end), with a short timeout so a dead server cannot stall the frame.
+#   health / seal-status / leader answers are parsed field-by-field; only
+#   state fields are shown, never key material or tokens.
+# @private Секция 2 монитора: seal-состояние и живой API. Клиент
+#   направляется на локальный сервер через снапшот клиентских глобалов
+#   (восстанавливается в конце) с коротким таймаутом, чтобы мёртвый сервер
+#   не подвешивал кадр. Ответы health / seal-status / leader разбираются
+#   по полям; показываются только поля состояния, никогда ключи или токены.
+obw::__mon_collect_api() {
+    obw::__mon_push "## 2. Seal и API / Seal & API"
+    local -r s_addr="${BS_OPENBAO_ADDR-}" s_ca="${BS_OPENBAO_CACERT-}"
+    local -r s_token="${BS_OPENBAO_TOKEN-}" s_tfile="${BS_OPENBAO_TOKEN_FILE-}"
+    local -r s_timeout="${BS_OPENBAO_TIMEOUT-}"
+    local rc=0 health="" seal="" leader="" initialized="" sealed=""
+    BS_OPENBAO_TOKEN=""
+    BS_OPENBAO_TOKEN_FILE=/dev/null
+    BS_OPENBAO_TIMEOUT=2
+    if ! openbao_server::__client_init; then
+        obw::__mon_push "!! API: клиент не инициализирован / client not initialized — нет данных / no data"
+        BS_OPENBAO_ADDR="${s_addr}" BS_OPENBAO_CACERT="${s_ca}"
+        BS_OPENBAO_TOKEN="${s_token}" BS_OPENBAO_TOKEN_FILE="${s_tfile}"
+        BS_OPENBAO_TIMEOUT="${s_timeout}"
+        return 0
+    fi
+    health="$(openbao::health)" || rc=$?
+    if (( rc == 0 )) && [[ -n "${health}" ]]; then
+        initialized="$(obw::__mon_json "${health}" initialized)"
+        sealed="$(obw::__mon_json "${health}" sealed)"
+        case "${initialized}" in
+            true)  obw::__mon_push "++ init: инициализирован / initialized" ;;
+            false) obw::__mon_push "@@ init: не инициализирован / not initialized — нужен wizard server / wizard server required" ;;
+            *)     obw::__mon_push "~~ init: нет данных / no data" ;;
+        esac
+        case "${sealed}" in
+            false) obw::__mon_push "++ seal: открыт / unsealed" ;;
+            true)
+                obw::__mon_push "@@ seal: закрыт / sealed — нужен unseal / unseal required"
+                seal="$(openbao::seal_status)" || seal=""
+                local t n prog
+                t="$(obw::__mon_json "${seal}" t)"
+                n="$(obw::__mon_json "${seal}" n)"
+                prog="$(obw::__mon_json "${seal}" progress)"
+                if [[ -n "${t}" && -n "${n}" ]]; then
+                    obw::__mon_push "~~ shamir: прогресс / progress ${prog:-?} из / of ${t} (n=${n})"
+                else
+                    obw::__mon_push "~~ shamir: параметры / params — нет данных / no data"
+                fi
+                ;;
+            *) obw::__mon_push "~~ seal: нет данных / no data" ;;
+        esac
+        leader="$(openbao::leader)" || leader=""
+        local is_self leader_addr
+        is_self="$(obw::__mon_json "${leader}" is_self)"
+        leader_addr="$(obw::__mon_json "${leader}" leader_address)"
+        if [[ "${is_self}" == "true" ]]; then
+            obw::__mon_push "++ raft: лидер — этот узел / leader is this node"
+        elif [[ -n "${leader_addr}" ]]; then
+            obw::__mon_push "~~ raft: лидер / leader: ${leader_addr}"
+        else
+            obw::__mon_push "~~ raft: нет данных / no data (нужен токен / token required?)"
+        fi
+    else
+        obw::__mon_push "@@ API: сервер не отвечает / server not reachable (rc=${rc}) — запущен ли сервис? / is the service running?"
+    fi
+    BS_OPENBAO_ADDR="${s_addr}" BS_OPENBAO_CACERT="${s_ca}"
+    BS_OPENBAO_TOKEN="${s_token}" BS_OPENBAO_TOKEN_FILE="${s_tfile}"
+    BS_OPENBAO_TIMEOUT="${s_timeout}"
+    return 0
+}
+
+# @private Monitor section 3: key files — presence and modes only.
+# @private Секция 3 монитора: файловые секреты — только наличие и режимы.
+obw::__mon_collect_files() {
+    obw::__mon_push "## 3. Файлы и режимы / Files & modes"
+    obw::__mon_file "конфиг / config" "${BS_OPENBAO_CONFIG}"
+    if [[ -d "${BS_OPENBAO_DATA_DIR}" ]]; then
+        obw::__mon_push "++ каталог данных / data dir ${BS_OPENBAO_DATA_DIR}: есть / present"
+    else
+        obw::__mon_push "!! каталог данных / data dir ${BS_OPENBAO_DATA_DIR}: отсутствует / missing"
+    fi
+    if [[ "${BS_OPENBAO_TLS_MODE}" != "off" ]]; then
+        obw::__mon_file "TLS-сертификат / cert" "${BS_OPENBAO_TLS_CERT}"
+        obw::__mon_file "TLS-ключ / key" "${BS_OPENBAO_TLS_KEY}"
+        obw::__mon_file "TLS CA / bundle" "${BS_OPENBAO_TLS_CA}"
+    else
+        obw::__mon_push "~~ TLS: off / выключен"
+    fi
+    obw::__mon_file "init-файл (секреты / secrets)" "${BS_OPENBAO_INIT_FILE}"
+    obw::__mon_file "файл токена / token file" "${BS_OPENBAO_TOKEN_FILE}"
+    return 0
+}
+
+# @private Monitor section 4: network — configured listen vs the actual
+#   socket. ss/netstat are optional; without them the port row degrades to
+#   «нет данных / no data» instead of claiming a mismatch.
+# @private Секция 4 монитора: сеть — настроенный listen против реального
+#   сокета. ss/netstat необязательны; без них строка порта деградирует в
+#   «нет данных / no data» вместо ложного расхождения.
+obw::__mon_collect_network() {
+    obw::__mon_push "## 4. Сеть / Network"
+    local -r listen="${BS_OPENBAO_LISTEN}"
+    local -r port="${listen##*:}"
+    obw::__mon_push "++ listen / прослушивание: ${listen}"
+    obw::__mon_push "~~ локальный API / local API: $(openbao_server::local_api_addr prod)"
+    local tool=""
+    if is::command ss; then
+        tool="ss"
+    elif is::command netstat; then
+        tool="netstat"
+    fi
+    if [[ -n "${tool}" ]]; then
+        if utils::attempt "${tool}" -ltn 2>/dev/null | grep -qE "[:.]${port}([^0-9]|$)"; then
+            obw::__mon_push "++ порт ${port}: слушается / listening (${tool})"
+        else
+            obw::__mon_push "@@ порт ${port}: не виден в ${tool} / not visible in ${tool}"
+        fi
+    else
+        obw::__mon_push "~~ ss/netstat не найдены / not found — нет данных / no data"
+    fi
+    return 0
+}
+
+# @private Monitor section 5: config-vs-env comparison. Only values that
+#   are actually present in a readable config are compared; without config
+#   data every row degrades to the '?' marker instead of a false mismatch.
+# @private Секция 5 монитора: сравнение конфига и окружения. Сравниваются
+#   только значения, реально присутствующие в читаемом конфиге; без
+#   конфиг-данных каждая строка деградирует в маркер '?' вместо ложного
+#   расхождения.
+obw::__mon_collect_compare() {
+    obw::__mon_push "## 5. Конфиг против окружения / Config vs env"
+    local cfg="${BS_OPENBAO_CONFIG}"
+    if [[ ! -r "${cfg}" ]]; then
+        obw::__mon_push "~~ ${cfg}: не читается / not readable — нет данных / no data"
+        return 0
+    fi
+    local live_listen live_tls
+    live_listen="$(utils::attempt sed -n 's/.*address[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${cfg}" | head -1)"
+    live_tls="$(utils::attempt sed -n 's/.*tls_disable[[:space:]]*=[[:space:]]*\([0-9]\+\).*/\1/p' "${cfg}" | head -1)"
+    if [[ -n "${live_listen}" ]]; then
+        if [[ "${live_listen}" == "${BS_OPENBAO_LISTEN}" ]]; then
+            obw::__mon_push "++ = address=${live_listen} (совпадает / match)"
+        else
+            obw::__mon_push "!! ≠ address: env=${BS_OPENBAO_LISTEN} / конфиг / config=${live_listen}"
+        fi
+    else
+        obw::__mon_push "~~ ? address=${BS_OPENBAO_LISTEN} (нет данных в конфиге / no config data)"
+    fi
+    if [[ -n "${live_tls}" ]]; then
+        local tls_cfg="on" match=0
+        [[ "${live_tls}" == "1" ]] && tls_cfg="off"
+        if [[ "${BS_OPENBAO_TLS_MODE}" == "off" && "${tls_cfg}" == "off" ]] \
+            || [[ "${BS_OPENBAO_TLS_MODE}" != "off" && "${tls_cfg}" == "on" ]]; then
+            match=1
+        fi
+        if (( match == 1 )); then
+            obw::__mon_push "++ = tls: env=${BS_OPENBAO_TLS_MODE} / tls_disable=${live_tls} (совпадает / match)"
+        else
+            obw::__mon_push "!! ≠ tls: env=${BS_OPENBAO_TLS_MODE} / конфиг / config tls_disable=${live_tls}"
+        fi
+    else
+        obw::__mon_push "~~ ? tls: env=${BS_OPENBAO_TLS_MODE} (нет данных в конфиге / no config data)"
+    fi
+    return 0
+}
+
+# @public Collect all five monitor categories into OBW_MONITOR_LINES and
+#   reset the scroll offset. Probes external state read-only; safe to call
+#   repeatedly (r key refresh). Returns 0 even when everything degrades.
+# @public Собрать все пять категорий монитора в OBW_MONITOR_LINES и сбросить
+#   offset прокрутки. Пробует внешнее состояние только на чтение; безопасно
+#   вызывать повторно (клавиша r — refresh). Возвращает 0 даже когда всё
+#   задеградировало.
+obw::monitor_collect() {
+    OBW_MONITOR_LINES=()
+    OBW_MONITOR_OFFSET=0
+    obw::__mon_collect_service
+    obw::__mon_collect_api
+    obw::__mon_collect_files
+    obw::__mon_collect_network
+    obw::__mon_collect_compare
+    return 0
+}
+
+# @private Render collected lines to stdout with prefix styling.
+# @private Отрисовать собранные строки в stdout с префиксными стилями.
+obw::monitor_render() {
+    local line body style
+    for line in ${OBW_MONITOR_LINES[@]+"${OBW_MONITOR_LINES[@]}"}; do
+        style=""
+        body="${line}"
+        case "${line}" in
+            "## "*) body="◆ ${line#\#\# }"; style="1;35" ;;
+            "!! "*) body="${line#\!\! }"; style="1;31" ;;
+            "++ "*) body="${line#\+\+ }"; style="32" ;;
+            "@@ "*) body="${line#\@\@ }"; style="1;33" ;;
+            "~~ "*) body="${line#\~\~ }"; style="2" ;;
+        esac
+        if [[ -n "${style}" ]]; then
+            wizard::__sgr "${style}"
+            printf '%s\n' "${body}"
+            wizard::__sgr_reset
+        else
+            printf '%s\n' "${body}"
+        fi
+    done
+    return 0
+}
+
+# @private Restore the terminal on Ctrl-C inside the monitor loop.
+# @private Восстановить терминал по Ctrl-C в цикле монитора.
+obw::monitor_cleanup() {
+    wizard::__restore
+    exit 130
+}
+
+# @private Draw one full-screen monitor frame (alternate buffer already
+#   entered). Args: scroll offset, pause flag. Clamps the offset like the
+#   sshd monitor and truncates rows to the terminal width.
+# @private Нарисовать один полноэкранный кадр монитора (альтернативный
+#   буфер уже вошёл). Аргументы: offset прокрутки, флаг паузы. Обрезает
+#   offset как sshd-монитор и усекает строки до ширины терминала.
+obw::monitor_draw() {
+    local -r off_in="${1:-0}" pause="${2:-0}"
+    wizard::__term_size
+    local -i w=${__WIZ_COLS} h=${__WIZ_LINES}
+    local -i total=${#OBW_MONITOR_LINES[@]} vis=$(( h - 3 )) maxoff=0 off=${off_in}
+    (( vis < 5 )) && vis=10
+    (( total > vis )) && maxoff=$(( total - vis ))
+    (( off > maxoff )) && off=${maxoff}
+    (( off < 0 )) && off=0
+    OBW_MONITOR_OFFSET=${off}
+    wizard::__esc '2J'
+    wizard::__sgr '1;36'
+    printf '◆ Монитор OpenBao / OpenBao monitor · %s · %s\n' \
+        "$(date +%H:%M:%S 2>/dev/null || printf '?')" "${BS_OPENBAO_SERVICE}"
+    wizard::__sgr_reset
+    local -i i drawn=0
+    local line style body
+    for (( i = off; i < off + vis && i < total; i++ )); do
+        line="${OBW_MONITOR_LINES[$i]}"
+        style=""
+        body="${line}"
+        case "${line}" in
+            "## "*) body="◆ ${line#\#\# }"; style="1;35" ;;
+            "!! "*) body="${line#\!\! }"; style="1;31" ;;
+            "++ "*) body="${line#\+\+ }"; style="32" ;;
+            "@@ "*) body="${line#\@\@ }"; style="1;33" ;;
+            "~~ "*) body="${line#\~\~ }"; style="2" ;;
+        esac
+        if [[ -n "${style}" ]]; then
+            wizard::__sgr "${style}"
+        fi
+        printf '%s\n' "${body:0:$(( w - 2 ))}"
+        if [[ -n "${style}" ]]; then
+            wizard::__sgr_reset
+        fi
+        drawn=$(( drawn + 1 ))
+    done
+    local -r first=$(( off + 1 )) last=$(( off + drawn ))
+    local state="auto ${OBW_MONITOR_INTERVAL}s"
+    (( pause == 1 )) && state="пауза / paused"
+    wizard::__sgr '2'
+    printf '%s\n' "${first}–${last} / ${total} · r — refresh · ↑↓/j/k — прокрутка / scroll · Space — пауза / pause · q — выход / quit · ${state}"
+    wizard::__sgr_reset
+    return 0
+}
+
+# @public Monitor entry point: one-shot text dump when stdout or stdin is
+#   not a TTY (scripts, tests, logs), otherwise a full-screen refresh loop
+#   in the alternate buffer. Read-only end to end.
+# @public Точка входа монитора: разовый текстовый дамп, когда stdout или
+#   stdin не является TTY (скрипты, тесты, логи), иначе полноэкранный цикл
+#   обновления в альтернативном буфере. Read-only от начала до конца.
+obw::monitor_main() {
+    obw::monitor_collect
+    if [[ ! -t 1 || ! -t 0 ]]; then
+        obw::monitor_render
+        return 0
+    fi
+    signal::on INT obw::monitor_cleanup
+    signal::on TERM obw::monitor_cleanup
+    wizard::__enter_alt
+    local key="" seq="" pause=0 off=0
+    while :; do
+        obw::monitor_draw "${off}" "${pause}"
+        if (( pause == 1 )); then
+            IFS= read -rsn1 key || key="q"
+        else
+            IFS= read -rsn1 -t "${OBW_MONITOR_INTERVAL}" key || key=""
+        fi
+        case "${key}" in
+            $'\e')
+                IFS= read -rsn2 -t 0.1 seq || seq=""
+                case "${seq}" in
+                    '[A') (( off > 0 )) && off=$(( off - 1 )) ;;
+                    '[B') off=$(( off + 1 )) ;;
+                esac
+                ;;
+            q|Q|й|Й) break ;;
+            r|R|к|К) obw::monitor_collect; off=0 ;;
+            ' ') (( pause == 0 )) && pause=1 || pause=0 ;;
+            k|K|л|Л) (( off > 0 )) && off=$(( off - 1 )) ;;
+            j|J|о|О) off=$(( off + 1 )) ;;
+        esac
+    done
+    wizard::__restore
+    return 0
+}
+
 # @private Main / Главная функция
 # @param $@ Arguments / Аргументы
 obw::main() {
@@ -509,6 +957,13 @@ obw::main() {
     if (( parse != 0 )); then
         obw::help >&2
         exit 2
+    fi
+
+    # --monitor: read-only state monitor instead of the wizard flow.
+    # --monitor: read-only монитор состояния вместо потока визарда.
+    if (( OBW_MONITOR == 1 )); then
+        obw::monitor_main
+        exit $?
     fi
 
     steplog::init "${TMPDIR:-/tmp}/openbao_wizard.log" "${OBW_VERBOSE}"

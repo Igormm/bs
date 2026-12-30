@@ -150,6 +150,24 @@ bs run examples/openbao_wizard.sh --role client
 bs run examples/openbao_wizard.sh --dry-run
 ```
 
+### Read-only монитор
+
+`--monitor` запускает монитор состояния вместо потока визарда. Он только
+читает: статус сервиса и версия бинарника, seal-состояние и живой API
+(health / seal-status / leader), наличие и режимы файловых секретов
+(содержимое никогда не печатается), настроенный listen против реального
+сокета и сравнение конфига с окружением. Каждая проверка деградирует в
+честное «нет данных», если источник недоступен (типично до первой установки).
+
+```bash
+bs run examples/openbao_wizard.sh --monitor                    # TTY: живой цикл
+bs run examples/openbao_wizard.sh --monitor </dev/null         # не-TTY: разовый дамп
+bs run examples/openbao_wizard.sh --monitor --monitor-interval 10
+```
+
+В TTY: `r` — обновить, `↑↓`/`j`/`k` — прокрутка, `Space` — пауза,
+`q` — выход. Монитор ничего не меняет и не пишет секреты.
+
 ## Зависимости
 
 - `core/const`, `core/logger`, `core/utils`, `lib/io/files`,
